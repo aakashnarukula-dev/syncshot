@@ -4,23 +4,28 @@ import { AnnotationCanvas } from "./AnnotationCanvas";
 import type { Annotation } from "@/types/annotations";
 
 const image = Object.assign(document.createElement("canvas"), { width: 2000, height: 1000 });
+const zoomHost = document.createElement("div");
 const props = {
+  zoomHost,
   annotations: [] as Annotation[], selectedAnnotation: null, selectedTool: "rectangle" as const, previewImage: image,
   onAnnotationAdd: vi.fn(), onAnnotationUpdate: vi.fn(), onAnnotationSelect: vi.fn(), onCrop: vi.fn(),
 };
 
 beforeEach(() => {
+  document.body.append(zoomHost);
   vi.clearAllMocks();
   const context = { clearRect: vi.fn(), drawImage: vi.fn(), save: vi.fn(), restore: vi.fn(), strokeRect: vi.fn(), setLineDash: vi.fn() };
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1000, height: 500 } as DOMRect);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { zoomHost.remove(); vi.restoreAllMocks(); });
 
 describe("preview transforms preserve editing pixels", () => {
   it("draws at original image coordinates after zoom without resampling the bitmap", () => {
     const view = render(<AnnotationCanvas {...props} />);
     const canvas = view.container.querySelector("canvas")!;
+    expect(zoomHost).toContainElement(view.getByRole("group", { name: "Preview zoom" }));
+    expect(view.container.querySelector("[data-editor-viewport]")).not.toContainElement(zoomHost);
     expect(view.getByRole("button", { name: "Zoom out" })).toBeDisabled();
     fireEvent.click(view.getByRole("button", { name: "Actual image size" }));
     expect(view.getByRole("button", { name: "Zoom out" })).toBeEnabled();

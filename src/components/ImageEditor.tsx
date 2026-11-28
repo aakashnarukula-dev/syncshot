@@ -143,6 +143,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // Toolbar wrapper — measured (not hardcoded) so the window height budget
   // matches the real toolbar row exactly. Fallback to 45 if unmeasurable.
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const [zoomHost, setZoomHost] = useState<HTMLDivElement | null>(null);
   // The native singleton is hidden on open. Reveal exactly once, only after the
   // final full-resolution canvas has painted and its geometry is settled.
   const revealedNonceRef = useRef<number>(-1);
@@ -864,8 +865,9 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
   return (
     <div className="flex flex-col h-dvh w-dvw bg-black text-foreground overflow-hidden">
-      <div ref={toolbarRef} className="shrink-0">
+      <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-black pl-[88px]">
         <AnnotationToolbar
+          zoomHostRef={setZoomHost}
           selectedTool={selectedTool}
           onToolSelect={setSelectedTool}
           onDelete={selectedAnnotation ? handleDeleteSelected : undefined}
@@ -883,6 +885,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         {previewImage && !awaitingPreview ? (
           <AnnotationCanvas
             key={openReq.nonce}
+            zoomHost={zoomHost}
             annotations={annotations}
             selectedAnnotation={selectedAnnotation}
             selectedTool={selectedTool}

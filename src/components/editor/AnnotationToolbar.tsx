@@ -6,6 +6,7 @@ import { ToolType } from "@/types/annotations";
 import { cn } from "@/lib/utils";
 
 interface AnnotationToolbarProps {
+  zoomHostRef: React.Ref<HTMLDivElement>;
   selectedTool: ToolType;
   onToolSelect: (tool: ToolType) => void;
   onDelete?: () => void;
@@ -31,15 +32,16 @@ const tools: Array<{ type: ToolType; icon: React.ReactNode; label: string }> = [
   { type: "crop", icon: <Crop className="size-4" />, label: "Crop — drag, adjust handles, Enter" },
 ];
 
-export const AnnotationToolbar = memo(function AnnotationToolbar({ selectedTool, onToolSelect, onDelete, onExtractText, isExtracting, onSave, isSaving, hasChanges, color = "#FF3300", onColorChange }: AnnotationToolbarProps) {
+export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, selectedTool, onToolSelect, onDelete, onExtractText, isExtracting, onSave, isSaving, hasChanges, color = "#FF3300", onColorChange }: AnnotationToolbarProps) {
   return (
     <TooltipProvider delayDuration={200}>
       <div
         data-tauri-drag-region
-        className="flex items-center gap-1 pl-[88px] pr-3 h-11 bg-black border-b border-white/5"
+        className="flex items-center gap-1 overflow-x-auto pr-3 h-11 bg-black border-b border-white/5"
       >
         <div data-tauri-drag-region className="flex-1 h-full" />
-        <div className="flex items-center gap-1">
+        <div ref={zoomHostRef} className="shrink-0" />
+        <div className="flex shrink-0 items-center gap-1">
           {tools.map((tool) => (
             <Tooltip key={tool.type}>
               <TooltipTrigger asChild>
@@ -89,7 +91,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ selectedTool,
             </Tooltip>
           )}
         </div>
-        <div className="ml-1 flex items-center gap-1">
+        <div className="ml-1 flex shrink-0 items-center gap-1">
           {onSave && hasChanges && (
             <Tooltip>
               <TooltipTrigger asChild>

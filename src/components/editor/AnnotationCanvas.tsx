@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import type { EditorBitmap } from "@/lib/canvas-utils";
 import { useRef, useEffect, useState, useCallback, memo } from "react";
 import { Annotation, ToolType, Point } from "@/types/annotations";
@@ -96,6 +97,7 @@ function cropCursorFor(handle: string | null): string {
 }
 
 interface AnnotationCanvasProps {
+  zoomHost: HTMLDivElement | null;
   annotations: Annotation[];
   selectedAnnotation: Annotation | null;
   selectedTool: ToolType;
@@ -117,6 +119,7 @@ interface AnnotationCanvasProps {
 }
 
 export const AnnotationCanvas = memo(function AnnotationCanvas({
+  zoomHost,
   annotations,
   selectedAnnotation,
   selectedTool,
@@ -1262,19 +1265,22 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
           />
         )}
       </div>
-      <div
-        data-viewport-controls
-        role="group"
-        aria-label="Preview zoom"
-        className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-white/10 bg-black/90 p-1 text-white shadow-lg"
-        title="Pinch or ⌘/Ctrl + scroll to zoom · Scroll to move · Space + drag to move"
-      >
-        <Button variant="ghost" size="icon" className="size-8" aria-label="Zoom out" title="Zoom out (⌘/Ctrl −)" onClick={zoomOut} disabled={!canZoomOut}><ZoomOut className="size-4" /></Button>
-        <span className="min-w-12 text-center text-xs tabular-nums" aria-label="Image zoom">{Math.round(displayScale * 100)}%</span>
-        <Button variant="ghost" size="icon" className="size-8" aria-label="Zoom in" title="Zoom in (⌘/Ctrl +)" onClick={zoomIn} disabled={!canZoomIn}><ZoomIn className="size-4" /></Button>
-        <Button variant="ghost" size="icon" className="size-8" aria-label="Fit image to window" title="Fit to window (⌘/Ctrl 0)" onClick={fitToWindow}><Maximize className="size-4" /></Button>
-        <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" aria-label="Actual image size" title={canActualSize ? "Actual size (⌘/Ctrl 1)" : "Actual size is smaller than fitted size"} onClick={actualSize} disabled={!canActualSize}>1:1</Button>
-      </div>
+      {zoomHost && createPortal(
+        <div
+          data-viewport-controls
+          role="group"
+          aria-label="Preview zoom"
+          className="flex items-center gap-1 border-r border-white/10 pr-2 text-white"
+          title="Pinch or ⌘/Ctrl + scroll to zoom · Scroll to move · Space + drag to move"
+        >
+          <Button variant="ghost" size="icon" className="size-8" aria-label="Zoom out" title="Zoom out (⌘/Ctrl −)" onClick={zoomOut} disabled={!canZoomOut}><ZoomOut className="size-4" /></Button>
+          <span className="min-w-12 text-center text-xs tabular-nums" aria-label="Image zoom">{Math.round(displayScale * 100)}%</span>
+          <Button variant="ghost" size="icon" className="size-8" aria-label="Zoom in" title="Zoom in (⌘/Ctrl +)" onClick={zoomIn} disabled={!canZoomIn}><ZoomIn className="size-4" /></Button>
+          <Button variant="ghost" size="icon" className="size-8" aria-label="Fit image to window" title="Fit to window (⌘/Ctrl 0)" onClick={fitToWindow}><Maximize className="size-4" /></Button>
+          <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" aria-label="Actual image size" title={canActualSize ? "Actual size (⌘/Ctrl 1)" : "Actual size is smaller than fitted size"} onClick={actualSize} disabled={!canActualSize}>1:1</Button>
+        </div>,
+        zoomHost,
+      )}
     </div>
   );
 });
