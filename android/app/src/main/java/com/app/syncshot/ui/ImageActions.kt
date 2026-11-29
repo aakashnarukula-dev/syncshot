@@ -19,7 +19,7 @@ object ImageActions {
 
     /** A real on-disk file for the image: the received copy if present, else the
      *  full-resolution Storage object cached with its true extension. */
-    suspend fun ensureFile(ctx: Context, sha: String, fullPath: String, mime: String): File {
+    suspend fun ensureFile(ctx: Context, sha: String, fullPath: String?, mime: String): File {
         ImageFiles.findReceivedFile(ctx, sha, mime)?.let {
             return ImageFiles.canonicalize(it, ImageFiles.receivedFile(ctx, sha, mime))
         }
@@ -28,7 +28,14 @@ object ImageActions {
         }
         val out = ImageFiles.sharedFile(ctx, sha, mime)
         if (!out.exists() || out.length() == 0L) {
-            out.writeBytes(FirebaseRepo.downloadFull(fullPath))
+            require(!fullPath.isNullOrBlank()) { "Original is still uploading. Try again shortly." }
+            val tmp = File.createTempFile("syncshot-", ".download", out.parentFile)
+            try {
+                tmp.writeBytes(FirebaseRepo.downloadFull(fullPath))
+                android.system.Os.rename(tmp.absolutePath, out.absolutePath)
+            } finally {
+                tmp.delete()
+            }
         }
         return out
     }
@@ -57,7 +64,6 @@ object ImageActions {
     }
 
     fun saveToGallery(ctx: Context, file: File): Boolean {
-        val bytes = file.readBytes()
         val mime = ImageFiles.mimeForFile(file)
         val fname = file.name.ifBlank { "screenshot.${ImageFiles.extensionForMime(mime)}" }
         val resolver = ctx.contentResolver
@@ -70,16 +76,23 @@ object ImageActions {
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return false
-            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            true
+            var published = false
+            try {
+                resolver.openOutputStream(uri)?.use { output -> file.inputStream().use { it.copyTo(output) } } ?: return false
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                published = resolver.update(uri, values, null, null) > 0
+                published
+            } finally {
+                if (!published) resolver.delete(uri, null, null)
+            }
         } else {
             @Suppress("DEPRECATION")
             val pics = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-            File(pics, "SyncShot").apply { mkdirs() }
-                .let { dir -> File(dir, fname).writeBytes(bytes) }
+            val dir = File(pics, "SyncShot").apply { mkdirs() }
+            val dest = File(dir, fname)
+            file.copyTo(dest, overwrite = true)
+            android.media.MediaScannerConnection.scanFile(ctx, arrayOf(dest.path), arrayOf(mime), null)
             true
         }
     }

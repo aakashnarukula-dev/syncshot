@@ -1,0 +1,61 @@
+package com.app.syncshot
+
+import android.graphics.Bitmap
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.app.syncshot.data.ImageFiles
+import com.app.syncshot.data.db.AppDb
+import com.app.syncshot.data.db.ScreenshotEntity
+import com.app.syncshot.ui.RootScreen
+import com.app.syncshot.ui.theme.SsxTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import java.util.UUID
+
+class GalleryInteractionTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun localOriginalOpensSavesAndReturnsToGallery() {
+        val ctx = ui.activity
+        val id = UUID.randomUUID().toString()
+        val owner = "ui-test-$id"
+        val file = ImageFiles.receivedFile(ctx, id, "image/png")
+        val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val dao = AppDb.get(ctx).screenshots()
+        val item = ScreenshotEntity(id, id, System.currentTimeMillis(), owner, "Test phone", "android",
+            16, 16, file.length(), "image/png", null, null, "local")
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val nameQuery = "${MediaStore.Images.Media.DISPLAY_NAME} = ?"
+        try {
+            runBlocking { dao.upsertAll(listOf(item)) }
+            ui.setContent { SsxTheme { RootScreen(owner, onSignedOut = {}) } }
+            val tile = hasContentDescription("Test phone", substring = true)
+            ui.waitUntil(15000) { ui.onAllNodes(tile).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(tile).performClick()
+            ui.onNodeWithText("Save").performClick()
+            ui.waitUntil(15000) {
+                ctx.contentResolver.query(collection, arrayOf(MediaStore.Images.Media._ID), nameQuery, arrayOf(file.name), null)?.use { it.moveToFirst() } == true
+            }
+            ui.onNodeWithText("Delete").performClick()
+            ui.onNodeWithText("Cancel").performClick()
+            ui.onNodeWithContentDescription("Back").performClick()
+            ui.onNodeWithContentDescription("Profile").performClick()
+            ui.onNodeWithText("This device").assertIsDisplayed()
+            ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+            ui.onNodeWithContentDescription("Upload screenshot").assertIsDisplayed()
+        } finally {
+            ctx.contentResolver.delete(collection, nameQuery, arrayOf(file.name))
+            runBlocking { dao.deleteById(id) }
+            file.delete()
+        }
+    }
+}

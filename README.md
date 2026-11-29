@@ -106,6 +106,12 @@ xattr -d com.apple.quarantine /Applications/SyncShot.app
 
 > Note: SyncShot is ad-hoc signed. macOS Gatekeeper may warn for apps that aren’t notarized. You can inspect the source and build it yourself.
 
+### Android updates
+
+Install the [signed Android APK](https://github.com/aakashnarukula-dev/syncshot/releases/latest/download/SyncShot-Android.apk) once. Existing installations through 2.0.13 need this same one-time upgrade. Install over the existing copy to keep your gallery and sign-in.
+
+From 2.0.14, SyncShot checks at launch, while open, and periodically in the background. A new stable version downloads automatically. Tap **Install** in SyncShot and follow Android’s prompts. Android may ask you to allow SyncShot to install updates. You can also check from **Profile**.
+
 ### Build from source
 
 ```bash

@@ -3,7 +3,6 @@ package com.app.syncshot.sync
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.net.Uri
@@ -12,7 +11,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
-import androidx.core.content.ContextCompat
 import com.app.syncshot.data.FirebaseRepo
 import com.app.syncshot.data.Prefs
 import com.app.syncshot.data.ScreenshotPaging
@@ -64,12 +62,10 @@ class SyncService : Service() {
             Fcm.registerToken(this@SyncService)
             watchOwnRevocation()
             val dao = AppDb.get(this@SyncService).screenshots()
-            // A previous session may have paged the entire library into Room. Do
-            // not render that stale, unbounded cache on a fresh launch: start
-            // with the newest Firestore page and grow only when the user scrolls.
-            // Optimistic local captures stay intact (clearSynced excludes them).
+            val owner = FirebaseRepo.uid ?: return@launch
+            // Keep the last gallery during reconnect. Page results below reconcile
+            // only this owner's rows after an authoritative server response.
             com.app.syncshot.data.PreviewRepair.removeMissing(this@SyncService)
-            dao.clearSynced()
             ScreenshotPaging.reset()
             // All devices share one auth uid — our own docs are identified by
             // the per-install deviceId, not the uid.
@@ -92,7 +88,7 @@ class SyncService : Service() {
                     dao.upsertAll(docs.map { ScreenshotEntity.of(it) })
                     // A synced original supersedes older optimistic retry IDs.
                     docs.filter { it.status == "full" }.forEach {
-                        dao.removeLocalDuplicates(it.sha256, it.id)
+                        dao.removeLocalDuplicates(owner, it.sha256, it.id)
                     }
                     // Reconcile deletes ONLY from authoritative server snapshots — a
                     // partial cache emission must never drive a delete.
@@ -103,12 +99,12 @@ class SyncService : Service() {
                             // server set. Drop every other local row — this clears
                             // bulk-deleted shots that sit past the page window (and the
                             // whole table when everything was deleted).
-                            if (docs.isEmpty()) dao.clearSynced()
-                            else dao.keepOnly(docs.map { it.id })
+                            if (docs.isEmpty()) dao.clearSynced(owner)
+                            else dao.keepOnly(owner, docs.map { it.id })
                         } else {
                             // A full page: there may be older docs beyond it, so only
                             // reconcile within this page's time window.
-                            dao.pruneWithinWindow(docs.map { it.id }, docs.minOf { it.createdAt })
+                            dao.pruneWithinWindow(owner, docs.map { it.id }, docs.minOf { it.createdAt })
                         }
                     }
                     // Notify only genuinely-new shots from another device, never
@@ -169,7 +165,9 @@ class SyncService : Service() {
     private fun registerObserver() {
         val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                checkForNewScreenshots()
+                scope.launch {
+                    try { checkForNewScreenshots() } catch (_: SecurityException) { /* Photo access was revoked. */ }
+                }
             }
         }
         contentResolver.registerContentObserver(
@@ -189,28 +187,23 @@ class SyncService : Service() {
         registerObserver()
     }
 
-    private fun hasImagePermission(): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= 33) {
-            android.Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            android.Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun hasImagePermission() = com.app.syncshot.data.ImageAccess.granted(this)
 
     private fun latestImageId(): Long {
         val proj = arrayOf(MediaStore.Images.Media._ID)
         contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, proj, null, null,
-            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            "${MediaStore.Images.Media._ID} DESC"
         )?.use { c -> if (c.moveToFirst()) return c.getLong(0) }
         return 0
     }
 
+    @Synchronized
     private fun checkForNewScreenshots() {
+        val locationColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
         val proj = arrayOf(
             MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.RELATIVE_PATH,
+            locationColumn,
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
         )
         val sel = "${MediaStore.Images.Media._ID} > ?"
@@ -219,7 +212,7 @@ class SyncService : Service() {
             arrayOf(lastSeenId.toString()), "${MediaStore.Images.Media._ID} ASC"
         )?.use { c ->
             val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val pathCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH)
+            val pathCol = c.getColumnIndexOrThrow(locationColumn)
             val bucketCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
@@ -241,23 +234,25 @@ class SyncService : Service() {
      * row. A few short retries cover that race without delaying the normal path.
      */
     private fun uploadImmediately(id: Long, uri: Uri) {
+        val owner = FirebaseRepo.uid ?: return
         if (!uploadsInFlight.add(id)) return
         scope.launch {
             try {
                 var bytes: ByteArray? = null
                 for (attempt in 0 until 4) {
-                    bytes = runCatching {
-                        contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    bytes = try { com.app.syncshot.data.ImageFiles.readUpload(this@SyncService, uri) }
+                        catch (_: java.io.IOException) { null }
                     if (bytes != null) break
                     delay(75L * (attempt + 1))
                 }
                 val image = bytes ?: error("Screenshot is not readable yet")
-                FirebaseRepo.publishScreenshot(this@SyncService, image)
+                FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: IllegalArgumentException) {
+                // Oversized or unsupported images cannot succeed on retry.
             } catch (_: Exception) {
-                UploadWorker.enqueue(this@SyncService, uri)
+                if (FirebaseRepo.uid == owner) UploadWorker.enqueue(this@SyncService, uri)
             } finally {
                 uploadsInFlight.remove(id)
             }

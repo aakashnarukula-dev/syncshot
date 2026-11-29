@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,11 +52,11 @@ import kotlinx.coroutines.withContext
  *   - profile tucked behind the header icon.
  *  No tabs, no pager, no extra clipboard surface on the home screen. */
 @Composable
-fun RootScreen(onSignedOut: () -> Unit) {
+fun RootScreen(owner: String, onSignedOut: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var showProfile by remember { mutableStateOf(false) }
+    var showProfile by rememberSaveable(owner) { mutableStateOf(false) }
     // GalleryScreen raises this when an image is opened; chrome hides while true.
     var viewerOpen by remember { mutableStateOf(false) }
 
@@ -67,19 +68,27 @@ fun RootScreen(onSignedOut: () -> Unit) {
         if (uris.isNotEmpty()) {
             scope.launch {
                 var failures = 0
+                var reason: String? = null
                 for (uri in uris) {
-                    val ok = withContext(Dispatchers.IO) {
+                    val result = withContext(Dispatchers.IO) {
                         runCatching {
-                            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                ?: return@runCatching false
-                            FirebaseRepo.publishScreenshot(ctx, bytes, manual = true); true
-                        }.getOrDefault(false)
+                            check(FirebaseRepo.uid == owner) { "Account changed. Choose the images again." }
+                            val bytes = com.app.syncshot.data.ImageFiles.readUpload(ctx, uri)
+                            FirebaseRepo.publishScreenshot(ctx, bytes, manual = true, owner = owner)
+                        }
                     }
-                    if (!ok) failures++
+                    result.exceptionOrNull()?.let { failure ->
+                        if (failure is kotlinx.coroutines.CancellationException) throw failure
+                        failures++
+                        reason = (failure as? IllegalArgumentException)?.message
+                    }
                 }
-                if (failures > 0) {
-                    Toast.makeText(ctx, "$failures image(s) failed to upload", Toast.LENGTH_SHORT).show()
+                val message = when {
+                    failures == 0 -> if (uris.size == 1) "Image added" else "${uris.size} images added"
+                    failures == 1 && uris.size == 1 -> reason ?: "Could not add image. Check your connection and try again."
+                    else -> "${uris.size - failures} of ${uris.size} images added. Retry the remaining images."
                 }
+                Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -101,7 +110,7 @@ fun RootScreen(onSignedOut: () -> Unit) {
                         )
                     }
                     Box(Modifier.fillMaxWidth().weight(1f)) {
-                        GalleryScreen(onViewerOpenChange = { viewerOpen = it })
+                        GalleryScreen(owner, onViewerOpenChange = { viewerOpen = it })
                     }
                 }
             }

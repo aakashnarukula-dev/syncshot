@@ -6,7 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DAO = ROOT / 'app/src/main/java/com/app/syncshot/data/db/ScreenshotDao.kt'
-DELETE_IMAGE = re.search(r'@Query\("(DELETE FROM screenshots WHERE id = :id OR.*?)"\)', DAO.read_text()).group(1)
+DELETE_IMAGE = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :owner AND \(id = :id OR.*?)"\)', DAO.read_text()).group(1)
 DELETE_MISSING = re.search(r'@Query\("(DELETE FROM screenshots WHERE id = :id AND status.*?)"\)', DAO.read_text()).group(1)
 QUERY = re.search(r'@Query\("""(.*?)"""\)', DAO.read_text(), re.S).group(1).strip()
 
@@ -22,8 +22,8 @@ class GalleryDedupTest(unittest.TestCase):
     def add(self, identifier, sha='same', status='local', created=100, uid='user'):
         self.db.execute('INSERT INTO screenshots (id, sha256, deviceUid, createdAt, status) VALUES (?, ?, ?, ?, ?)', (identifier, sha, uid, created, status))
 
-    def ids(self, suffix=''):
-        return [row[0] for row in self.db.execute(QUERY + suffix)]
+    def ids(self, suffix='', owner='user'):
+        return [row[0] for row in self.db.execute(QUERY + suffix, {"owner": owner})]
 
     def test_four_failed_attempts_render_once(self):
         for i in range(4):
@@ -55,13 +55,13 @@ class GalleryDedupTest(unittest.TestCase):
         for i in range(4):
             self.add(str(i))
         self.add('keep', sha='different')
-        self.db.execute(DELETE_IMAGE, {'id': '3', 'sha': 'same'})
+        self.db.execute(DELETE_IMAGE, {'owner': 'user', 'id': '3', 'sha': 'same'})
         self.assertEqual(['keep'], self.ids())
 
     def test_deleting_unknown_hash_does_not_delete_other_images(self):
         self.add('a', sha='')
         self.add('b', sha='')
-        self.db.execute(DELETE_IMAGE, {'id': 'a', 'sha': ''})
+        self.db.execute(DELETE_IMAGE, {'owner': 'user', 'id': 'a', 'sha': ''})
         self.assertEqual(['b'], self.ids())
 
     def test_gray_local_placeholder_is_removed(self):
@@ -75,12 +75,14 @@ class GalleryDedupTest(unittest.TestCase):
         self.db.execute("UPDATE screenshots SET fullPath = 'cloud/image.png' WHERE id = 'remote'")
         for identifier in ('finished', 'remote'):
             self.db.execute(DELETE_MISSING, {'id': identifier})
-        self.assertEqual(2, len(self.ids()))
+        self.assertEqual({'finished', 'remote'}, set(self.ids()))
 
     def test_accounts_are_not_coalesced(self):
         self.add('a', uid='alice')
         self.add('b', uid='bob')
-        self.assertEqual(2, len(self.ids()))
+        self.assertEqual(['a'], self.ids(owner='alice'))
+        self.db.execute(DELETE_IMAGE, {'owner': 'alice', 'id': 'a', 'sha': 'same'})
+        self.assertEqual(['b'], self.ids(owner='bob'))
 
 
 if __name__ == '__main__':

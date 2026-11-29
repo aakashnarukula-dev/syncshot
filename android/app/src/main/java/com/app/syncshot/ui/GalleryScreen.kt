@@ -1,6 +1,13 @@
 package com.app.syncshot.ui
 
 import android.widget.Toast
+import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
+import androidx.paging.LoadState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -107,6 +114,11 @@ import kotlin.math.abs
  *  the capturing device cached or another device's full download, or the viewer's
  *  shared cache. Lets a brand-new shot render instantly instead of waiting on a
  *  Storage round-trip (which leaves the tile a grey placeholder). */
+private fun screenshotLabel(ctx: Context, item: ScreenshotEntity): String {
+    val captured = DateUtils.formatDateTime(ctx, item.createdAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR)
+    return listOf("Screenshot", item.deviceName, captured).filter { it.isNotBlank() }.joinToString(", ")
+}
+
 private fun localFile(ctx: Context, sha: String, mime: String): File? =
     ImageFiles.findReceivedFile(ctx, sha, mime) ?: ImageFiles.findSharedFile(ctx, sha, mime)
 
@@ -130,8 +142,9 @@ private fun imageModel(
     if (local != null) {
         return b.data(local).memoryCacheKey("${item.sha256}:l").diskCacheKey("${item.sha256}:l").build()
     }
-    val first = if (preferFull) item.fullPath else item.thumbPath
-    val second = if (preferFull) item.thumbPath else item.fullPath
+    val availableFull = item.fullPath.takeIf { item.status == "full" }
+    val first = if (preferFull) availableFull else item.thumbPath
+    val second = if (preferFull) item.thumbPath else availableFull
     val suffix = if (preferFull) ":f" else ":t"
     if (!first.isNullOrBlank()) {
         val rb = b.data(FirebaseRepo.storageRef(first)).memoryCacheKey("${item.sha256}$suffix")
@@ -160,16 +173,16 @@ private fun imageModel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GalleryScreen(onViewerOpenChange: (Boolean) -> Unit) {
+fun GalleryScreen(owner: String, onViewerOpenChange: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pager = remember {
+    val pager = remember(owner) {
         Pager(PagingConfig(pageSize = 60, enablePlaceholders = false)) {
-            AppDb.get(ctx).screenshots().pagingSource()
+            AppDb.get(ctx).screenshots().pagingSource(owner)
         }
     }
     val shots = pager.flow.collectAsLazyPagingItems()
-    var selected by remember { mutableStateOf<ScreenshotEntity?>(null) }
+    var selected by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     var refreshing by remember { mutableStateOf(false) }
     // Extra bottom space so the last row can scroll clear of the gesture inset.
@@ -191,11 +204,11 @@ fun GalleryScreen(onViewerOpenChange: (Boolean) -> Unit) {
     }
 
     AnimatedContent(
-        targetState = selected,
+        targetState = selected != null,
         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) },
         label = "viewer",
-    ) { sel ->
-        if (sel == null) {
+    ) { viewing ->
+        if (!viewing) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
                     onRefresh = {
@@ -218,7 +231,15 @@ fun GalleryScreen(onViewerOpenChange: (Boolean) -> Unit) {
                             start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp + bottomClearance,
                         ),
                     ) {
-                        if (shots.itemCount == 0) {
+                        if (shots.itemCount == 0 && shots.loadState.refresh is LoadState.Loading) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                            }
+                        } else if (shots.loadState.refresh is LoadState.Error) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                TextButton(onClick = { shots.retry() }) { Text("Could not load screenshots. Try again") }
+                            }
+                        } else if (shots.itemCount == 0) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Box(
                                     Modifier.fillMaxWidth().padding(top = 80.dp),
@@ -234,17 +255,27 @@ fun GalleryScreen(onViewerOpenChange: (Boolean) -> Unit) {
                         } else {
                             items(count = shots.itemCount, key = shots.itemKey { it.id }) { index ->
                                 val item = shots[index] ?: return@items
-                                GalleryTile(ctx = ctx, item = item, onClick = { selected = item })
+                                GalleryTile(ctx = ctx, item = item, onClick = { selected = item.id })
                             }
                         }
                     }
                 }
         } else {
-            FullScreenViewer(
-                items = shots.itemSnapshotList.items,
-                startIndex = shots.itemSnapshotList.items.indexOfFirst { it.id == sel.id }.coerceAtLeast(0),
-                onClose = { selected = null },
-            )
+            val id = selected ?: return@AnimatedContent
+            val loaded = shots.itemSnapshotList.items
+            val index = loaded.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                FullScreenViewer(loaded, index, onPage = { selected = it }, onClose = { selected = null })
+            } else {
+                // Rotation or paging eviction can remove the selected page from memory.
+                // Resolve the same row before allowing actions on another image.
+                var entry by remember(owner, id) { mutableStateOf<ScreenshotEntity?>(null) }
+                LaunchedEffect(owner, id) {
+                    entry = AppDb.get(ctx).screenshots().byId(id)?.takeIf { it.deviceUid == owner }
+                    if (entry == null) selected = null
+                }
+                entry?.let { FullScreenViewer(listOf(it), 0, onPage = {}, onClose = { selected = null }) }
+            }
         }
     }
 }
@@ -285,11 +316,11 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, onClick: () -> Uni
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         AsyncImage(
             model = model,
-            contentDescription = item.sha256,
+            contentDescription = screenshotLabel(ctx, item),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
             onState = { state ->
@@ -311,28 +342,32 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, onClick: () -> Uni
 private fun FullScreenViewer(
     items: List<ScreenshotEntity>,
     startIndex: Int,
+    onPage: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    if (items.isEmpty()) { onClose(); return }
+    if (items.isEmpty()) return
     val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, items.size - 1)) { items.size }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var dismissY by remember { mutableFloatStateOf(0f) }
     val bgAlpha = (1f - (abs(dismissY) / 1200f)).coerceIn(0f, 1f)
     val current = items.getOrNull(pagerState.currentPage)
-    var confirmDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState.settledPage, items) {
+        items.getOrNull(pagerState.settledPage)?.let { onPage(it.id) }
+    }
+    var confirmDelete by remember { mutableStateOf<ScreenshotEntity?>(null) }
 
     BackHandler { onClose() }
 
-    if (confirmDelete) AlertDialog(
-        onDismissRequest = { confirmDelete = false },
+    confirmDelete?.let { deleting -> AlertDialog(
+        onDismissRequest = { confirmDelete = null },
         title = { Text("Delete screenshot?") },
         text = { Text("Removes it from this device and every paired device. This can't be undone.") },
         confirmButton = {
             TextButton(onClick = {
-                confirmDelete = false
-                val item = current ?: return@TextButton
+                confirmDelete = null
+                val item = deleting
                 scope.launch {
                     val ok = withContext(Dispatchers.IO) {
                         runCatching { ImageActions.deleteEverywhere(ctx, item) }.isSuccess
@@ -345,8 +380,27 @@ private fun FullScreenViewer(
                 }
             }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
         },
-        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-    )
+        dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
+    ) }
+
+    fun save(item: ScreenshotEntity) {
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val file = ImageActions.ensureFile(ctx, item.sha256, item.fullPath.takeIf { item.status == "full" }, item.mime)
+                    check(ImageActions.saveToGallery(ctx, file)) { "Could not save screenshot" }
+                }
+            }
+            Toast.makeText(ctx, result.fold({ "Saved to Pictures/SyncShot" }, { it.message ?: "Save failed" }), Toast.LENGTH_SHORT).show()
+        }
+    }
+    var pendingSave by rememberSaveable { mutableStateOf<String?>(null) }
+    val writePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val item = items.find { it.id == pendingSave }
+        pendingSave = null
+        if (granted && item != null) save(item)
+        else if (!granted) Toast.makeText(ctx, "Storage permission is needed to save to Pictures.", Toast.LENGTH_LONG).show()
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = bgAlpha))) {
         HorizontalPager(
@@ -362,12 +416,12 @@ private fun FullScreenViewer(
             val scale = scaleAnim.value
             val pan = panAnim.value
             val isCurrent = page == pagerState.currentPage
-            val model = remember(item.id, item.thumbPath, item.fullPath) {
+            val model = remember(item.id, item.thumbPath, item.fullPath, item.status) {
                 imageModel(ctx, item, localFile(ctx, item.sha256, item.mime), preferFull = true)
             }
             AsyncImage(
                 model = model,
-                contentDescription = item.sha256,
+                contentDescription = screenshotLabel(ctx, item),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
@@ -524,6 +578,7 @@ private fun FullScreenViewer(
             Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .background(Color.Black.copy(alpha = 0.78f))
                 .graphicsLayer { alpha = bgAlpha }
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp),
@@ -531,33 +586,24 @@ private fun FullScreenViewer(
         ) {
             BottomAction(Icons.Filled.Share, "Share") {
                 val item = current ?: return@BottomAction
-                val path = item.fullPath ?: return@BottomAction
+                val path = item.fullPath.takeIf { item.status == "full" }
                 scope.launch {
                     val f = withContext(Dispatchers.IO) {
                         runCatching { ImageActions.ensureFile(ctx, item.sha256, path, item.mime) }.getOrNull()
                     }
                     if (f != null) ImageActions.share(ctx, f)
-                    else Toast.makeText(ctx, "Couldn't load image", Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(ctx, if (path == null) "Original is still uploading. Try again shortly." else "Couldn't load image", Toast.LENGTH_SHORT).show()
                 }
             }
             BottomAction(Icons.Filled.Download, "Save") {
                 val item = current ?: return@BottomAction
-                val path = item.fullPath ?: return@BottomAction
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        runCatching {
-                            ImageActions.saveToGallery(ctx, ImageActions.ensureFile(ctx, item.sha256, path, item.mime))
-                        }.getOrDefault(false)
-                    }
-                    Toast.makeText(
-                        ctx,
-                        if (ok) "Saved to Pictures/SyncShot" else "Save failed",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
+                if (android.os.Build.VERSION.SDK_INT <= 28 && ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    pendingSave = item.id
+                    writePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else save(item)
             }
             BottomAction(Icons.Outlined.Delete, "Delete") {
-                if (current != null) confirmDelete = true
+                confirmDelete = current
             }
         }
     }
@@ -575,10 +621,11 @@ private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) 
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Icon(icon, label, tint = Color.White)
+        Icon(icon, null, tint = Color.White)
         Spacer(Modifier.height(4.dp))
         Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
     }
@@ -589,7 +636,7 @@ private fun PressIcon(icon: ImageVector, desc: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.8f else 1f, label = "press")
-    IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.scale(scale)) {
-        Icon(icon, desc, tint = Color.White)
+    IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.background(Color.Black.copy(alpha = 0.72f), androidx.compose.foundation.shape.CircleShape)) {
+        Icon(icon, desc, modifier = Modifier.scale(scale), tint = Color.White)
     }
 }

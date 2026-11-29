@@ -27,10 +27,11 @@ android {
 
     defaultConfig {
         applicationId = "com.app.syncshot"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "2.0.13"
+        versionCode = 16
+        versionName = "2.0.14"
 
         if (!hasGoogleServicesConfig) {
             // Firebase client configuration is public (authorization is
@@ -118,4 +119,8 @@ dependencies {
 
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

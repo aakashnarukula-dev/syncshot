@@ -26,7 +26,7 @@ object Thumbs {
         if (w <= 0 || h <= 0) return null
 
         var sample = 1
-        while (w / (sample * 2) >= MAX_EDGE && h / (sample * 2) >= MAX_EDGE) {
+        while (max(w, h) / (sample * 2) >= MAX_EDGE) {
             sample *= 2
         }
         val src = BitmapFactory.decodeByteArray(
@@ -38,7 +38,7 @@ object Thumbs {
         val longest = max(w, h)
         val scaled = if (longest > MAX_EDGE) {
             val factor = MAX_EDGE.toFloat() / longest
-            Bitmap.createScaledBitmap(src, (w * factor).roundToInt(), (h * factor).roundToInt(), true)
+            Bitmap.createScaledBitmap(src, (w * factor).roundToInt().coerceAtLeast(1), (h * factor).roundToInt().coerceAtLeast(1), true)
         } else src
         val out = ByteArrayOutputStream()
         @Suppress("DEPRECATION")

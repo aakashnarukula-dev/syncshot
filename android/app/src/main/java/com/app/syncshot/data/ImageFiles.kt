@@ -1,7 +1,11 @@
 package com.app.syncshot.data
 
 import android.content.Context
+import android.net.Uri
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 
 /**
@@ -13,6 +17,25 @@ import java.util.Locale
  * capture, receive, share, save, and cleanup cannot drift apart.
  */
 object ImageFiles {
+    const val MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+    fun readUpload(ctx: Context, uri: Uri): ByteArray =
+        ctx.contentResolver.openInputStream(uri)?.use { readUpload(it) }
+            ?: throw IOException("Could not open image")
+
+    internal fun readUpload(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            require(out.size() + read <= MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
+            out.write(buffer, 0, read)
+        }
+        if (out.size() == 0) throw IOException("Image is empty")
+        return out.toByteArray()
+    }
+
     private val extensionByMime = mapOf(
         "image/png" to "png",
         "image/jpeg" to "jpg",

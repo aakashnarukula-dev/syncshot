@@ -33,7 +33,7 @@ data class ScreenshotDoc(
                 id = doc.id,
                 sha256 = sha,
                 createdAt = created?.time ?: System.currentTimeMillis(),
-                deviceUid = device["uid"] as? String ?: "",
+                deviceUid = doc.reference.parent.parent?.id ?: return null,
                 deviceId = device["deviceId"] as? String ?: "",
                 deviceName = device["name"] as? String ?: "",
                 platform = device["platform"] as? String ?: "",

@@ -12,6 +12,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.app.syncshot.data.ImageFiles
 import com.app.syncshot.data.FirebaseRepo
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -24,12 +25,17 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         val owner = inputData.getString("uid") ?: return Result.failure()
         if (FirebaseRepo.uid != owner) return Result.failure()
         return try {
-            val bytes = applicationContext.contentResolver.openInputStream(Uri.parse(uriStr))
-                ?.use { it.readBytes() } ?: return Result.retry()
-            FirebaseRepo.publishScreenshot(applicationContext, bytes)
+            val bytes = ImageFiles.readUpload(applicationContext, Uri.parse(uriStr))
+            FirebaseRepo.publishScreenshot(applicationContext, bytes, owner = owner)
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: IllegalArgumentException) {
+            Result.failure()
+        } catch (_: java.io.FileNotFoundException) {
+            Result.failure()
+        } catch (_: SecurityException) {
+            Result.failure()
         } catch (e: Exception) {
             Result.retry()
         }

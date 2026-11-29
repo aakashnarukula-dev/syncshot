@@ -15,8 +15,11 @@ import com.google.firebase.firestore.persistentCacheSettings
 /** Turns on Firestore offline persistence (zero-latency cold render) and teaches
  *  Coil to load Firebase Storage references for screenshot thumbnails. */
 class SsxApp : Application(), ImageLoaderFactory {
+    internal val updates by lazy { com.app.syncshot.update.AppUpdates(this) }
+
     override fun onCreate() {
         super.onCreate()
+        updates.schedule()
         runCatching {
             Firebase.firestore.firestoreSettings = firestoreSettings {
                 setLocalCacheSettings(persistentCacheSettings { })

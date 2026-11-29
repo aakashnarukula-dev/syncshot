@@ -94,7 +94,7 @@ object FirebaseRepo {
 
     /** Real image type sniffed from the bytes' magic numbers — phone screenshots are
      *  often JPEG (e.g. Samsung), not PNG, so we must not blindly label them .png /
-     *  image/png. Falls back to PNG only when nothing matches. */
+     *  image/png. Only formats admitted by Storage can be published. */
     private data class ImageType(val ext: String, val mime: String)
 
     private fun detectImageType(b: ByteArray): ImageType {
@@ -106,19 +106,19 @@ object FirebaseRepo {
             u(0) == 0x52 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x46 &&
                 u(8) == 0x57 && u(9) == 0x45 && u(10) == 0x42 && u(11) == 0x50 ->
                 ImageType("webp", "image/webp")
-            // ISO-BMFF "ftyp" box at offset 4 → HEIC/HEIF.
-            u(4) == 0x66 && u(5) == 0x74 && u(6) == 0x79 && u(7) == 0x70 -> ImageType("heic", "image/heic")
-            else -> ImageType("png", "image/png")
+            else -> throw IllegalArgumentException("Choose a PNG, JPEG, GIF, or WebP image.")
         }
     }
 
     /** Publish a screenshot: dedupe by sha256, thumbnail-first, then full. */
-    suspend fun publishScreenshot(ctx: Context, full: ByteArray, manual: Boolean = false) {
+    suspend fun publishScreenshot(ctx: Context, full: ByteArray, manual: Boolean = false, owner: String = requireUid()) {
         val uid = requireUid()
+        check(uid == owner) { "Account changed during upload" }
+        require(full.size in 1..ImageFiles.MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
+        val type = detectImageType(full)
         AccountAccess.requireActive()
         check(requireUid() == uid) { "Account changed during upload" }
         val sha = Hashing.sha256(full)
-        val type = detectImageType(full)
         val prefs = Prefs(ctx)
 
         val screenshots = db.collection("users").document(uid).collection("screenshots")
@@ -223,7 +223,7 @@ object FirebaseRepo {
         } }) ?: return
         // Repair orphan optimistic rows from older retry attempts without
         // deleting any original image or cloud document.
-        AppDb.get(ctx).screenshots().removeLocalDuplicates(sha, id)
+        AppDb.get(ctx).screenshots().removeLocalDuplicates(uid, sha, id)
     }
 
     suspend fun downloadFull(path: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray =
@@ -252,7 +252,7 @@ object FirebaseRepo {
             }
             // A queued upload must not resurrect the user's deleted image after restart.
             Prefs(ctx).markScreenshotDeleted(uid, item.sha256)
-            AppDb.get(ctx).screenshots().deleteImage(item.sha256, item.id)
+            AppDb.get(ctx).screenshots().deleteImage(uid, item.sha256, item.id)
             ImageFiles.deleteCachedCopies(ctx, item.sha256)
         }
     }

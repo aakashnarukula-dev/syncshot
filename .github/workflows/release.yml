@@ -127,7 +127,10 @@ jobs:
           "$APKSIGNER" verify --print-certs "$APK"
           VERSION=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts | head -1)
           mkdir -p dist-release
-          cp "$APK" "dist-release/SyncShot-Android-${VERSION}.apk"
+          DISTRIBUTION="dist-release/SyncShot-Android-${VERSION}.apk"
+          cp "$APK" "$DISTRIBUTION"
+          cp "$APK" dist-release/SyncShot-Android.apk
+          python3 scripts/android-update-manifest.py "$DISTRIBUTION" "$(dirname "$APK")/output-metadata.json" "$RELEASE_TAG" --output dist-release/android-update.json
 
       - name: Remove signing material
         if: always()
@@ -136,7 +139,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: android
-          path: dist-release/*.apk
+          path: |
+            dist-release/*.apk
+            dist-release/android-update.json
           if-no-files-found: error
 
   publish:
@@ -156,7 +161,7 @@ jobs:
       - name: Write checksums
         working-directory: dist-release
         run: |
-          sha256sum *.zip *.apk > SHA256SUMS.txt
+          sha256sum *.zip *.apk android-update.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Write release notes

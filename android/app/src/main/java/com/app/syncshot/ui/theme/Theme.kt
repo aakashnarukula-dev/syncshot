@@ -7,10 +7,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-private val Accent = Color(0xFF1F6FEB)
-
-private val DarkScheme = darkColorScheme(primary = Accent)
-private val LightScheme = lightColorScheme(primary = Accent)
+private val DarkScheme = darkColorScheme(primary = Color(0xFFADC8FF), onPrimary = Color(0xFF002E69))
+private val LightScheme = lightColorScheme(primary = Color(0xFF185ABC), onPrimary = Color.White)
 
 @Composable
 fun SsxTheme(content: @Composable () -> Unit) {
