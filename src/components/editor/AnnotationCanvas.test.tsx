@@ -63,3 +63,39 @@ describe("preview transforms preserve editing pixels", () => {
     expect(input).toHaveStyle({ left: "100px", top: "50px" });
   });
 });
+
+it("draws a fresh crop inside the initial full frame and leaves a cancelled crop cleared", () => {
+  const ctx = HTMLCanvasElement.prototype.getContext("2d")!;
+  Object.assign(ctx, { rect: vi.fn(), fill: vi.fn(), fillRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn() });
+  const view = render(<AnnotationCanvas {...props} selectedTool="crop" />);
+  const canvas = view.container.querySelector("canvas")!;
+  fireEvent.mouseDown(canvas, { clientX: 100, clientY: 100 });
+  fireEvent.mouseMove(canvas, { clientX: 400, clientY: 300 });
+  fireEvent.mouseUp(canvas, { clientX: 400, clientY: 300 });
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(props.onCrop).toHaveBeenCalledWith({ x: 200, y: 200, width: 600, height: 400 });
+  view.rerender(<AnnotationCanvas {...props} selectedTool="select" />);
+  view.rerender(<AnnotationCanvas {...props} selectedTool="crop" />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(props.onCrop).toHaveBeenCalledOnce();
+});
+
+it("commits a drag once at the release position while keeping the original geometry for undo", () => {
+  const rect: Annotation = {
+    id: "shape", type: "rectangle", x: 200, y: 100, width: 400, height: 200,
+    fill: { hex: "#ff0000", opacity: 100 }, border: { width: 5, color: { hex: "#ff0000", opacity: 100 } },
+    alignment: { horizontal: "left", vertical: "top" },
+  };
+  Object.assign(HTMLCanvasElement.prototype.getContext("2d")!, {
+    beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), stroke: vi.fn(),
+  });
+  const view = render(<AnnotationCanvas {...props} annotations={[rect]} selectedTool="select" />);
+  const canvas = view.container.querySelector("canvas")!;
+  fireEvent.mouseDown(canvas, { clientX: 200, clientY: 100 });
+  fireEvent.mouseMove(canvas, { clientX: 240, clientY: 110 });
+  expect(props.onAnnotationUpdate).not.toHaveBeenCalled();
+  fireEvent.mouseUp(canvas, { clientX: 250, clientY: 125 });
+  expect(props.onAnnotationUpdate).toHaveBeenCalledExactlyOnceWith({ ...rect, x: 300, y: 150 });
+  expect(rect.x).toBe(200);
+});

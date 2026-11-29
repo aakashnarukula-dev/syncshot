@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { useEditorStore, editorActions, usePadding, useSettings } from "./editorStore";
+import { useEditorStore, editorActions, usePadding, useSettings, hasUnsavedEdits, editorSnapshot } from "./editorStore";
 import { act, renderHook } from "@testing-library/react";
 
 describe("editorStore - padding feature", () => {
@@ -247,5 +247,33 @@ describe("smart default padding calculation", () => {
     const calculatedPadding = Math.min(Math.round(avgDimension * 0.05), 200);
 
     expect(calculatedPadding).toBe(10); // 200 * 0.05 = 10
+  });
+});
+
+describe("editor session history", () => {
+  const store = useEditorStore.getState;
+  it("restores base pixels, annotations and saved state across crop, edit, undo and redo", () => {
+    const source = new Image();
+    const crop = document.createElement("canvas");
+    store().loadImage(source);
+    expect(hasUnsavedEdits(store())).toBe(false);
+    store().crop(crop, []);
+    store().markSaved(editorSnapshot(store()));
+    store().setPadding(10);
+    expect(hasUnsavedEdits(store())).toBe(true);
+    store().undo();
+    expect(store().image).toBe(crop);
+    expect(hasUnsavedEdits(store())).toBe(false);
+    store().undo();
+    expect(store().image).toBe(source);
+    expect(hasUnsavedEdits(store())).toBe(true);
+    store().redo();
+    expect(store().image).toBe(crop);
+    expect(hasUnsavedEdits(store())).toBe(false);
+    store().setPadding(2);
+    expect(store().future).toHaveLength(0);
+    store().loadImage(new Image());
+    expect(store().past).toHaveLength(0);
+    expect(hasUnsavedEdits(store())).toBe(false);
   });
 });

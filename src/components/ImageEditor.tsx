@@ -1,10 +1,12 @@
 import { createEditorPersistence, type EditorSaveSession } from "@/lib/editorPersistence";
-import type { EditorBitmap } from "@/lib/canvas-utils";
+import { editorSnapshot, hasUnsavedEdits } from "@/stores/editorStore";
+import { nativeListeners } from "@/lib/nativeListeners";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow, LogicalSize, availableMonitors } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize, currentMonitor } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
+import { offsetAnnotation } from "@/lib/annotation-utils";
 import { AnnotationToolbar } from "./editor/AnnotationToolbar";
 import { AnnotationCanvas } from "./editor/AnnotationCanvas";
 import { OCRResultsDialog } from "./editor/OCRResultsDialog";
@@ -18,21 +20,7 @@ import {
   useAnnotations,
   editorActions,
   useEditorStore,
-  type EditorSettings,
 } from "@/stores";
-
-/** Shift an annotation (and its endpoints) by a delta, used after cropping. */
-function offsetAnnotation(a: Annotation, dx: number, dy: number): Annotation {
-  const next = { ...a, x: a.x + dx, y: a.y + dy };
-  if (next.type === "line" || next.type === "arrow") {
-    next.endX += dx;
-    next.endY += dy;
-    if (next.controlPoints) {
-      next.controlPoints = next.controlPoints.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-    }
-  }
-  return next;
-}
 
 interface ImageEditorProps {
   // The editor window is a reused singleton (hidden on close, shown on the
@@ -45,6 +33,7 @@ interface EditorPendingSource {
   imagePath: string;
   imageUrl?: string | null;
   previewUrl?: string | null;
+  ownerUid?: string | null;
 }
 
 /** URL sentinel the singleton window boots with before any image is chosen. */
@@ -105,7 +94,10 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   const [awaitingPreview, setAwaitingPreview] = useState(false);
 
   // Screenshot image state
-  const [screenshotImage, setScreenshotImage] = useState<EditorBitmap | null>(null);
+  const screenshotImage = useEditorStore((state) => state.image);
+  const hasChanges = useEditorStore(hasUnsavedEdits);
+  const canUndo = useEditorStore(state => state.past.length > 0);
+  const canRedo = useEditorStore(state => state.future.length > 0);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   
@@ -120,15 +112,12 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
   // Unsaved-changes confirm dialog
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
-  const annotationsCountRef = useRef(0);
+  const nextImageRef = useRef<EditorPendingSource | null>(null);
 
   // Annotation UI state (not part of undo/redo)
   const [selectedTool, setSelectedTool] = useState<ToolType>("select");
   const [selectedAnnotation, setSelectedAnnotation] = useState<Annotation | null>(null);
   const [activeColor, setActiveColor] = useState("#FF3300");
-
-  // Crop undo stack — base image isn't in the store, so crops undo locally.
-  const cropUndoRef = useRef<Array<{ image: EditorBitmap; annotations: Annotation[]; settings: EditorSettings }>>([]);
 
   // Tracks the path represented by the latest persisted editor result. Every
   // crop/save creates a replacement file; the main window serially removes the
@@ -164,29 +153,27 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     editorActions.initialize();
   }, []);
 
-  useEffect(() => {
-    annotationsCountRef.current = annotations.length;
-  }, [annotations.length]);
-
   // Wipe everything a previous editing session could leave behind. Runs on
   // every open AND close so a reused window always starts clean.
   const resetEditorSession = useCallback(() => {
     editorActions.reset();
-    cropUndoRef.current = [];
+    nextImageRef.current = null;
+    setIsSaving(false);
+    setIsCopying(false);
+    setIsOCRProcessing(false);
     saveSessionRef.current = { path: "" };
     setSelectedAnnotation(null);
     setSelectedTool("select");
     setShowCloseConfirm(false);
     setShowOCRDialog(false);
     setOcrResults("");
-    setScreenshotImage(null);
     setImageLoaded(false);
     setLoadError(null);
   }, []);
 
   const openImage = useCallback((source: EditorPendingSource) => {
     resetEditorSession();
-    saveSessionRef.current = { path: source.imagePath };
+    saveSessionRef.current = { path: source.imagePath, ownerUid: source.ownerUid };
     editorActions.initialize();
     setAwaitingPreview(true);
     setOpenReq((prev) => ({
@@ -214,7 +201,13 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   const consumePendingOpen = useCallback(async () => {
     try {
       const pending = await invoke<EditorPendingSource | null>("take_editor_pending_path");
-      if (pending) openImage(pending);
+      if (!pending) return;
+      if (hasUnsavedEdits(useEditorStore.getState())) {
+        nextImageRef.current = pending;
+        setShowCloseConfirm(true);
+        await getCurrentWindow().show();
+        await getCurrentWindow().setFocus();
+      } else openImage(pending);
     } catch (e) {
       console.error("take_editor_pending_path failed:", e);
     }
@@ -222,33 +215,33 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    const listeners = nativeListeners();
     (async () => {
       try {
-        unlisten = await listen("editor-open", () => { void consumePendingOpen(); });
+        await listeners.add(listen("editor-open", () => { if (!disposed) void consumePendingOpen(); }));
       } catch {}
       if (!disposed) void consumePendingOpen();
     })();
-    return () => { disposed = true; unlisten?.(); };
+    return () => { disposed = true; listeners.dispose(); };
   }, [consumePendingOpen]);
 
   useEffect(() => {
     const w = getCurrentWindow();
-    let unlistenClose: (() => void) | null = null;
+    const listeners = nativeListeners();
     (async () => {
       try {
-        unlistenClose = await w.onCloseRequested(async (event) => {
+        await listeners.add(w.onCloseRequested(async (event) => {
           // Always intercept: the singleton window hides instead of closing.
           event.preventDefault();
-          if (annotationsCountRef.current > 0) {
+          if (hasUnsavedEdits(useEditorStore.getState())) {
             setShowCloseConfirm(true);
             return;
           }
           await closeEditor();
-        });
+        }));
       } catch {}
     })();
-    return () => { unlistenClose?.(); };
+    return listeners.dispose;
   }, [closeEditor]);
 
   // Restore window state on every open (a reused window may have been left
@@ -287,7 +280,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     const imagePath = openReq.path;
     setLoadError(null);
     setImageLoaded(false);
-    setScreenshotImage(null);
 
     // No image yet — pre-warmed window (or between sessions). Idle quietly in
     // the loading state until an open delivers a path.
@@ -444,8 +436,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         // the current display (whichever dimension binds). The fixed toolbar
         // row sits above the canvas, so it's excluded from the image's height
         // budget and added back to the window height.
-        const monitors = await availableMonitors();
-        const m = monitors[0];
+        const m = await currentMonitor();
+        if (cancelled) return;
         const scale = m?.scaleFactor || 1;
         const monLogW = (m?.size.width || 1440) / scale;
         const monLogH = (m?.size.height || 900) / scale;
@@ -458,16 +450,12 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         // Measure the real toolbar row instead of hardcoding — h-11 + a 1px
         // bottom border is 45px, but reading offsetHeight tracks any change.
         const toolbarH = toolbarRef.current?.offsetHeight || 45;
-        const imgAspect = imgLogW / imgLogH;
         const availW = monLogW * 0.85;
         const availH = monLogH * 0.85 - toolbarH;
         // Do NOT clamp to <=1 — smaller screenshots scale UP to a large window.
         const fit = Math.min(availW / imgLogW, availH / imgLogH);
-        // Derive the height from the ROUNDED width so a single rounding step
-        // governs the content aspect (avoids two independent roundings drifting
-        // apart and reintroducing a hairline bar).
-        const finalW = Math.round(imgLogW * fit);
-        const contentH = Math.round(finalW / imgAspect);
+        const finalW = Math.max(1, Math.round(imgLogW * fit));
+        const contentH = Math.max(1, Math.round(imgLogH * fit));
         const finalH = contentH + toolbarH;
 
         const win = getCurrentWindow();
@@ -491,7 +479,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       // Mount the annotation canvas only after the hidden native window already
       // has its final aspect-ratio-correct size. AnnotationCanvas reveals the
       // window after its first full-resolution draw.
-      setScreenshotImage(baseImg);
+      useEditorStore.getState().loadImage(baseImg);
       setImageLoaded(true);
     };
     img.onerror = () => {
@@ -583,9 +571,11 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     try { await win.setFocus(); } catch {}
   }, [openReq.nonce, openReq.path]);
 
-  const persistEditedImage = useCallback((canvas: HTMLCanvasElement, previewDataUrl: string) => {
-    return persistRef.current!(saveSessionRef.current, canvas, previewDataUrl);
-  }, []);
+  const finishEditing = useCallback(async () => {
+    const next = nextImageRef.current;
+    if (next) openImage(next);
+    else await closeEditor();
+  }, [closeEditor, openImage]);
 
   // Save handler — persists to the save dir + clipboard, notifies the main
   // window, then hides this one (was EditorOnlyApp's onSave + destroy).
@@ -593,20 +583,26 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     if (!screenshotImage || isSaving || isCopying) return;
 
     setIsSaving(true);
+    const session = saveSessionRef.current;
+    const snapshot = editorSnapshot(useEditorStore.getState());
     try {
       const highQualityCanvas = await renderHighQualityCanvas(annotations);
       if (!highQualityCanvas) return;
 
-      await persistEditedImage(highQualityCanvas, makeOptimisticThumbnail(highQualityCanvas));
-      await closeEditor();
+      if (session !== saveSessionRef.current) return;
+      await persistRef.current!(session, highQualityCanvas, makeOptimisticThumbnail(highQualityCanvas));
+      if (session !== saveSessionRef.current) return;
+      useEditorStore.getState().markSaved(snapshot);
+      if (!hasUnsavedEdits(useEditorStore.getState())) await finishEditing();
     } catch (err) {
+      if (session !== saveSessionRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setLoadError(`Failed to save: ${msg}`);
       toast.error("Failed to save image", { description: msg, duration: 5000 });
     } finally {
-      setIsSaving(false);
+      if (session === saveSessionRef.current) setIsSaving(false);
     }
-  }, [screenshotImage, annotations, renderHighQualityCanvas, isSaving, isCopying, persistEditedImage, closeEditor]);
+  }, [screenshotImage, annotations, renderHighQualityCanvas, isSaving, isCopying, finishEditing]);
 
   // Copy commits the full rendered editor result too. This keeps the rail and
   // Firebase on the exact image placed on the clipboard, including every
@@ -615,20 +611,23 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     if (!screenshotImage || isSaving || isCopying) return;
     
     setIsCopying(true);
+    const session = saveSessionRef.current;
+    const snapshot = editorSnapshot(useEditorStore.getState());
     try {
       const highQualityCanvas = await renderHighQualityCanvas(annotations);
       
-      if (!highQualityCanvas) {
-        setIsCopying(false);
-        return;
-      }
+      if (!highQualityCanvas) return;
 
-      await persistEditedImage(highQualityCanvas, makeOptimisticThumbnail(highQualityCanvas));
+      if (session !== saveSessionRef.current) return;
+      await persistRef.current!(session, highQualityCanvas, makeOptimisticThumbnail(highQualityCanvas));
+      if (session !== saveSessionRef.current) return;
+      useEditorStore.getState().markSaved(snapshot);
       
       toast.success("Screenshot copied to clipboard!", {
         duration: 2000,
       });
     } catch (err) {
+      if (session !== saveSessionRef.current) return;
       const errorMessage = err instanceof Error ? err.message : String(err);
       setLoadError(`Failed to copy: ${errorMessage}`);
       toast.error("Failed to copy", {
@@ -636,29 +635,29 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         duration: 3000,
       });
     } finally {
-      setIsCopying(false);
+      if (session === saveSessionRef.current) setIsCopying(false);
     }
-  }, [screenshotImage, annotations, renderHighQualityCanvas, isSaving, isCopying, persistEditedImage]);
+  }, [screenshotImage, annotations, renderHighQualityCanvas, isSaving, isCopying]);
 
   const handleOCRFullImage = useCallback(async () => {
     if (!screenshotImage || isOCRProcessing) return;
     setIsOCRProcessing(true);
+    const session = saveSessionRef.current;
     try {
       const hq = await renderHighQualityCanvas(annotations);
-      if (!hq) {
-        setIsOCRProcessing(false);
-        return;
-      }
+      if (!hq || session !== saveSessionRef.current) return;
       const text = await recognizeTextFromCanvas(hq);
+      if (session !== saveSessionRef.current) return;
       setOcrResults(text);
       setShowOCRDialog(true);
     } catch (err) {
+      if (session !== saveSessionRef.current) return;
       toast.error("OCR failed", {
         description: err instanceof Error ? err.message : String(err),
         duration: 5000,
       });
     } finally {
-      setIsOCRProcessing(false);
+      if (session === saveSessionRef.current) setIsOCRProcessing(false);
     }
   }, [screenshotImage, annotations, renderHighQualityCanvas, isOCRProcessing]);
 
@@ -667,11 +666,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     actions.addAnnotation(annotation);
     setSelectedAnnotation(annotation);
     setSelectedTool("select");
-  }, [actions]);
-
-  const handleAnnotationUpdateTransient = useCallback((annotation: Annotation) => {
-    actions.updateAnnotationTransient(annotation);
-    setSelectedAnnotation(annotation);
   }, [actions]);
 
   const handleAnnotationUpdate = useCallback((annotation: Annotation) => {
@@ -704,19 +698,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     }
   }, [selectedAnnotation, actions]);
 
-  // Persist a crop without closing. The main window receives an explicit
-  // replacement event immediately; it swaps the live tile, removes the prior
-  // local/cloud object, and publishes only this cropped result.
-  const exportCrop = useCallback(async (canvas: HTMLCanvasElement, previewDataUrl: string) => {
-    try {
-      await persistEditedImage(canvas, previewDataUrl);
-      toast.success("Cropped screenshot saved & copied", { duration: 2000 });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      toast.error("Failed to save crop", { description: msg, duration: 5000 });
-    }
-  }, [persistEditedImage]);
-
   // Crop — rect is in preview-pixel coordinates. Two outputs from the same rect:
   //   1. EXPORT: composite WITH annotations baked → saved to folder + clipboard.
   //   2. BASE:   composite WITHOUT annotations → the new editing image, with the
@@ -738,64 +719,52 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       canvas.getContext("2d")!.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
       return canvas;
     };
+    const session = saveSessionRef.current;
     const newBase = cropTo(previewImage);
     // Snapshot export before changing editor state. Annotations stay editable
     // on the new base; only the saved output has them baked in.
     const baked = annotations.length ? await renderHighQualityCanvas(annotations) : null;
-    if (annotations.length && !baked) return;
+    if (session !== saveSessionRef.current || (annotations.length && !baked)) return;
     const exported = baked ? cropTo(baked) : newBase;
-    cropUndoRef.current.push({
-      image: screenshotImage,
-      annotations: annotations.map((a) => ({ ...a })),
-      settings: { ...settings },
-    });
-    setScreenshotImage(newBase);
-    useEditorStore.getState().updateSettingsTransient({
-      padding: 0,
-      borderRadius: 0,
-      backgroundType: "transparent",
-      noiseAmount: 0,
-    });
-    actions.setAnnotations(annotations.map((a) => offsetAnnotation(a, -sx, -sy)));
+    useEditorStore.getState().crop(newBase, annotations.map((a) => offsetAnnotation(a, -sx, -sy)));
     setSelectedAnnotation(null);
     setSelectedTool("select");
-    void exportCrop(exported, makeOptimisticThumbnail(exported));
-  }, [previewImage, screenshotImage, annotations, settings, actions, renderHighQualityCanvas, exportCrop]);
-
-  const handleCropUndo = useCallback((): boolean => {
-    const snap = cropUndoRef.current.pop();
-    if (!snap) return false;
-    setScreenshotImage(snap.image);
-    useEditorStore.getState().updateSettingsTransient(snap.settings);
-    actions.setAnnotations(snap.annotations);
-    setSelectedAnnotation(null);
-    return true;
-  }, [actions]);
+    const snapshot = editorSnapshot(useEditorStore.getState());
+    try {
+      await persistRef.current!(session, exported, makeOptimisticThumbnail(exported));
+      if (session !== saveSessionRef.current) return;
+      useEditorStore.getState().markSaved(snapshot);
+      toast.success("Cropped screenshot saved & copied", { duration: 2000 });
+    } catch (err) {
+      if (session === saveSessionRef.current) {
+        toast.error("Failed to save crop", { description: String(err), duration: 5000 });
+      }
+    }
+  }, [previewImage, screenshotImage, annotations, renderHighQualityCanvas]);
 
   const requestClose = useCallback(() => {
-    if (annotations.length > 0) {
+    if (hasUnsavedEdits(useEditorStore.getState())) {
       setShowCloseConfirm(true);
     } else {
       void closeEditor();
     }
-  }, [annotations.length, closeEditor]);
+  }, [closeEditor]);
 
   const handleDiscardAndClose = useCallback(() => {
     setShowCloseConfirm(false);
-    void closeEditor();
-  }, [closeEditor]);
+    void finishEditing();
+  }, [finishEditing]);
 
   const handleSaveAndClose = useCallback(() => {
     setShowCloseConfirm(false);
     handleSave();
   }, [handleSave]);
 
-  // Undo/Redo handlers — a crop undoes before annotation history.
+  // Crops and annotations share one chronological history.
   const handleUndo = useCallback(() => {
-    if (handleCropUndo()) return;
     actions.undo();
     setSelectedAnnotation(null);
-  }, [actions, handleCropUndo]);
+  }, [actions]);
 
   const handleRedo = useCallback(() => {
     actions.redo();
@@ -805,7 +774,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // Delete annotation with keyboard
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (e.defaultPrevented || showCloseConfirm || showOCRDialog || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
       
@@ -818,37 +787,38 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedAnnotation, handleAnnotationDelete]);
+  }, [selectedAnnotation, handleAnnotationDelete, showCloseConfirm, showOCRDialog]);
 
   // Keyboard shortcuts for save/copy/undo/redo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Skip if typing in input fields
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (e.defaultPrevented || showCloseConfirm || showOCRDialog || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
 
+      const key = e.key.toLowerCase();
       // Save: Cmd+S
-      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+      if ((e.metaKey || e.ctrlKey) && key === "s") {
         e.preventDefault();
         if (imageLoaded && !isSaving && !isCopying) {
           handleSave();
         }
       }
       // Copy: Cmd+Shift+C
-      if ((e.metaKey || e.ctrlKey) && e.key === "c" && e.shiftKey) {
+      if ((e.metaKey || e.ctrlKey) && key === "c" && e.shiftKey) {
         e.preventDefault();
         if (imageLoaded && !isSaving && !isCopying) {
           handleCopy();
         }
       }
       // Undo: Cmd+Z
-      if ((e.metaKey || e.ctrlKey) && e.key === "z" && !e.shiftKey) {
+      if ((e.metaKey || e.ctrlKey) && key === "z" && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
       }
       // Redo: Cmd+Shift+Z or Cmd+Y
-      if ((e.metaKey || e.ctrlKey) && ((e.key === "z" && e.shiftKey) || e.key === "y")) {
+      if ((e.metaKey || e.ctrlKey) && ((key === "z" && e.shiftKey) || key === "y")) {
         e.preventDefault();
         handleRedo();
       }
@@ -860,7 +830,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [imageLoaded, isSaving, isCopying, handleSave, handleCopy, handleUndo, handleRedo, requestClose]);
+  }, [imageLoaded, isSaving, isCopying, handleSave, handleCopy, handleUndo, handleRedo, requestClose, showCloseConfirm, showOCRDialog]);
 
 
   return (
@@ -870,12 +840,16 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
           zoomHostRef={setZoomHost}
           selectedTool={selectedTool}
           onToolSelect={setSelectedTool}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={canUndo}
+          canRedo={canRedo}
           onDelete={selectedAnnotation ? handleDeleteSelected : undefined}
           onExtractText={handleOCRFullImage}
           isExtracting={isOCRProcessing}
           onSave={handleSave}
           isSaving={isSaving}
-          hasChanges={annotations.length > 0}
+          hasChanges={hasChanges}
           color={activeColor}
           onColorChange={handleColorChange}
         />
@@ -893,7 +867,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             showTransparencyGrid={false}
             activeColor={activeColor}
             onAnnotationAdd={handleAnnotationAdd}
-            onAnnotationUpdateTransient={handleAnnotationUpdateTransient}
             onAnnotationUpdate={handleAnnotationUpdate}
             onAnnotationSelect={setSelectedAnnotation}
             onAnnotationDelete={handleAnnotationDelete}
@@ -901,14 +874,15 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             onReady={revealReadyEditor}
           />
         ) : error ? (
-          <div className="text-center text-red-400 p-5">
+          <div role="alert" className="space-y-2 text-center text-red-400 p-5">
             <p className="mb-2 text-base font-medium text-balance">Could not load image</p>
-            <small className="text-foreground0 text-xs text-pretty">{error}</small>
+            <p className="text-muted-foreground text-sm text-pretty">{error}</p>
+            {loadError && <Button variant="outline" onClick={() => setOpenReq(req => ({ ...req, nonce: req.nonce + 1 }))}>Try again</Button>}
           </div>
         ) : imageLoaded ? (
-          <div className="text-muted-foreground text-base text-pretty">Generating preview...</div>
+          <div role="status" className="text-muted-foreground text-base text-pretty">Generating preview...</div>
         ) : (
-          <div className="text-muted-foreground text-base text-pretty">Loading image...</div>
+          <div role="status" className="text-muted-foreground text-base text-pretty">Loading image...</div>
         )}
         <canvas ref={canvasRef} style={{ display: "none" }} />
       </div>
@@ -917,16 +891,16 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         onOpenChange={setShowOCRDialog}
         text={ocrResults}
       />
-      <Dialog open={showCloseConfirm} onOpenChange={setShowCloseConfirm}>
+      <Dialog open={showCloseConfirm} onOpenChange={(open) => { if (!open) nextImageRef.current = null; setShowCloseConfirm(open); }}>
         <DialogContent className="sm:max-w-[420px]">
           <DialogHeader>
             <DialogTitle>Unsaved changes</DialogTitle>
             <DialogDescription>
-              You have unsaved annotations. Save your changes before closing?
+              Save your changes before leaving this screenshot?
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="ghost" onClick={() => setShowCloseConfirm(false)}>
+            <Button variant="ghost" onClick={() => { nextImageRef.current = null; setShowCloseConfirm(false); }}>
               Cancel
             </Button>
             <Button variant="destructive" onClick={handleDiscardAndClose}>

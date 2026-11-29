@@ -29,6 +29,7 @@ vi.mock("firebase/firestore", () => ({
   deleteDoc,
   doc: vi.fn((col, id) => ({ __doc: id, col })),
   getDocs,
+  getDocsFromServer: getDocs,
   limit: vi.fn(),
   onSnapshot: vi.fn(),
   orderBy: vi.fn(),
@@ -282,7 +283,7 @@ describe("backfillScreenshots", () => {
     sha256Hex.mockResolvedValue("dupe-sha");
     // Every dedup query returns a hit, so publishScreenshot short-circuits to
     // false BEFORE any thumbnail/canvas work — keeps this test jsdom-safe.
-    getDocs.mockResolvedValue({ empty: false, docs: [{ id: "exists" }] });
+    getDocs.mockResolvedValue({ empty: false, docs: [{ id: "exists", data: () => ({ fullPath: "existing/full.png" }) }] });
 
     const published = await backfillScreenshots(UID, DEVICE, [
       "/cache/a.png",
@@ -291,7 +292,7 @@ describe("backfillScreenshots", () => {
     ]);
 
     expect(published).toBe(0);
-    expect(getDocs).toHaveBeenCalledTimes(3);
+    expect(getDocs).toHaveBeenCalledTimes(1);
   });
 
   it("returns 0 and does nothing for an empty library", async () => {
@@ -307,7 +308,7 @@ describe("backfillScreenshots", () => {
         : Promise.resolve(undefined),
     );
     sha256Hex.mockResolvedValue("dupe-sha");
-    getDocs.mockResolvedValue({ empty: false, docs: [{ id: "exists" }] });
+    getDocs.mockResolvedValue({ empty: false, docs: [{ id: "exists", data: () => ({ fullPath: "existing/full.png" }) }] });
 
     await backfillScreenshots(UID, DEVICE, ["/cache/legacy_1.png"]);
     expect(getDocs).toHaveBeenCalledTimes(1);

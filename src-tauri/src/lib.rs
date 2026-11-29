@@ -11,6 +11,8 @@ mod commands;
 mod image;
 mod license;
 #[cfg(target_os = "macos")]
+mod promised_drag;
+#[cfg(target_os = "macos")]
 mod rail_interaction;
 mod screenshot;
 mod utils;
@@ -474,6 +476,9 @@ pub fn run() {
             rename_screenshot_to_doc_id,
             download_temporary_image,
             commands::prepare_local_drag_image,
+            #[cfg(target_os = "macos")]
+            promised_drag::start_promised_drag,
+            commands::set_rail_frame,
             commands::drag_diagnostic,
             commands::primary_mouse_button_down,
             save_image_to_downloads,

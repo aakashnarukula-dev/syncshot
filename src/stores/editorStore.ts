@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import { immer } from "zustand/middleware/immer";
+import type { EditorBitmap } from "@/lib/canvas-utils";
 import { Annotation } from "@/types/annotations";
 
 // ============================================================================
@@ -31,11 +32,14 @@ export interface EditorSettings {
 
 // Snapshot for undo/redo - stores complete state
 interface HistorySnapshot {
+  image: EditorBitmap | null;
   settings: EditorSettings;
   annotations: Annotation[];
 }
 
 interface EditorState {
+  image: EditorBitmap | null;
+  saved: HistorySnapshot | null;
   // Settings slice
   settings: EditorSettings;
   
@@ -51,7 +55,18 @@ interface EditorState {
   _historyPaused: boolean;
 }
 
+export function editorSnapshot({ image, settings, annotations }: HistorySnapshot): HistorySnapshot {
+  return { image, settings, annotations };
+}
+
+export function hasUnsavedEdits({ image, settings, annotations, saved }: EditorState): boolean {
+  return !!saved && (image !== saved.image || settings !== saved.settings || annotations !== saved.annotations);
+}
+
 interface EditorActions {
+  loadImage: (image: EditorBitmap) => void;
+  markSaved: (snapshot: HistorySnapshot) => void;
+  crop: (image: EditorBitmap, annotations: Annotation[]) => void;
   // Initialization
   initialize: () => Promise<void>;
   
@@ -124,6 +139,8 @@ const DEFAULT_SETTINGS: EditorSettings = {
 };
 
 const INITIAL_STATE: EditorState = {
+  image: null,
+  saved: null,
   settings: DEFAULT_SETTINGS,
   annotations: [],
   past: [],
@@ -140,6 +157,21 @@ export const useEditorStore = create<EditorStore>()(
   subscribeWithSelector(
     immer((set, get) => ({
       ...INITIAL_STATE,
+
+      loadImage: (image) => {
+        const snapshot = { ...editorSnapshot(INITIAL_STATE), image };
+        set({ ...INITIAL_STATE, ...snapshot, saved: snapshot, _isInitialized: true });
+      },
+
+      markSaved: (snapshot) => set({ saved: snapshot }),
+
+      crop: (image, annotations) => {
+        get().pushHistory();
+        set({
+          image, annotations, future: [],
+          settings: { ...get().settings, padding: 0, borderRadius: 0, backgroundType: "transparent", noiseAmount: 0 },
+        });
+      },
 
       // ========================================
       // Initialization
@@ -320,14 +352,9 @@ export const useEditorStore = create<EditorStore>()(
         const state = get();
         if (state._historyPaused) return;
         
-        const snapshot: HistorySnapshot = {
-          settings: structuredClone(state.settings),
-          annotations: structuredClone(state.annotations),
-        };
+        const snapshot = editorSnapshot(state);
         
-        set((s) => {
-          s.past = [...s.past, snapshot].slice(-MAX_HISTORY_SIZE);
-        });
+        set({ past: [...state.past, snapshot].slice(-MAX_HISTORY_SIZE) });
       },
 
       pauseHistory: () => {
@@ -347,16 +374,12 @@ export const useEditorStore = create<EditorStore>()(
         if (state.past.length === 0) return;
 
         const previous = state.past[state.past.length - 1];
-        const currentSnapshot: HistorySnapshot = {
-          settings: structuredClone(state.settings),
-          annotations: structuredClone(state.annotations),
-        };
+        const currentSnapshot = editorSnapshot(state);
 
-        set((s) => {
-          s.past = s.past.slice(0, -1);
-          s.future = [currentSnapshot, ...s.future].slice(0, MAX_HISTORY_SIZE);
-          s.settings = previous.settings;
-          s.annotations = previous.annotations;
+        set({
+          ...previous,
+          past: state.past.slice(0, -1),
+          future: [currentSnapshot, ...state.future].slice(0, MAX_HISTORY_SIZE),
         });
       },
 
@@ -365,16 +388,12 @@ export const useEditorStore = create<EditorStore>()(
         if (state.future.length === 0) return;
 
         const next = state.future[0];
-        const currentSnapshot: HistorySnapshot = {
-          settings: structuredClone(state.settings),
-          annotations: structuredClone(state.annotations),
-        };
+        const currentSnapshot = editorSnapshot(state);
 
-        set((s) => {
-          s.future = s.future.slice(1);
-          s.past = [...s.past, currentSnapshot].slice(-MAX_HISTORY_SIZE);
-          s.settings = next.settings;
-          s.annotations = next.annotations;
+        set({
+          ...next,
+          future: state.future.slice(1),
+          past: [...state.past, currentSnapshot].slice(-MAX_HISTORY_SIZE),
         });
       },
 

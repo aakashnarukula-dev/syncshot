@@ -45,14 +45,14 @@ let started = false;
 let accessTimer: ReturnType<typeof setInterval> | null = null;
 let accessGeneration = 0;
 let listeningUid: string | null = null;
-let accessCheckBusy = false;
+let checkingGeneration: number | null = null;
 
 async function refreshSyncAccess() {
-  if (accessCheckBusy) return;
+  if (checkingGeneration === accessGeneration) return;
   const uid = store().uid;
   if (!uid) return;
   const generation = accessGeneration;
-  accessCheckBusy = true;
+  checkingGeneration = generation;
   try {
     const { loadLicenseStatus } = await import("@/lib/license");
     const access = await loadLicenseStatus();
@@ -60,7 +60,7 @@ async function refreshSyncAccess() {
     if (access.state === "licensed" || access.state === "trial") {
       if (listeningUid !== uid) startListeners(uid);
     } else stopListeners();
-  } finally { accessCheckBusy = false; }
+  } finally { if (checkingGeneration === generation) checkingGeneration = null; }
 }
 let device: DeviceRef | null = null;
 let deviceId: string | null = null;
@@ -191,7 +191,7 @@ function handleClipboard(items: ClipboardDoc[]): void {
     lastClipboardSig = sig;
     store().setClipboard(items);
   }
-  if (items.length > 0) recentClipHash = items[0].hash;
+  recentClipHash = items[0]?.hash ?? null;
 }
 
 function stopListeners(): void {
@@ -311,7 +311,7 @@ export async function startSyncEngine(): Promise<void> {
     touchCurrentDevice();
     writeClipboardEntry(uid, device, event.payload.text, recentClipHash)
       .then((hash) => {
-        if (hash) recentClipHash = hash;
+        if (hash && listeningUid === uid) recentClipHash = hash;
       })
       .catch((err) => console.error("write clipboard failed:", err));
   });

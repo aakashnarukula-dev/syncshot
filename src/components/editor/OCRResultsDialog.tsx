@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { Copy, Check } from "lucide-react";
 import { toast } from "sonner";
@@ -22,7 +23,7 @@ export function OCRResultsDialog({ open, onOpenChange, text }: OCRResultsDialogP
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await invoke("set_clipboard_text", { text });
       setCopied(true);
       toast.success("Text copied to clipboard", {
         duration: 2000,
@@ -56,7 +57,7 @@ export function OCRResultsDialog({ open, onOpenChange, text }: OCRResultsDialogP
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Close
           </Button>
-          <Button variant="cta" onClick={handleCopy}>
+          <Button variant="cta" disabled={!text} onClick={handleCopy}>
             {copied ? (
               <>
                 <Check className="size-4" aria-hidden="true" />

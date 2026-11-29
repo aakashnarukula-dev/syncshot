@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { Circle, Square, Minus, ArrowUpRight, Type, Hash, MousePointer2, Hand, Trash2, Scan, Crop, FileText, Loader2, Check } from "lucide-react";
+import { Circle, Square, Minus, ArrowUpRight, Type, Hash, MousePointer2, Hand, Trash2, Scan, Crop, FileText, Loader2, Check, Undo2, Redo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ToolType } from "@/types/annotations";
@@ -9,6 +9,10 @@ interface AnnotationToolbarProps {
   zoomHostRef: React.Ref<HTMLDivElement>;
   selectedTool: ToolType;
   onToolSelect: (tool: ToolType) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
   onDelete?: () => void;
   onExtractText?: () => void;
   isExtracting?: boolean;
@@ -32,16 +36,26 @@ const tools: Array<{ type: ToolType; icon: React.ReactNode; label: string }> = [
   { type: "crop", icon: <Crop className="size-4" />, label: "Crop — drag, adjust handles, Enter" },
 ];
 
-export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, selectedTool, onToolSelect, onDelete, onExtractText, isExtracting, onSave, isSaving, hasChanges, color = "#FF3300", onColorChange }: AnnotationToolbarProps) {
+export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, selectedTool, onToolSelect, onUndo, onRedo, canUndo, canRedo, onDelete, onExtractText, isExtracting, onSave, isSaving, hasChanges, color = "#FF3300", onColorChange }: AnnotationToolbarProps) {
   return (
     <TooltipProvider delayDuration={200}>
       <div
         data-tauri-drag-region
+        role="group" aria-label="Screenshot editing tools"
         className="flex items-center gap-1 overflow-x-auto pr-3 h-11 bg-black border-b border-white/5"
       >
         <div data-tauri-drag-region className="flex-1 h-full" />
         <div ref={zoomHostRef} className="shrink-0" />
         <div className="flex shrink-0 items-center gap-1">
+          {([{ label: "Undo", Icon: Undo2, run: onUndo, enabled: canUndo, shortcut: "⌘Z" },
+             { label: "Redo", Icon: Redo2, run: onRedo, enabled: canRedo, shortcut: "⇧⌘Z" }]).map(({ label, Icon, run, enabled, shortcut }) => (
+            <Tooltip key={label}>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon" className="size-8" disabled={!enabled} aria-label={label} onClick={run}><Icon className="size-4" /></Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{label} <kbd>{shortcut}</kbd></TooltipContent>
+            </Tooltip>
+          ))}
           {tools.map((tool) => (
             <Tooltip key={tool.type}>
               <TooltipTrigger asChild>
@@ -70,8 +84,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
             <Tooltip>
               <TooltipTrigger asChild>
                 <label
-                  className="relative size-8 rounded-md grid place-items-center cursor-pointer hover:bg-white/5"
-                  aria-label="Pick color"
+                  className="relative size-8 rounded-md focus-within:ring-2 focus-within:ring-white grid place-items-center cursor-pointer hover:bg-white/5"
                 >
                   <span
                     className="size-4 rounded-full border border-white/30 shadow-inner"
@@ -79,6 +92,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
                   />
                   <input
                     type="color"
+                    aria-label="Annotation color"
                     value={color}
                     onChange={(e) => onColorChange(e.target.value)}
                     className="absolute inset-0 size-full cursor-pointer opacity-0"

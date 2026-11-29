@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 
-export interface EditorSaveSession { path: string }
+export interface EditorSaveSession { path: string; ownerUid?: string | null }
 
 /** Preserve edit order without holding the visible replacement behind clipboard
  * conversion. Each session owns its path, even when a new image opens mid-save. */
@@ -27,7 +27,7 @@ export function createEditorPersistence() {
       const copied = copies.catch(() => {}).then(() => invoke("copy_png_bytes_to_clipboard", bytes));
       copies = copied;
       void copied.catch(() => {});
-      await emit("editor-saved", { originalPath, newPath, previewDataUrl });
+      await emit("editor-saved", { originalPath, newPath, previewDataUrl, ownerUid: session.ownerUid });
       return { newPath, copied };
     });
     writes = saved;

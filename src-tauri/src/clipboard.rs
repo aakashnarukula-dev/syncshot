@@ -30,7 +30,7 @@ pub fn copy_image_bytes_to_clipboard(bytes: &[u8]) -> AppResult<()> {
 }
 
 #[cfg(target_os = "macos")]
-static IMAGE_CLIPBOARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CLIPBOARD_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// PNG is the most consistently accepted in-memory image representation across
 /// AppKit, Chromium and Electron targets. Keep the real encoded representation
@@ -62,7 +62,7 @@ fn write_image_to_clipboard(bytes: &[u8]) -> AppResult<()> {
     // Serialize clear+write as one operation. Auto-copy, editor save and a tile
     // copy can otherwise interleave on worker threads and leave a partial set
     // of pasteboard representations behind.
-    let _write_guard = IMAGE_CLIPBOARD_LOCK
+    let _write_guard = CLIPBOARD_WRITE_LOCK
         .lock()
         .map_err(|_| "Image clipboard lock was poisoned".to_string())?;
 
@@ -75,7 +75,7 @@ fn write_image_to_clipboard(bytes: &[u8]) -> AppResult<()> {
     let c_image_type = CString::new(image_uti).unwrap();
     let c_png_type = CString::new("public.png").unwrap();
 
-    unsafe {
+    objc2::rc::autoreleasepool(|_| unsafe {
         let ns_pasteboard_cls = objc2::runtime::AnyClass::get("NSPasteboard")
             .ok_or_else(|| "NSPasteboard class not found".to_string())?;
         let ns_string_cls = objc2::runtime::AnyClass::get("NSString")
@@ -123,9 +123,8 @@ fn write_image_to_clipboard(bytes: &[u8]) -> AppResult<()> {
                 return Err("Failed to write PNG clipboard fallback".to_string());
             }
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -223,15 +222,18 @@ pub fn start_clipboard_watcher(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         // Seed with the current count so we don't immediately re-emit whatever
         // already happens to be on the clipboard at launch.
-        let mut last = pasteboard_change_count();
+        let mut last = objc2::rc::autoreleasepool(|_| pasteboard_change_count());
         loop {
             std::thread::sleep(std::time::Duration::from_millis(400));
-            let count = pasteboard_change_count();
-            if count == last {
-                continue;
-            }
-            last = count;
-            if let Some(text) = pasteboard_string() {
+            let text = objc2::rc::autoreleasepool(|_| {
+                let count = pasteboard_change_count();
+                if count == last {
+                    return None;
+                }
+                last = count;
+                pasteboard_string()
+            });
+            if let Some(text) = text {
                 if !text.is_empty() {
                     let _ = app.emit("clipboard-changed", ClipboardChanged { text });
                 }
@@ -253,7 +255,10 @@ pub fn set_clipboard_string(text: &str) -> AppResult<()> {
     let c_text = CString::new(text).map_err(|e| format!("text cstring: {}", e))?;
     let c_type = CString::new(UTF8_PLAIN_TEXT).unwrap();
 
-    unsafe {
+    let _write_guard = CLIPBOARD_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Clipboard lock was poisoned".to_string())?;
+    objc2::rc::autoreleasepool(|_| unsafe {
         let pb_cls = objc2::runtime::AnyClass::get("NSPasteboard")
             .ok_or_else(|| "NSPasteboard class not found".to_string())?;
         let str_cls = objc2::runtime::AnyClass::get("NSString")
@@ -272,8 +277,8 @@ pub fn set_clipboard_string(text: &str) -> AppResult<()> {
         if !ok {
             return Err("Failed to set clipboard string".to_string());
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(not(target_os = "macos"))]

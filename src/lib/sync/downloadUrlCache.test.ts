@@ -90,3 +90,18 @@ describe("createDownloadUrlCache", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
+
+it("keeps a refreshed URL when an invalidated request finishes late", async () => {
+  let finishOld!: (url: string) => void;
+  const fetcher = vi.fn()
+    .mockImplementationOnce(() => new Promise<string>(resolve => { finishOld = resolve; }))
+    .mockResolvedValueOnce("new-url");
+  const cache = createDownloadUrlCache(fetcher);
+  const old = cache.get("image");
+  cache.invalidate("image");
+  expect(await cache.get("image")).toBe("new-url");
+  finishOld("old-url");
+  await old;
+  expect(await cache.get("image")).toBe("new-url");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

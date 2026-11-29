@@ -1,8 +1,8 @@
 import { createPortal } from "react-dom";
 import type { EditorBitmap } from "@/lib/canvas-utils";
-import { useRef, useEffect, useState, useCallback, memo } from "react";
+import { useRef, useEffect, useState, useCallback, useMemo, memo } from "react";
 import { Annotation, ToolType, Point } from "@/types/annotations";
-import { drawAnnotationOnCanvas } from "@/lib/annotation-utils";
+import { drawAnnotationOnCanvas, offsetAnnotation } from "@/lib/annotation-utils";
 import { cn } from "@/lib/utils";
 import { useEditorViewport } from "@/hooks/useEditorViewport";
 import { Button } from "@/components/ui/button";
@@ -106,8 +106,6 @@ interface AnnotationCanvasProps {
   /** Color applied to newly created annotations */
   activeColor?: string;
   onAnnotationAdd: (annotation: Annotation) => void;
-  /** Called during drag - should NOT commit to history */
-  onAnnotationUpdateTransient?: (annotation: Annotation) => void;
   /** Called on drag end - should commit to history */
   onAnnotationUpdate: (annotation: Annotation) => void;
   onAnnotationSelect: (annotation: Annotation | null) => void;
@@ -120,14 +118,13 @@ interface AnnotationCanvasProps {
 
 export const AnnotationCanvas = memo(function AnnotationCanvas({
   zoomHost,
-  annotations,
-  selectedAnnotation,
+  annotations: committed,
+  selectedAnnotation: selection,
   selectedTool,
   previewImage,
   showTransparencyGrid = false,
   activeColor = "#FF3300",
   onAnnotationAdd,
-  onAnnotationUpdateTransient,
   onAnnotationUpdate,
   onAnnotationSelect,
   onCrop,
@@ -136,7 +133,11 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<EditorBitmap | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const [gesturePreview, setGesturePreview] = useState<Annotation | null>(null);
+  const annotations = useMemo(() => gesturePreview
+    ? committed.map((a) => a.id === gesturePreview.id ? gesturePreview : a)
+    : committed, [committed, gesturePreview]);
+  const selectedAnnotation = gesturePreview ?? selection;
   const readyNotifiedRef = useRef(false);
   const { viewport, displayScale, isPanning, spacePressed, zoomIn, zoomOut, fitToWindow, actualSize, canZoomIn, canZoomOut, canActualSize, pointerHandlers } =
     useEditorViewport(containerRef, previewImage, selectedTool === "pan");
@@ -148,7 +149,7 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
   const [currentPoint, setCurrentPoint] = useState<Point | null>(null);
   const [draggingAnnotation, setDraggingAnnotation] = useState<string | null>(null);
   const [dragOffset, setDragOffset] = useState<Point | null>(null);
-  const [nextNumber, setNextNumber] = useState(1);
+  const nextNumber = useMemo(() => committed.reduce((max, a) => a.type === "number" ? Math.max(max, a.number) : max, 0) + 1, [committed]);
   const [resizingAnnotation, setResizingAnnotation] = useState<string | null>(null);
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
   const [resizeStartPoint, setResizeStartPoint] = useState<Point | null>(null);
@@ -171,15 +172,6 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     readyNotifiedRef.current = false;
     setImageLoaded(!!previewImage);
   }, [previewImage]);
-
-  // Cleanup RAF on unmount
-  useEffect(() => {
-    return () => {
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-      }
-    };
-  }, []);
 
   const getCanvasCoordinates = useCallback((e: React.MouseEvent<HTMLCanvasElement>): Point => {
     const canvas = canvasRef.current;
@@ -710,22 +702,14 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     onReady?.();
   }, [redraw, imageLoaded, onReady]);
 
-  // Clear any pending crop when leaving the crop tool or swapping image
+  // Seed the frame once per tool/image. Escape clears it until the user
+  // draws again or reselects Crop.
   useEffect(() => {
-    if (selectedTool !== "crop") {
-      setCropRect(null);
-      cropActionRef.current = null;
-    }
+    cropActionRef.current = null;
+    setCropRect(selectedTool === "crop" && previewImage
+      ? { x: 0, y: 0, width: previewImage.width, height: previewImage.height }
+      : null);
   }, [selectedTool, previewImage]);
-
-  // Picking the crop tool drops a frame around the whole image automatically —
-  // the user drags the handles inward instead of drawing a box from scratch.
-  useEffect(() => {
-    if (selectedTool === "crop" && !cropRect && imageLoaded && imageRef.current) {
-      const img = imageRef.current;
-      setCropRect({ x: 0, y: 0, width: img.width, height: img.height });
-    }
-  }, [selectedTool, imageLoaded, cropRect]);
 
   // Crop confirm/cancel via keyboard. Capture phase so Escape doesn't
   // bubble to the editor's "close window" handler while cropping.
@@ -773,7 +757,8 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
         const canvas = canvasRef.current;
         const hit = canvas ? Math.max(24, Math.min(canvas.width, canvas.height) * 0.04) : 24;
         const handle = cropHandleAt(point, cropRect, hit);
-        if (handle) {
+        const fullFrame = cropRect.width === canvas?.width && cropRect.height === canvas.height;
+        if (handle && !(handle === "move" && fullFrame)) {
           cropActionRef.current = {
             mode: handle === "move" ? "move" : "resize",
             handle,
@@ -978,6 +963,19 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     return cursorMap[handle] || "default";
   }, []);
 
+  const annotationAt = useCallback((point: Point): Annotation | null => {
+    const resizing = resizeStartAnnotationRef.current;
+    if (resizing && resizeStartPoint && resizeHandle) {
+      if (point.x === resizeStartPoint.x && point.y === resizeStartPoint.y) return null;
+      return applyResize(resizing, resizeHandle, point, resizeStartPoint, resizing);
+    }
+    const dragging = dragStartAnnotationRef.current;
+    if (!dragging || !dragOffset) return null;
+    const dx = point.x - dragOffset.x - dragging.x;
+    const dy = point.y - dragOffset.y - dragging.y;
+    return dx || dy ? offsetAnnotation(dragging, dx, dy) : null;
+  }, [dragOffset, resizeStartPoint, resizeHandle, applyResize]);
+
   const handleMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     if (selectedTool === "pan" || spacePressed || isPanning) return;
     const point = getCanvasCoordinates(e);
@@ -1005,49 +1003,9 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
       return;
     }
 
-    if (resizingAnnotation && resizeHandle && resizeStartPoint && resizeStartAnnotationRef.current) {
+    if (resizingAnnotation || draggingAnnotation) {
       setHoveredHandleId(null);
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-      }
-      
-      rafRef.current = requestAnimationFrame(() => {
-        const annotation = annotations.find((ann) => ann.id === resizingAnnotation);
-        if (annotation && resizeStartAnnotationRef.current) {
-          const updated = applyResize(annotation, resizeHandle, point, resizeStartPoint, resizeStartAnnotationRef.current);
-          if (onAnnotationUpdateTransient) {
-            onAnnotationUpdateTransient(updated);
-          } else {
-            onAnnotationUpdate(updated);
-          }
-        }
-      });
-    } else if (draggingAnnotation && dragOffset) {
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-      }
-      
-      rafRef.current = requestAnimationFrame(() => {
-        const annotation = annotations.find((ann) => ann.id === draggingAnnotation);
-        if (annotation) {
-          const dx = point.x - dragOffset.x - annotation.x;
-          const dy = point.y - dragOffset.y - annotation.y;
-          const updated = {
-            ...annotation,
-            x: point.x - dragOffset.x,
-            y: point.y - dragOffset.y,
-          };
-          if (annotation.type === "line" || annotation.type === "arrow") {
-            (updated as typeof annotation & { endX: number; endY: number }).endX = annotation.endX + dx;
-            (updated as typeof annotation & { endX: number; endY: number }).endY = annotation.endY + dy;
-          }
-          if (onAnnotationUpdateTransient) {
-            onAnnotationUpdateTransient(updated as Annotation);
-          } else {
-            onAnnotationUpdate(updated as Annotation);
-          }
-        }
-      });
+      setGesturePreview(annotationAt(point));
     } else if (isDrawing && startPoint) {
       setCurrentPoint(point);
     } else if (selectedTool === "select" && selectedAnnotation && selectedAnnotation.type !== "blur" && canvas) {
@@ -1077,9 +1035,9 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
         setHoveredHandleId(null);
       }
     }
-  }, [getCanvasCoordinates, resizingAnnotation, resizeHandle, resizeStartPoint, draggingAnnotation, dragOffset, annotations, isDrawing, startPoint, selectedTool, selectedAnnotation, applyResize, getHandleAtPoint, isPointInAnnotation, getCursorForHandle, onAnnotationUpdateTransient, onAnnotationUpdate, cropRect, spacePressed, isPanning]);
+  }, [getCanvasCoordinates, resizingAnnotation, draggingAnnotation, isDrawing, startPoint, selectedTool, selectedAnnotation, getHandleAtPoint, isPointInAnnotation, getCursorForHandle, annotationAt, cropRect, spacePressed, isPanning]);
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (event: React.MouseEvent<HTMLCanvasElement>) => {
     if (selectedTool === "crop") {
       const action = cropActionRef.current;
       cropActionRef.current = null;
@@ -1091,12 +1049,9 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     }
 
     if (isDrawing && startPoint && currentPoint && selectedTool && selectedTool !== "select") {
-      const newAnnotation = createAnnotation(selectedTool, startPoint, currentPoint);
+      const newAnnotation = createAnnotation(selectedTool, startPoint, getCanvasCoordinates(event));
       if (newAnnotation) {
         onAnnotationAdd(newAnnotation);
-        if (selectedTool === "number") {
-          setNextNumber((prev) => prev + 1);
-        }
         if (newAnnotation.type === "text") {
           setEditingTextId(newAnnotation.id);
         }
@@ -1104,44 +1059,14 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
       setIsDrawing(false);
       setStartPoint(null);
       setCurrentPoint(null);
-    } else if (resizingAnnotation && resizeStartAnnotationRef.current) {
-      const annotation = annotations.find((ann) => ann.id === resizingAnnotation);
-      if (annotation) {
-        const startAnn = resizeStartAnnotationRef.current;
-        let changed = false;
-        
-        if (annotation.type === "circle" && startAnn.type === "circle") {
-          changed = annotation.radius !== startAnn.radius;
-        } else if (annotation.type === "number" && startAnn.type === "number") {
-          changed = annotation.radius !== startAnn.radius;
-        } else if (annotation.type === "rectangle" && startAnn.type === "rectangle") {
-          changed = annotation.x !== startAnn.x || annotation.y !== startAnn.y || 
-                   annotation.width !== startAnn.width || annotation.height !== startAnn.height;
-        } else if (annotation.type === "text" && startAnn.type === "text") {
-          changed = annotation.x !== startAnn.x || annotation.y !== startAnn.y || 
-                   annotation.width !== startAnn.width || annotation.height !== startAnn.height;
-        } else if ((annotation.type === "line" || annotation.type === "arrow") && 
-                   (startAnn.type === "line" || startAnn.type === "arrow")) {
-          changed = annotation.x !== startAnn.x || annotation.y !== startAnn.y ||
-                   annotation.endX !== startAnn.endX || annotation.endY !== startAnn.endY;
-        }
-        
-        if (changed) {
-          onAnnotationUpdate(annotation);
-        }
-      }
+    } else if (resizingAnnotation || draggingAnnotation) {
+      const final = annotationAt(getCanvasCoordinates(event));
+      if (final) onAnnotationUpdate(final);
+      setGesturePreview(null);
       setResizingAnnotation(null);
       setResizeHandle(null);
       setResizeStartPoint(null);
       resizeStartAnnotationRef.current = null;
-    } else if (draggingAnnotation) {
-      const annotation = annotations.find((ann) => ann.id === draggingAnnotation);
-      if (annotation && dragStartAnnotationRef.current) {
-        const startAnn = dragStartAnnotationRef.current;
-        if (annotation.x !== startAnn.x || annotation.y !== startAnn.y) {
-          onAnnotationUpdate(annotation);
-        }
-      }
       setDraggingAnnotation(null);
       setDragOffset(null);
       dragStartAnnotationRef.current = null;

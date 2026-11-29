@@ -1,15 +1,14 @@
+import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { startDragMock, prepareDragMock, releaseDragMock, ensureDragIconMock } = vi.hoisted(() => ({
+const { startDragMock, prepareDragMock, releaseDragMock } = vi.hoisted(() => ({
   startDragMock: vi.fn().mockResolvedValue(undefined),
   prepareDragMock: vi.fn((path: string) => Promise.resolve({ path, temporary: false })),
   releaseDragMock: vi.fn().mockResolvedValue(undefined),
-  ensureDragIconMock: vi.fn().mockResolvedValue("/cache/icon.png"),
 }));
 
 vi.mock("@/lib/thumbCache", () => ({
-  ensureDragIconPath: ensureDragIconMock,
   getCachedThumbUrl: vi.fn(() => "data:image/png;base64,iVBORw0KGgo="),
   requestThumbUrl: vi.fn(() => ({
     promise: Promise.resolve(null),
@@ -26,6 +25,7 @@ const { downloadScreenshotToDownloads } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/sync/screenshots", () => ({
   downloadScreenshotToDownloads,
+  promisedScreenshot: vi.fn(async () => ({ url: "https://example.test/cold.png", name: "cold.png" })),
   prepareScreenshotDragSource: prepareDragMock,
   releaseScreenshotDragSource: releaseDragMock,
 }));
@@ -96,6 +96,17 @@ describe("ScreenshotThumbnail add image", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("toggles on the first mouse press and accepts keyboard activation once", () => {
+    const toggle = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
+    const pill = view.getByRole("button", { name: "Show screenshots" });
+    fireEvent.pointerDown(pill, { button: 0 });
+    fireEvent.click(pill, { detail: 1 });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    fireEvent.click(pill, { detail: 0 });
+    expect(toggle).toHaveBeenCalledTimes(2);
+  });
+
   it("Escape collapses an empty rail", () => {
     vi.useFakeTimers();
     try {
@@ -105,6 +116,16 @@ describe("ScreenshotThumbnail add image", () => {
       act(() => vi.advanceTimersByTime(400));
       expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
+  });
+
+  it("handles a native pill press and keeps the same control mounted across its resize", () => {
+    const toggle = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
+    const pill = view.getByRole("button", { name: "Show screenshots" });
+    act(() => window.dispatchEvent(new Event("syncshot-rail-pill")));
+    expect(toggle).toHaveBeenCalledTimes(1);
+    view.rerender(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
+    expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
   });
 
   it("reports hover and scroll activity to idle-timer owner", () => {
@@ -119,7 +140,7 @@ describe("ScreenshotThumbnail add image", () => {
         onActivity={onActivity}
       />,
     );
-    const rail = view.getByRole("button", { name: "Hide screenshots" }).parentElement?.parentElement;
+    const rail = view.container.querySelector(".bs-glass-rail");
     const scroller = view.container.querySelector(".overflow-y-auto");
 
     expect(rail).toBeTruthy();
@@ -143,6 +164,18 @@ describe("ThumbnailItem", () => {
     releaseDragMock.mockClear();
   });
 
+  it("drags a newly visible tile on its first press, before its preview exists", async () => {
+    const { getCachedThumbUrl } = await import("@/lib/thumbCache");
+    vi.mocked(getCachedThumbUrl).mockReturnValueOnce(null);
+    const view = render(<ThumbnailItem path="/cache/shot_123.png" warmDrag onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    await waitFor(() => expect(prepareDragMock).toHaveBeenCalledWith("/cache/shot_123.png"));
+    const button = view.getByRole("button", { name: "Open screenshot" });
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(button, { pointerId: 1, buttons: 1, clientX: 35, clientY: 24 });
+    await waitFor(() => expect(startDragMock).toHaveBeenCalledTimes(1));
+    view.unmount();
+  });
+
   it("starts drag on the first pointer gesture while unfocused, without a browser dragstart", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const source = { path: "/tmp/syncshot-cloud-one.png", temporary: true };
@@ -160,7 +193,7 @@ describe("ThumbnailItem", () => {
     fireEvent.pointerMove(image, { pointerId: 1, buttons: 1, clientX: 40, clientY: 20 });
     await waitFor(() => expect(startDragMock).toHaveBeenCalledTimes(1));
     expect(startDragMock).toHaveBeenCalledWith(
-      { item: [source.path], icon: "/cache/icon.png" }, expect.any(Function),
+      { item: [source.path], icon: expect.any(String) }, expect.any(Function),
     );
     expect(releaseDragMock).not.toHaveBeenCalled();
     startDragMock.mock.calls[0][1]({ result: "Cancelled", cursorPos: { x: 1, y: 1 } });
@@ -240,6 +273,29 @@ describe("ThumbnailItem", () => {
     await waitFor(() => expect(startDragMock).toHaveBeenCalledTimes(1));
     expect(prepareDragMock).toHaveBeenCalledTimes(1);
     expect(releaseDragMock).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("starts once when AppKit tracks a drag consumed by the scrolling webview", async () => {
+    const view = render(<ThumbnailItem path="/managed/scrolled.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    const button = view.getByRole("button", { name: "Open screenshot" });
+    act(() => {
+      button.dispatchEvent(new Event("syncshot-start-drag"));
+      button.dispatchEvent(new Event("syncshot-start-drag"));
+    });
+    await waitFor(() => expect(startDragMock).toHaveBeenCalledTimes(1));
+    view.unmount();
+  });
+
+  it("starts a native cloud drag on the first press while its original is downloading", async () => {
+    prepareDragMock.mockReturnValueOnce(new Promise(() => {}));
+    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    const image = view.getByAltText("Screenshot preview");
+    fireEvent.pointerDown(image, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(image, { pointerId: 1, buttons: 1, clientX: 40, clientY: 20 });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag",
+      expect.objectContaining({ url: "https://example.test/cold.png", name: "cold.png" })));
+    expect(startDragMock).not.toHaveBeenCalled();
     view.unmount();
   });
 

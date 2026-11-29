@@ -263,7 +263,7 @@ pub async fn rename_screenshot_to_doc_id(path: String, doc_id: String) -> Result
 /// Sanitize a supplied name into a safe filename for the local cache; fall back
 /// to a generated one if it sanitizes to empty. Pure (no I/O) so it can be unit
 /// tested without touching the filesystem or clipboard.
-fn safe_synced_filename(name: &str) -> Result<String, String> {
+pub(crate) fn safe_synced_filename(name: &str) -> Result<String, String> {
     let safe: String = name
         .chars()
         .map(|c| {
@@ -435,7 +435,7 @@ pub fn cleanup_temporary_cloud_materializations() {
     }
 }
 
-fn validate_synced_image_url(url: &str) -> Result<(), String> {
+pub(crate) fn validate_synced_image_url(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid image URL: {e}"))?;
     let host = parsed.host_str().unwrap_or_default();
     if parsed.scheme() != "https"
@@ -466,7 +466,7 @@ fn remote_image_download_lock(url: &str) -> std::sync::Arc<tauri::async_runtime:
     locks.entry(url.to_owned()).or_default().clone()
 }
 
-async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, String> {
     validate_synced_image_url(url)?;
     if let Some(bytes) = cached_remote_image(url) {
         return Ok(bytes);
@@ -574,10 +574,12 @@ pub async fn copy_remote_image_to_clipboard(url: String) -> Result<(), String> {
 pub async fn download_temporary_image(url: String, name: String) -> Result<String, String> {
     let bytes = fetch_synced_image_bytes(&url).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let safe = synced_filename_for(&name, &bytes)?;
         let unique = crate::utils::get_timestamp()?;
-        let path = std::env::temp_dir().join(format!("syncshot-cloud-{unique}-{safe}"));
-        fs::write(&path, bytes).map_err(|e| format!("Failed to write temp image: {e}"))?;
+        let path = write_image_to_directory(
+            &std::env::temp_dir(),
+            &format!("syncshot-cloud-{unique}-{name}"),
+            &bytes,
+        )?;
         Ok(path.to_string_lossy().into_owned())
     })
     .await
@@ -972,6 +974,7 @@ pub struct EditorPendingSource {
     image_path: String,
     image_url: Option<String>,
     preview_url: Option<String>,
+    owner_uid: Option<String>,
 }
 
 static EDITOR_PENDING_PATH: Mutex<Option<EditorPendingSource>> = Mutex::new(None);
@@ -1019,6 +1022,7 @@ pub async fn open_editor_window(
     image_path: String,
     image_url: Option<String>,
     preview_url: Option<String>,
+    owner_uid: Option<String>,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
     let _ = label; // singleton now; parameter kept for IPC compatibility
@@ -1026,6 +1030,7 @@ pub async fn open_editor_window(
         if let Ok(mut pending) = EDITOR_PENDING_PATH.lock() {
             *pending = Some(EditorPendingSource {
                 image_path,
+                owner_uid,
                 image_url: image_url.filter(|url| !url.is_empty()),
                 preview_url: preview_url.filter(|url| !url.is_empty()),
             });
@@ -1580,6 +1585,63 @@ pub async fn request_capture_permission(app: AppHandle) -> Result<bool, String> 
     })
     .await
     .map_err(|e| format!("Permission task failed: {e}"))?
+}
+
+/// Move both edges of the rail in one AppKit update. Separate size and position
+/// calls briefly place the pill at the top of the screen between clicks.
+#[tauri::command]
+pub async fn set_rail_frame(
+    window: tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if window.label() != "main"
+        || ![x, y, width, height].iter().all(|n| n.is_finite())
+        || width <= 0.0
+        || height <= 0.0
+    {
+        return Err("Invalid rail frame".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSScreen, NSView};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        use objc2_modern::MainThreadMarker;
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        window
+            .with_webview(move |webview| {
+                let frame_applied = MainThreadMarker::new()
+                    .and_then(|mtm| {
+                        let view = unsafe { &*webview.inner().cast::<NSView>() };
+                        let window = view.window()?;
+                        // AppKit's primary screen defines the origin for all displays.
+                        let primary = NSScreen::screens(mtm).firstObject()?;
+                        let bottom = primary.frame().size.height - y - height;
+                        let frame =
+                            NSRect::new(NSPoint::new(x, bottom), NSSize::new(width, height));
+                        window.setFrame_display(frame, true);
+                        Some(())
+                    })
+                    .is_some();
+                let _ = tx.try_send(frame_applied);
+            })
+            .map_err(|e| e.to_string())?;
+        if rx.recv().await != Some(true) {
+            return Err("Rail window unavailable".into());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window
+            .set_size(tauri::LogicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(tauri::LogicalPosition::new(x, y))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Rail drag lifecycle stages from the webview, logged beside capture stages.

@@ -4,6 +4,10 @@ use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions, NSView};
 use objc2_foundation::{NSDictionary, NSString};
 use objc2_modern::{runtime::AnyObject, AnyThread};
 
+extern "C" {
+    fn syncshot_set_rail_mouse_monitor(view: *mut std::ffi::c_void, enabled: bool);
+}
+
 const TRACKING_MARKER: &str = "SyncShotInactiveRailTracking";
 
 fn inactive_tracking_options(options: NSTrackingAreaOptions) -> NSTrackingAreaOptions {
@@ -23,6 +27,7 @@ fn inactive_tracking_options(options: NSTrackingAreaOptions) -> NSTrackingAreaOp
 pub fn configure(window: &tauri::WebviewWindow, enabled: bool) -> tauri::Result<()> {
     window.with_webview(move |webview| unsafe {
         // Tauri guarantees that this closure runs on the AppKit main thread.
+        syncshot_set_rail_mouse_monitor(webview.inner().cast(), enabled);
         let view = &*webview.inner().cast::<NSView>();
         let marker = NSString::from_str(TRACKING_MARKER);
         let marker_object: &AnyObject = &marker;

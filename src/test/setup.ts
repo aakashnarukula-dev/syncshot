@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/plugin-store", () => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+  Channel: class { onmessage = () => {}; },
   convertFileSrc: vi.fn((path: string) => `asset://${path}`),
 }));
 

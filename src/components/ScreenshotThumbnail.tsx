@@ -1,11 +1,12 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { animate } from "motion";
+import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { Check, ChevronLeft, ClipboardList, Copy, Download, Image as ImageIcon, ImageOff, ImagePlus, Link2, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useSyncStore } from "@/stores/syncStore";
-import { ensureDragIconPath, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
+import { getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
 import { cloudScreenshotId, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
 import { computePreloadRange, computeWindowRange, RAIL_THUMB_BUFFER, shouldLoadMore, windowItemTop, windowTotalHeight, type WindowRange } from "@/lib/railWindow";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
@@ -35,8 +36,8 @@ const COL_OUT_KEYFRAMES = {
   scaleX: [1, 0.3],
   scaleY: [1, 0.1],
 };
-const COL_IN_MS = 300;
-const COL_OUT_MS = 280;
+const COL_IN_MS = 180;
+const COL_OUT_MS = 160;
 
 interface ScreenshotThumbnailProps {
   paths: string[];
@@ -146,7 +147,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     setAnimatingOut(false);
     if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
     const el = colRef.current;
-    if (!el) return;
+    if (!el || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     animRef.current?.stop();
     animRef.current = animate(el, COL_IN_KEYFRAMES, {
       duration: COL_IN_MS / 1000,
@@ -173,6 +174,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
       }
       onToggleCollapsed();
     };
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { complete(); return; }
     collapseTimerRef.current = setTimeout(complete, COL_OUT_MS + 100);
     const el = colRef.current;
     if (!el) {
@@ -206,41 +208,47 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     return () => window.removeEventListener("keydown", onKey);
   }, [paths.length, isCollapsed, columnView, triggerCollapse]);
 
+  useEffect(() => {
+    let pressed: Element | null = null;
+    const press = (event: Event) => {
+      const { x, y } = (event as CustomEvent<{ x: number; y: number }>).detail;
+      pressed = document.elementFromPoint(x, y)?.closest("[data-rail-image]") ?? null;
+    };
+    const drag = () => { if (pressed?.isConnected) pressed.dispatchEvent(new Event("syncshot-start-drag")); };
+    const release = () => { pressed?.dispatchEvent(new Event("syncshot-end-drag")); pressed = null; };
+    window.addEventListener("syncshot-rail-pill", onToggleCollapsed);
+    window.addEventListener("syncshot-rail-press", press);
+    window.addEventListener("syncshot-rail-drag", drag);
+    window.addEventListener("syncshot-rail-release", release);
+    return () => {
+      window.removeEventListener("syncshot-rail-pill", onToggleCollapsed);
+      window.removeEventListener("syncshot-rail-press", press);
+      window.removeEventListener("syncshot-rail-drag", drag);
+      window.removeEventListener("syncshot-rail-release", release);
+    };
+  }, [onToggleCollapsed]);
+
   // The column stays MOUNTED while collapsed (display:none), so re-expanding is
   // pure CSS + the genie-in: no remount, no thumbnail IPC/decode replay.
   return (
     <>
-      {isCollapsed ? (
-        <button
-          type="button"
-          onClick={onToggleCollapsed}
-          aria-label="Show screenshots"
-          className="bs-edge-pill h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-white/20 text-white cursor-pointer transition-[background,box-shadow] bs-pill-in"
-        >
-          <ImageIcon className="size-3.5" aria-hidden="true" />
-        </button>
-      ) : null}
+      <button
+        type="button"
+        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); onToggleCollapsed(); } }}
+        onClick={event => { if (event.detail === 0) onToggleCollapsed(); }}
+        aria-label={isCollapsed ? "Show screenshots" : "Hide screenshots"}
+        className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-white/20 text-white cursor-pointer transition-[background,box-shadow] ${isCollapsed ? "bs-pill-in" : ""}`}
+      >
+        {isCollapsed ? <ImageIcon className="size-3.5" aria-hidden="true" /> : <ChevronLeft className="size-3.5" aria-hidden="true" />}
+      </button>
       <div
-        ref={colRef}
         className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-white/[0.14] ${isCollapsed ? "hidden" : "flex"}`}
-        style={{ transformOrigin: "left center", opacity: 0 }}
         onMouseEnter={() => onHoverChange?.(true)}
         onMouseMove={() => onHoverChange?.(true)}
         onMouseLeave={() => onHoverChange?.(false)}
         onWheel={onActivity}
       >
-        {/* Same edge pill as the collapsed handle, locked to true rail center. */}
-        <div className="absolute left-0 z-30" style={{ top: "calc(50% - 36px)" }}>
-          <button
-            type="button"
-            onClick={triggerCollapse}
-            aria-label="Hide screenshots"
-            className="bs-edge-pill h-[72px] w-[24px] flex items-center justify-center border border-l-0 border-white/20 text-white cursor-pointer transition-[background,box-shadow]"
-          >
-            <ChevronLeft className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
-        <div className="flex-1 min-w-0 flex flex-col pl-[24px]">
+        <div ref={colRef} style={{ transformOrigin: "left center" }} className="flex-1 min-w-0 flex flex-col pl-[24px]">
           {/* Screenshots / Text segmented toggle, pinned above the active list. */}
           <div className="shrink-0 pt-3 pb-1.5 pr-3 pl-1">
             <input
@@ -363,6 +371,12 @@ interface VirtualThumbListProps {
 }
 
 function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
+  const localIds = useSyncStore(state => state.localCaptureDocIds);
+  const stagingById = useMemo(() => {
+    const aliases = new Map<string, string>();
+    for (const [local, id] of Object.entries(localIds)) if (!aliases.has(id)) aliases.set(id, local);
+    return aliases;
+  }, [localIds]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
   const preloadSignatureRef = useRef("");
@@ -524,11 +538,11 @@ function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove,
           const index = start + offset;
           return (
             <div
-              key={path}
+              key={stagingById.get(cloudScreenshotId(path) ?? "") ?? path}
               className="absolute inset-x-0"
               style={{ top: windowItemTop(index, itemHeight, LIST_GAP), height: itemHeight }}
             >
-              <ThumbnailItem path={path} onEdit={onEdit} onRemove={onRemove} readOnly={isReadOnly(path)} onDragStateChange={onDragStateChange} />
+              <ThumbnailItem path={path} warmDrag={revealed && index >= layout.visibleStart && index < layout.visibleEnd} onEdit={onEdit} onRemove={onRemove} readOnly={isReadOnly(path)} onDragStateChange={onDragStateChange} />
             </div>
           );
         })}
@@ -538,6 +552,7 @@ function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove,
 }
 
 interface ThumbnailItemProps {
+  warmDrag?: boolean;
   path: string;
   onEdit: (path: string) => void;
   onRemove: (path: string) => void;
@@ -608,7 +623,23 @@ function dragDiagnostic(stage: string) {
     .catch(() => {});
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemove, readOnly, onDragStateChange }: ThumbnailItemProps) {
+// Reuse already-decoded preview pixels. A cross-origin or loading thumbnail
+// falls back to the bundled PNG immediately; neither blocks the OS drag.
+function iconForDrag(image: HTMLImageElement | null): string {
+  if (!image?.naturalWidth || !image.naturalHeight) return fallbackDragIcon;
+  try {
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 96 / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return fallbackDragIcon;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png");
+  } catch { return fallbackDragIcon; }
+}
+
+export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, onEdit, onRemove, readOnly, onDragStateChange }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   // New Mac/Android uploads persist a tokenized thumbnail URL in Firestore.
@@ -641,8 +672,9 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exitingRef = useRef(false);
   const readyRef = useRef(false);
+  const dragImageRef = useRef<HTMLImageElement>(null);
   const remoteFallbackRef = useRef<Promise<string | null> | null>(null);
-  const dragPreparationRef = useRef<Promise<{ source: ScreenshotDragSource; icon: string }> | null>(null);
+  const dragPreparationRef = useRef<Promise<ScreenshotDragSource> | null>(null);
   const dragWarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragActiveRef = useRef(false);
@@ -654,7 +686,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
   // holding the button instead of letting go before the OS drag can start.
   const [dragPending, setDragPending] = useState(false);
   const pointerHeldRef = useRef(false);
-  const dragPointerRef = useRef<{ id: number; x: number; y: number; target: HTMLImageElement } | null>(null);
+  const dragButtonRef = useRef<HTMLButtonElement>(null);
+  const dragPointerRef = useRef<{ id: number; x: number; y: number; target: HTMLButtonElement } | null>(null);
   const suppressDragClickRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -670,35 +703,31 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
     const pending = dragPreparationRef.current;
     dragPreparationRef.current = null;
     if (pending) {
-      void pending.then(async ({ source }) => {
+      void pending.then(async (source) => {
         const { releaseScreenshotDragSource } = await import("@/lib/sync/screenshots");
         await releaseScreenshotDragSource(source);
       }).catch(() => {});
     }
   };
 
-  const prepareDrag = () => {
+  const prepareDrag = useCallback(() => {
     if (!dragPreparationRef.current) {
-      dragPreparationRef.current = (async () => {
-        const { prepareScreenshotDragSource, releaseScreenshotDragSource } = await import("@/lib/sync/screenshots");
-        const source = await prepareScreenshotDragSource(path);
-        try {
-          // Never pass a full-resolution or missing image as the native drag
-          // icon. AppKit can abort the entire app when its NSImage is invalid.
-          const icon = await ensureDragIconPath(source.path);
-          if (!icon) throw new Error("Screenshot preview is unavailable");
-          return { source, icon };
-        } catch (error) {
-          await releaseScreenshotDragSource(source);
-          throw error;
-        }
-      })().catch((error) => {
-        dragPreparationRef.current = null;
-        throw error;
+      const preparing = import("@/lib/sync/screenshots").then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
+      dragPreparationRef.current = preparing;
+      void preparing.catch(() => {
+        if (dragPreparationRef.current === preparing) dragPreparationRef.current = null;
       });
     }
     return dragPreparationRef.current;
-  };
+  }, [path]);
+
+  // Visible tiles have a real file ready before a press, including a fresh local
+  // capture. Scroll overscan still preloads cloud bytes, without creating files.
+  useEffect(() => {
+    if (!warmDrag || isUploading) return;
+    const timer = setTimeout(() => { void prepareDrag().catch(() => {}); }, cloudId ? 80 : 0);
+    return () => clearTimeout(timer);
+  }, [warmDrag, isUploading, cloudId, prepareDrag]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -723,7 +752,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
     };
     // Each tile owns its prepared file for its full mounted lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  }, []);
 
   // Resolve a Firebase Storage token URL for this tile when its local cache
   // file is missing or won't decode — a synced (remote) shot whose Rust
@@ -922,7 +951,22 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
     abandonPendingDragRef.current = finish;
     void (async () => {
       try {
-        const prepared = await prepareDrag();
+        const file = prepareDrag().then(source => ({ kind: "file" as const, source }));
+        let promiseTimer: ReturnType<typeof setTimeout> | undefined;
+        const alternatives: Array<Promise<{ kind: "file"; source: ScreenshotDragSource } | { kind: "promise"; url: string; name: string }>> = [file];
+        if (cloudId) {
+          // AppKit starts tracking immediately. File URL and image receivers
+          // request the original from the native pasteboard when needed.
+          alternatives.push(new Promise(resolve => {
+            promiseTimer = setTimeout(() => {
+              void import("@/lib/sync/screenshots").then(m => m.promisedScreenshot(path))
+                .then(info => { if (info) resolve({ kind: "promise", ...info }); }).catch(() => {});
+            }, 60);
+          }));
+        }
+        let prepared;
+        try { prepared = await Promise.race(alternatives); }
+        finally { clearTimeout(promiseTimer); }
         const waited = Math.round(performance.now() - dragStartedAt);
         // Native drag must begin while mouse button is still held. Delayed
         // cloud download after release previously spawned a ghost drag.
@@ -934,18 +978,31 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
         abandonPendingDragRef.current = null;
         dragDiagnostic(`start ms=${waited}`);
         clearPendingHint();
-        dragPreparationRef.current = null;
         releaseDragPointer();
         started = true;
+        if (prepared.kind === "promise") {
+          const channel = new Channel<boolean>();
+          channel.onmessage = dropped => {
+            dragDiagnostic(dropped ? "promise-dropped" : "promise-cancelled");
+            finish();
+          };
+          try {
+            await invoke("start_promised_drag", { url: prepared.url, name: prepared.name, onEnd: channel });
+            if (!finished) watchdog = setTimeout(finish, 300_000);
+          } catch (error) { finish(); throw error; }
+          return;
+        }
+        dragPreparationRef.current = null;
+        const { source } = prepared;
         try {
-          await startDrag({ item: [prepared.source.path], icon: prepared.icon }, ({ result }) => {
+          await startDrag({ item: [source.path], icon: iconForDrag(dragImageRef.current) }, ({ result }) => {
             dragDiagnostic(`result ${result === "Dropped" ? "dropped" : "cancelled"}`);
             // Target apps may read file after macOS reports drop. Keep cloud
             // copy briefly after success; cancellation needs no grace period.
             const delay = result === "Dropped" ? 120_000 : 0;
             setTimeout(() => {
               void import("@/lib/sync/screenshots").then(({ releaseScreenshotDragSource }) =>
-                releaseScreenshotDragSource(prepared.source),
+                releaseScreenshotDragSource(source),
               );
             }, delay);
             finish();
@@ -954,7 +1011,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
           if (!finished) watchdog = setTimeout(finish, 300_000);
         } catch (error) {
           const { releaseScreenshotDragSource } = await import("@/lib/sync/screenshots");
-          await releaseScreenshotDragSource(prepared.source);
+          await releaseScreenshotDragSource(source);
           finish();
           throw error;
         }
@@ -1058,6 +1115,27 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
       .finally(() => setIsDownloading(false));
   };
 
+  useEffect(() => {
+    const button = dragButtonRef.current;
+    const start = () => {
+      if (isUploading || dragActiveRef.current) return;
+      pointerHeldRef.current = true;
+      suppressDragClickRef.current = true;
+      beginDrag();
+    };
+    const end = () => {
+      pointerHeldRef.current = false;
+      releaseDragPointer();
+      abandonPendingDragRef.current?.();
+    };
+    button?.addEventListener("syncshot-start-drag", start);
+    button?.addEventListener("syncshot-end-drag", end);
+    return () => {
+      button?.removeEventListener("syncshot-start-drag", start);
+      button?.removeEventListener("syncshot-end-drag", end);
+    };
+  });
+
   const slideOutAndRemove = () => {
     if (exitingRef.current) return;
     exitingRef.current = true;
@@ -1071,52 +1149,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
         isExiting ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
       }`}
     >
-      {/* Skeleton keeps the slot's fixed size and animates while the thumbnail
-          decodes, so fast scrolling shows a shimmer instead of blank gaps.
-          Hidden once the image is ready OR the tile reached its terminal
-          "unavailable" state — it never loops back to the shimmer. */}
-      <div
-        aria-hidden="true"
-        className={`absolute inset-0 rounded-md bs-thumb-shimmer transition-opacity duration-200 ${
-          ready || failed ? "opacity-0 bs-thumb-shimmer-done" : "opacity-100"
-        }`}
-      />
-      {failed ? (
-        // Terminal "unavailable" tile: no valid blob anywhere (orphaned/corrupted
-        // doc, or a synced shot whose bytes never downloaded). Static, not
-        // clickable-to-edit — but the delete + share buttons below stay usable so
-        // the user can SEE it and remove it instead of staring at an endless
-        // shimmer.
-        <div
-          className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-md border border-neutral-700/40 bg-neutral-900/80 text-neutral-500 select-none"
-        >
-          <ImageOff className="size-6" aria-hidden="true" />
-          <span className="text-[11px] font-medium">Unavailable</span>
-        </div>
-      ) : src ? (
-        <img
-          src={src}
-          alt="Screenshot preview"
-          // CORS mode must match how this src was (probe-)loaded. Three source
-          // kinds, two modes:
-          //   • blob:/data:  (own-capture thumbnail bytes) → NO crossOrigin. A
-          //     blob URL is same-origin; this is the origin-independent path
-          //     that renders in the release localhost webview.
-          //   • https://     (remote Firebase token URL) → NO crossOrigin. The
-          //     Storage bucket has no CORS config, so a cors request is rejected
-          //     and a synced shot would fall to "?"; a plain no-cors <img> loads
-          //     the token URL fine, like the public share link.
-          //   • asset://     (local full-res fallback) → crossOrigin="anonymous".
-          //     Tauri's asset protocol supplies CORS headers.
-          crossOrigin={/^(blob:|data:|https?:\/\/)/i.test(src) ? undefined : "anonymous"}
-          decoding="async"
-          className={`relative block h-full w-full object-cover select-none rounded-md cursor-pointer transition-opacity duration-200 ${
-            ready ? "opacity-100" : "opacity-0"
-          }`}
-          // WebKit's HTML drag negotiation can consume the first gesture in
-          // an inactive window and emits pointercancel during the handoff.
-          // Track a small pointer movement ourselves, then start the OS drag.
-          draggable={false}
+      <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot" className="relative block size-full rounded-md focus-visible:outline-2 focus-visible:outline-white"
           onMouseEnter={() => {
             if (isUploading) return;
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
@@ -1160,6 +1193,65 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
             suppressDragClickRef.current = true;
             beginDrag();
           }}
+          onClick={() => {
+            if (suppressDragClickRef.current) {
+              suppressDragClickRef.current = false;
+              return;
+            }
+            if (isUploading) {
+              toast.info("Image is still uploading", { duration: 1800 });
+            } else {
+              onEdit(path);
+            }
+          }}
+      >
+      {/* Skeleton keeps the slot's fixed size and animates while the thumbnail
+          decodes, so fast scrolling shows a shimmer instead of blank gaps.
+          Hidden once the image is ready OR the tile reached its terminal
+          "unavailable" state — it never loops back to the shimmer. */}
+      <div
+        aria-hidden="true"
+        className={`absolute inset-0 rounded-md bs-thumb-shimmer transition-opacity duration-200 ${
+          ready || failed ? "opacity-0 bs-thumb-shimmer-done" : "opacity-100"
+        }`}
+      />
+      {failed ? (
+        // Terminal "unavailable" tile: no valid blob anywhere (orphaned/corrupted
+        // doc, or a synced shot whose bytes never downloaded). Static, not
+        // clickable-to-edit — but the delete + share buttons below stay usable so
+        // the user can SEE it and remove it instead of staring at an endless
+        // shimmer.
+        <div
+          className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-md border border-neutral-700/40 bg-neutral-900/80 text-neutral-500 select-none"
+        >
+          <ImageOff className="size-6" aria-hidden="true" />
+          <span className="text-[11px] font-medium">Unavailable</span>
+        </div>
+      ) : src ? (
+        <img
+          ref={dragImageRef}
+          src={src}
+          alt="Screenshot preview"
+          // CORS mode must match how this src was (probe-)loaded. Three source
+          // kinds, two modes:
+          //   • blob:/data:  (own-capture thumbnail bytes) → NO crossOrigin. A
+          //     blob URL is same-origin; this is the origin-independent path
+          //     that renders in the release localhost webview.
+          //   • https://     (remote Firebase token URL) → NO crossOrigin. The
+          //     Storage bucket has no CORS config, so a cors request is rejected
+          //     and a synced shot would fall to "?"; a plain no-cors <img> loads
+          //     the token URL fine, like the public share link.
+          //   • asset://     (local full-res fallback) → crossOrigin="anonymous".
+          //     Tauri's asset protocol supplies CORS headers.
+          crossOrigin={/^(blob:|data:|https?:\/\/)/i.test(src) ? undefined : "anonymous"}
+          decoding="async"
+          className={`relative block h-full w-full object-cover select-none rounded-md cursor-pointer transition-opacity duration-200 ${
+            ready ? "opacity-100" : "opacity-0"
+          }`}
+          // WebKit's HTML drag negotiation can consume the first gesture in
+          // an inactive window and emits pointercancel during the handoff.
+          // Track a small pointer movement ourselves, then start the OS drag.
+          draggable={false}
           onLoad={() => {
             readyRef.current = true;
             setReady(true);
@@ -1192,19 +1284,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, onEdit, onRemov
             }
             setFailed(true);
           }}
-          onClick={() => {
-            if (suppressDragClickRef.current) {
-              suppressDragClickRef.current = false;
-              return;
-            }
-            if (isUploading) {
-              toast.info("Image is still uploading", { duration: 1800 });
-            } else {
-              onEdit(path);
-            }
-          }}
+
         />
       ) : null}
+      </button>
 
       {dragPending ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md bg-neutral-950/50 text-white">

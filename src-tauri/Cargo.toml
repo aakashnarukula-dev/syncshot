@@ -1,6 +1,6 @@
 [package]
 name = "syncshot"
-version = "0.2.27"
+version = "0.2.28"
 description = "SyncShot — fast screenshot capture, edit, and share"
 authors = ["kartik labhshetwar"]
 edition = "2021"
@@ -12,6 +12,9 @@ edition = "2021"
 # On Windows, if there's a conflict with bin name, we can add `_lib` suffix
 name = "syncshot"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -93,6 +93,14 @@ export function clipboardSignature(items: ClipboardDoc[]): string {
   return sig;
 }
 
+/** Matches the limit enforced by Firebase Storage rules. */
+export const MAX_SCREENSHOT_BYTES = 25 * 1024 * 1024;
+
+export function imageSizeError(size: number): string | null {
+  if (size === 0) return "That image is empty";
+  return size > MAX_SCREENSHOT_BYTES ? "Image must be 25 MB or smaller" : null;
+}
+
 /** Max clipboard text size synced (spec: 100 KB cap to stay well under 1 MB). */
 export const CLIPBOARD_MAX_BYTES = 100 * 1024;
 

@@ -1,64 +1,49 @@
 import type { Worker } from "tesseract.js";
 
-let workerInstance: Worker | null = null;
-let workerInitializing = false;
-let workerInitPromise: Promise<Worker> | null = null;
+let workerPromise: Promise<Worker> | null = null;
 
-// Get base URL for local tesseract files
-function getLocalTesseractPath(): string {
-  // In production (Tauri), use relative path from the app bundle
-  // In development, Vite serves from public folder
-  return "/tesseract";
-}
-
-async function getWorker(): Promise<Worker> {
-  if (workerInstance) {
-    return workerInstance;
-  }
-
-  if (workerInitializing && workerInitPromise) {
-    return workerInitPromise;
-  }
-
-  workerInitializing = true;
-  
-  // Dynamically import tesseract.js only when needed
+async function initializeWorker(): Promise<Worker> {
   const { createWorker, PSM } = await import("tesseract.js");
-  
-  const basePath = getLocalTesseractPath();
-  
-  workerInitPromise = createWorker("eng", 1, {
+  const basePath = "/tesseract";
+  const worker = await createWorker("eng", 1, {
     workerPath: `${basePath}/worker.min.js`,
-    corePath: `${basePath}`,
-    langPath: `${basePath}`,
-    logger: (m: { status?: string; progress?: number }) => {
-      if (m.status === "recognizing text" && m.progress !== undefined) {
-        console.log(`OCR progress: ${Math.round(m.progress * 100)}%`);
-      }
-    },
-  }).then(async (worker: Worker) => {
+    corePath: basePath,
+    langPath: basePath,
+  });
+  try {
     await worker.setParameters({
       tessedit_pageseg_mode: PSM.AUTO,
-      tessedit_char_whitelist: "",
       preserve_interword_spaces: "1",
     });
-    workerInstance = worker;
-    workerInitializing = false;
     return worker;
-  });
+  } catch (error) {
+    await worker.terminate();
+    throw error;
+  }
+}
 
-  return workerInitPromise;
+function getWorker(): Promise<Worker> {
+  if (!workerPromise) {
+    const pending = initializeWorker();
+    workerPromise = pending;
+    void pending.catch(() => { if (workerPromise === pending) workerPromise = null; });
+  }
+  return workerPromise;
+}
+
+// Upscale small labels, but keep Retina and panoramic captures within a
+// bounded pixel and edge budget before WebKit and Tesseract allocate copies.
+export function ocrDimensions(width: number, height: number) {
+  const scale = Math.min(300 / 72, Math.sqrt(8_000_000 / (width * height)), 8192 / Math.max(width, height));
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
 }
 
 function preprocessImageForOCR(canvas: HTMLCanvasElement): HTMLCanvasElement {
   const processedCanvas = document.createElement("canvas");
-  const targetDPI = 300;
-  const baseDPI = 72;
-  
-  const scale = Math.max(1, targetDPI / baseDPI);
-  processedCanvas.width = Math.round(canvas.width * scale);
-  processedCanvas.height = Math.round(canvas.height * scale);
-  
+  const size = ocrDimensions(canvas.width, canvas.height);
+  processedCanvas.width = size.width;
+  processedCanvas.height = size.height;
+
   const ctx = processedCanvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) {
     throw new Error("Failed to get canvas context for preprocessing");
@@ -66,36 +51,15 @@ function preprocessImageForOCR(canvas: HTMLCanvasElement): HTMLCanvasElement {
   
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(canvas, 0, 0, processedCanvas.width, processedCanvas.height);
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, size.width, size.height);
+  ctx.drawImage(canvas, 0, 0, size.width, size.height);
   
   const imageData = ctx.getImageData(0, 0, processedCanvas.width, processedCanvas.height);
   const data = imageData.data;
-  const width = processedCanvas.width;
-  const height = processedCanvas.height;
-  
-  const grayscale = new Uint8Array(width * height);
-  
   for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    const gray = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-    grayscale[i / 4] = gray;
-  }
-  
-  const contrastFactor = 1.8;
-  const brightnessAdjust = 10;
-  
-  for (let i = 0; i < data.length; i += 4) {
-    const pixelIndex = i / 4;
-    let gray = grayscale[pixelIndex];
-    
-    gray = (gray - 128) * contrastFactor + 128 + brightnessAdjust;
-    gray = Math.max(0, Math.min(255, gray));
-    
-    const threshold = 140;
-    const binary = gray > threshold ? 255 : 0;
-    
+    const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    const binary = (gray - 128) * 1.8 + 138 > 140 ? 255 : 0;
     data[i] = binary;
     data[i + 1] = binary;
     data[i + 2] = binary;
@@ -169,10 +133,8 @@ export async function recognizeTextFromImageData(
 }
 
 export async function terminateWorker(): Promise<void> {
-  if (workerInstance) {
-    await workerInstance.terminate();
-    workerInstance = null;
-    workerInitPromise = null;
-    workerInitializing = false;
-  }
+  const pending = workerPromise;
+  workerPromise = null;
+  const worker = await pending;
+  await worker?.terminate();
 }

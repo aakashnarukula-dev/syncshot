@@ -15,13 +15,13 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDocs,
+  getDocsFromServer,
+  runTransaction,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   Timestamp,
@@ -33,16 +33,18 @@ import {
   cloudScreenshotId,
   cloudScreenshotPath,
   isCloudScreenshotPath,
+  isImportScreenshotPath,
   isSyncedCacheFile,
 } from "./order";
 import { db, storage } from "./firebase";
 import { sha256Hex } from "./hash";
 import { makeThumb } from "./thumbs";
 import { createDownloadUrlCache } from "./downloadUrlCache";
-import { cacheThumbBlob, forgetDragIconPath, requestRemoteThumbUrl } from "@/lib/thumbCache";
+import { cacheThumbBlob, requestRemoteThumbUrl } from "@/lib/thumbCache";
 import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
 import {
   SCREENSHOTS_PAGE_SIZE,
+  imageSizeError,
   type DeviceRef,
   type ScreenshotDoc,
 } from "./types";
@@ -147,6 +149,7 @@ export function subscribeScreenshots(
     );
     unsub = onSnapshot(
       q,
+      { includeMetadataChanges: true },
       (snap) => {
         lastSize = snap.size;
         growing = false;
@@ -220,6 +223,8 @@ interface PublishOutcome {
   sha256: string;
   /** The file's path AFTER the doc-id rename (== input path if rename failed). */
   finalPath: string;
+  fullPath: string;
+  fullUrl?: string;
 }
 
 const IMPORT_IMAGE_MIMES = new Set([
@@ -252,48 +257,64 @@ function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
   });
 }
 
-async function publishBlobDetailed(
+async function uploadFullImage(uid: string, id: string, blob: Blob, mime: string) {
+  const fullRef = ref(storage, `users/${uid}/screenshots/${id}/full.${extensionForMime(mime)}`);
+  await uploadBytes(fullRef, blob, { contentType: mime });
+  const fullUrl = await getDownloadURL(fullRef);
+  return { status: "full", fullPath: fullRef.fullPath, fullUrl, bytes: blob.size };
+}
+
+async function publishForHash(
   uid: string,
   device: DeviceRef,
   path: string,
-  buf: ArrayBuffer,
+  sha256: string,
   blob: Blob,
   mime: string,
   eagerThumb = true,
   adoptAfterFull = false,
 ): Promise<PublishOutcome> {
-  const shaPromise = sha256Hex(buf);
   const thumbPromise = eagerThumb ? makeThumb(blob) : null;
-  const sha256 = await shaPromise;
-
-  const dupes = await getDocs(
-    query(screenshotsCol(uid), where("sha256", "==", sha256), limit(1)),
-  );
-  if (!dupes.empty) {
-    const existing = dupes.docs[0];
-    const existingData = typeof existing.data === "function" ? existing.data() : {};
-    const version = (existingData.sha256 as string | undefined) ?? sha256;
-    const cloudPath = cloudScreenshotPath(existing.id, version);
+  // Hash lookup can take longer than decoding. Observe early decode failures
+  // even when a complete duplicate makes a thumbnail unnecessary.
+  void thumbPromise?.catch(() => {});
+  const dupes = await getDocsFromServer(query(screenshotsCol(uid), where("sha256", "==", sha256)));
+  const existing = dupes.docs.find((item) => {
+    const data = item.data();
+    return data.fullPath && data.status !== "thumb";
+  }) ?? dupes.docs[0];
+  if (existing) {
+    const data = existing.data();
+    let fullPath: string = data.fullPath;
+    let fullUrl: string | undefined = data.fullUrl;
+    if (!data.fullPath || data.status === "thumb") {
+      // A previous upload stopped after its preview. Keep its ID and timestamp,
+      // and keep the local original until the full object and metadata exist.
+      const full = await uploadFullImage(uid, existing.id, blob, mime);
+      await updateDoc(existing.ref, full);
+      ({ fullUrl, fullPath } = full);
+    }
+    const cloudPath = cloudScreenshotPath(existing.id, sha256);
     const preview = thumbPromise ? await thumbPromise.catch(() => null) : null;
     if (preview) cacheThumbBlob(cloudPath, preview.thumb);
-    const finalPath = await adoptCloudIdentity(path, existing.id, version);
-    return { published: false, docId: existing.id, sha256, finalPath };
+    const finalPath = await adoptCloudIdentity(path, existing.id, sha256);
+    return { published: false, docId: existing.id, sha256, finalPath, fullPath, fullUrl };
   }
 
   const { width, height, thumb } = await (thumbPromise ?? makeThumb(blob));
-  const docRef = doc(screenshotsCol(uid));
-  const id = docRef.id;
+  const id = `sha256-${sha256}`;
+  const docRef = doc(screenshotsCol(uid), id);
   useSyncStore.getState().mapLocalCapture(path, id);
 
   const thumbRef = ref(storage, `users/${uid}/screenshots/${id}/thumb.webp`);
   await uploadBytes(thumbRef, thumb, { contentType: "image/webp" });
-  const thumbUrlPromise = getDownloadURL(thumbRef);
+  const thumbUrl = await getDownloadURL(thumbRef);
 
   const cloudPath = cloudScreenshotPath(id, sha256);
   cacheThumbBlob(cloudPath, thumb);
   let finalPath = cloudPath;
 
-  await setDoc(docRef, {
+  const metadata = {
     sha256,
     createdAt: serverTimestamp(),
     device,
@@ -302,10 +323,25 @@ async function publishBlobDetailed(
     bytes: blob.size,
     mime,
     thumbPath: thumbRef.fullPath,
-    thumbUrl: null,
+    thumbUrl,
     fullPath: null,
     fullUrl: null,
     status: "thumb",
+  };
+
+  // Android uses the same content ID. Never downgrade a concurrent full
+  // document or reset its original timestamp when both devices publish.
+  // Imported bytes exist only in memory. Publish their gallery entry once both
+  // objects exist, so a failed import can be retried without a broken tile.
+  const imported = isImportScreenshotPath(path) ? await uploadFullImage(uid, id, blob, mime) : null;
+  const created = await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(docRef);
+    if (snapshot.exists()) {
+      transaction.update(docRef, { thumbUrl, ...imported });
+      return false;
+    }
+    transaction.set(docRef, { ...metadata, ...imported });
+    return true;
   });
 
   // Keep the optimistic staging identity until Firestore contains its cloud
@@ -313,23 +349,32 @@ async function publishBlobDetailed(
   // cloud path absent from the snapshot and briefly remove it (or show both).
   if (!adoptAfterFull) finalPath = await adoptCloudIdentity(path, id, sha256);
 
-  const ext = extensionForMime(mime);
-  const fullRef = ref(storage, `users/${uid}/screenshots/${id}/full.${ext}`);
-  const fullUpload = uploadBytes(fullRef, blob, { contentType: mime });
-  const thumbUrl = await thumbUrlPromise;
-  await updateDoc(docRef, { thumbUrl });
-  await fullUpload;
-  const fullUrl = await getDownloadURL(fullRef);
-
-  await updateDoc(docRef, {
-    status: "full",
-    fullPath: fullRef.fullPath,
-    fullUrl,
-    bytes: blob.size,
-  });
-
+  const full = imported ?? await uploadFullImage(uid, id, blob, mime);
+  if (!imported) await updateDoc(docRef, full);
   if (adoptAfterFull) finalPath = await adoptCloudIdentity(path, id, sha256);
-  return { published: true, docId: id, sha256, finalPath };
+  return { published: created, docId: id, sha256, finalPath, fullUrl: full.fullUrl, fullPath: full.fullPath };
+}
+
+const uploadsByHash = new Map<string, Promise<PublishOutcome>>();
+
+async function publishBlobDetailed(
+  uid: string, device: DeviceRef, path: string, buf: ArrayBuffer,
+  blob: Blob, mime: string, eagerThumb: boolean, adoptAfterFull: boolean,
+): Promise<PublishOutcome> {
+  const sizeError = imageSizeError(blob.size);
+  if (sizeError) throw new Error(sizeError);
+  const sha = await sha256Hex(buf);
+  const key = `${uid}/${sha}`;
+  const active = uploadsByHash.get(key);
+  if (active) {
+    const result = await active;
+    await adoptCloudIdentity(path, result.docId, sha);
+    return { ...result, published: false };
+  }
+  const upload = publishForHash(uid, device, path, sha, blob, mime, eagerThumb, adoptAfterFull);
+  uploadsByHash.set(key, upload);
+  try { return await upload; }
+  finally { uploadsByHash.delete(key); }
 }
 
 export interface PublishScreenshotResult {
@@ -366,6 +411,8 @@ export async function publishImportedImage(
   stagingPath: string,
   file: File,
 ): Promise<PublishScreenshotResult> {
+  const sizeError = imageSizeError(file.size);
+  if (sizeError) throw new Error(sizeError);
   const mime = normalizedImageMime(file.type);
   const buf = await readBlobArrayBuffer(file);
   const outcome = await publishBlobDetailed(
@@ -449,83 +496,12 @@ export async function shareScreenshotLink(
   path: string,
 ): Promise<string> {
   const cloudDoc = findDocForCachePath(path);
-  if (cloudDoc?.fullPath) return cloudDoc.fullUrl ?? downloadUrls.get(cloudDoc.fullPath);
+  if (cloudDoc?.status === "full" && cloudDoc.fullPath) return cloudDoc.fullUrl ?? downloadUrls.get(cloudDoc.fullPath);
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");
   }
-  const buf = await readLocalBytes(path);
-  const blob = new Blob([buf]);
-  const sha256 = await sha256Hex(buf);
-
-  const dupes = await getDocs(
-    query(screenshotsCol(uid), where("sha256", "==", sha256), limit(1)),
-  );
-
-  // Already synced: reuse the existing object, finishing the full upload if the
-  // earlier publish only got as far as the thumbnail.
-  if (!dupes.empty) {
-    const existing = dupes.docs[0];
-    useSyncStore.getState().mapLocalCapture(path, existing.id);
-    const data = existing.data();
-    if (data.fullPath) {
-      return downloadUrls.get(data.fullPath as string);
-    }
-    const fullRef = ref(
-      storage,
-      `users/${uid}/screenshots/${existing.id}/full.png`,
-    );
-    await uploadBytes(fullRef, blob, { contentType: "image/png" });
-    const fullUrl = await getDownloadURL(fullRef);
-    await updateDoc(existing.ref, {
-      status: "full",
-      fullPath: fullRef.fullPath,
-      fullUrl,
-      bytes: blob.size,
-    });
-    return fullUrl;
-  }
-
-  // Not synced yet: full publish (mirrors publishScreenshot's thumb-first path).
-  const { width, height, thumb } = await makeThumb(blob);
-
-  const docRef = doc(screenshotsCol(uid));
-  const id = docRef.id;
-  useSyncStore.getState().mapLocalCapture(path, id);
-
-  const thumbRef = ref(storage, `users/${uid}/screenshots/${id}/thumb.webp`);
-  await uploadBytes(thumbRef, thumb, { contentType: "image/webp" });
-  const thumbUrlPromise = getDownloadURL(thumbRef);
-
-  await setDoc(docRef, {
-    sha256,
-    createdAt: serverTimestamp(),
-    device,
-    width,
-    height,
-    bytes: blob.size,
-    mime: "image/png",
-    thumbPath: thumbRef.fullPath,
-    thumbUrl: null,
-    fullPath: null,
-    fullUrl: null,
-    status: "thumb",
-  });
-
-  const fullRef = ref(storage, `users/${uid}/screenshots/${id}/full.png`);
-  const fullUpload = uploadBytes(fullRef, blob, { contentType: "image/png" });
-  const thumbUrl = await thumbUrlPromise;
-  await updateDoc(docRef, { thumbUrl });
-  await fullUpload;
-  const fullUrl = await getDownloadURL(fullRef);
-
-  await updateDoc(docRef, {
-    status: "full",
-    fullPath: fullRef.fullPath,
-    fullUrl,
-    bytes: blob.size,
-  });
-
-  return fullUrl;
+  const result = await publishScreenshotDetailed(uid, device, path, false, true);
+  return result.fullUrl ?? downloadUrls.get(result.fullPath);
 }
 
 /** Image extensions the cache / save / paste path recognizes (lowercase, no
@@ -764,6 +740,7 @@ export function preloadScreenshotPaths(
 
 /** Clear native full-image bytes at an auth boundary. */
 export function clearPreloadedScreenshotImages(): void {
+  for (const [path, link] of recentDragCaptures) releaseRecentCapture(path, link);
   void invoke("clear_remote_image_cache").catch(() => {});
 }
 
@@ -942,26 +919,51 @@ export interface ScreenshotDragSource {
   temporary: boolean;
 }
 
-/** Prepare a real file for an OS drag. Only files created here may be removed
- * after the drop; an own-device staging file still belongs to the library. */
+// Keep the newest captures available through upload's staging-file unlink.
+// Most copies are hard links. Each drag takes its own link for the drop target.
+const recentDragCaptures = new Map<string, Promise<string>>();
+
+function releaseRecentCapture(path: string, link: Promise<string>) {
+  if (recentDragCaptures.get(path) !== link) return;
+  recentDragCaptures.delete(path);
+  void link.then(path => invoke("delete_file", { path })).catch(() => {});
+}
+
+export async function retainCaptureForImmediateDrag(path: string): Promise<void> {
+  if (recentDragCaptures.has(path)) return;
+  const link = invoke<string>("prepare_local_drag_image", { path });
+  recentDragCaptures.set(path, link);
+  void link.catch(() => releaseRecentCapture(path, link));
+  setTimeout(() => releaseRecentCapture(path, link), 60_000);
+  if (recentDragCaptures.size > 8) {
+    const first = recentDragCaptures.entries().next().value;
+    if (first) releaseRecentCapture(...first);
+  }
+  await link.catch(() => {});
+}
+
+export async function promisedScreenshot(path: string): Promise<{ url: string; name: string } | null> {
+  const item = findDocForCachePath(path);
+  if (!item) return null;
+  const url = await resolveScreenshotFullImageUrl(item);
+  return url ? { url, name: receivedCacheName(item) } : null;
+}
+
+/** A real file for an OS drag, independent of the lifetime of its source. */
 export async function prepareScreenshotDragSource(path: string): Promise<ScreenshotDragSource> {
-  if (await invoke<boolean>("file_exists", { path })) {
-    try {
-      return { path: await invoke<string>("prepare_local_drag_image", { path }), temporary: true };
-    } catch { /* Upload may have unlinked staging between the probe and copy. */ }
-  }
-
   const doc = findDocForCachePath(path);
-  if (!doc) throw new Error("Screenshot file is unavailable");
-
-  const stagingPath = Object.entries(useSyncStore.getState().localCaptureDocIds)
-    .find(([, id]) => id === doc.id)?.[0];
-  if (stagingPath && await invoke<boolean>("file_exists", { path: stagingPath })) {
+  const id = doc?.id ?? cloudScreenshotId(path);
+  const aliases = useSyncStore.getState().localCaptureDocIds;
+  const stagingPaths = isCloudScreenshotPath(path)
+    ? Object.keys(aliases).filter(local => aliases[local] === id && !isImportScreenshotPath(local)).reverse()
+    : [path];
+  for (const local of stagingPaths) {
     try {
-      return { path: await invoke<string>("prepare_local_drag_image", { path: stagingPath }), temporary: true };
-    } catch { /* Fall back to the uploaded file if staging was removed. */ }
+      const source = await (recentDragCaptures.get(local) ?? local);
+      return { path: await invoke<string>("prepare_local_drag_image", { path: source }), temporary: true };
+    } catch { /* Staging expired; try the next source or the cloud original. */ }
   }
-
+  if (!doc) throw new Error("Screenshot file is unavailable");
   if (!doc.fullPath) throw new Error("Screenshot is still uploading");
 
   const url = await resolveScreenshotFullImageUrl(doc);
@@ -975,7 +977,6 @@ export async function prepareScreenshotDragSource(path: string): Promise<Screens
 
 export async function releaseScreenshotDragSource(source: ScreenshotDragSource): Promise<void> {
   if (source.temporary) {
-    forgetDragIconPath(source.path);
     await invoke("delete_file", { path: source.path }).catch(() => {});
   }
 }
@@ -1056,7 +1057,9 @@ async function deleteDocAndBlobs(
   if (fullPath) blobPaths.add(fullPath);
   for (const p of blobPaths) downloadUrls.invalidate(p);
   await Promise.all(
-    [...blobPaths].map((p) => deleteObject(ref(storage, p)).catch(() => {})),
+    [...blobPaths].map((p) => deleteObject(ref(storage, p)).catch((error) => {
+      if (error?.code !== "storage/object-not-found") throw error;
+    })),
   );
   await deleteDoc(doc(screenshotsCol(uid), id));
 }
@@ -1166,12 +1169,10 @@ export async function deleteScreenshotByPath(
     return;
   }
   let matched: { id: string; thumbPath?: string | null; fullPath?: string | null }[] = [];
-  try {
-    const buf = await readLocalBytes(path);
+  const buf = await readLocalBytes(path).catch(() => null);
+  if (buf) {
     const sha256 = await sha256Hex(buf);
-    const snap = await getDocs(
-      query(screenshotsCol(uid), where("sha256", "==", sha256)),
-    );
+    const snap = await getDocsFromServer(query(screenshotsCol(uid), where("sha256", "==", sha256)));
     matched = snap.docs.map((d) => {
       const data = d.data();
       return {
@@ -1180,8 +1181,6 @@ export async function deleteScreenshotByPath(
         fullPath: data.fullPath ?? null,
       };
     });
-  } catch (err) {
-    console.error("hash-based screenshot lookup failed:", err);
   }
 
   // File gone / never synced under a hash we can read — fall back to the

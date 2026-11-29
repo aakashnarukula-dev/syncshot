@@ -28,6 +28,11 @@ vi.mock("firebase/firestore", () => ({
   deleteDoc: vi.fn(),
   doc: vi.fn((_col, id?: string) => ({ id: id ?? "new-doc", fullPath: id ?? "new-doc" })),
   getDocs: mocks.getDocs,
+  getDocsFromServer: mocks.getDocs,
+  runTransaction: vi.fn((_db, update) => update({
+    get: async () => ({ exists: () => false }),
+    set: mocks.setDoc,
+  })),
   limit: vi.fn(),
   onSnapshot: vi.fn(),
   orderBy: vi.fn(),
@@ -80,26 +85,22 @@ describe("publishImportedImage", () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(mocks.uploadBytes).toHaveBeenNthCalledWith(
       1,
-      { fullPath: "users/u1/screenshots/new-doc/thumb.webp" },
+      { fullPath: "users/u1/screenshots/sha256-sha-import/thumb.webp" },
       expect.any(Blob),
       { contentType: "image/webp" },
     );
     expect(mocks.uploadBytes).toHaveBeenNthCalledWith(
       2,
-      { fullPath: "users/u1/screenshots/new-doc/full.jpg" },
+      { fullPath: "users/u1/screenshots/sha256-sha-import/full.jpg" },
       file,
       { contentType: "image/jpeg" },
     );
     expect(mocks.setDoc).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ mime: "image/jpeg", status: "thumb", fullPath: null }),
+      expect.objectContaining({ mime: "image/jpeg", status: "full", fullPath: "users/u1/screenshots/sha256-sha-import/full.jpg" }),
     );
-    expect(mocks.updateDoc).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ status: "full", fullPath: "users/u1/screenshots/new-doc/full.jpg" }),
-    );
-    expect(swaps).toEqual([[staging, "syncshot-cloud://new-doc?v=sha-import"]]);
-    expect(result.cloudPath).toBe("syncshot-cloud://new-doc?v=sha-import");
+    expect(swaps).toEqual([[staging, "syncshot-cloud://sha256-sha-import?v=sha-import"]]);
+    expect(result.cloudPath).toBe("syncshot-cloud://sha256-sha-import?v=sha-import");
   });
 
   it("holds original deletion until a capture upload finishes, including its final document update", async () => {
@@ -120,6 +121,45 @@ describe("publishImportedImage", () => {
     await waiting;
     expect(safeToDelete).toHaveBeenCalledOnce();
     expect(mocks.updateDoc).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: "full" }));
+  });
+
+  it("resumes an Android thumbnail with a planned fullPath and keeps staging on upload failure", async () => {
+    const path = "/tmp/incomplete.png";
+    const legacy = { id: "old", ref: { id: "old" }, data: () => ({ status: "thumb", fullPath: "planned/full.png" }) };
+    mocks.getDocs.mockResolvedValue({ docs: [legacy] });
+    mocks.invoke.mockResolvedValue(new ArrayBuffer(4));
+    mocks.uploadBytes.mockRejectedValueOnce(new Error("offline"));
+    await expect(publishScreenshot("u1", DEVICE, path)).rejects.toThrow("offline");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("delete_file", expect.anything());
+    await publishScreenshot("u1", DEVICE, path);
+    expect(mocks.updateDoc).toHaveBeenCalledWith(legacy.ref, expect.objectContaining({
+      status: "full", fullPath: "users/u1/screenshots/old/full.png",
+    }));
+    expect(mocks.invoke).toHaveBeenCalledWith("delete_file", { path });
+  });
+
+  it("coalesces concurrent identical imports and leaves both paths mapped", async () => {
+    const file = new File(["abc"], "x.png", { type: "image/png" });
+    let finish!: () => void;
+    mocks.getDocs.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { docs: [] };
+    });
+    const imports = Promise.all(["a", "b"].map(path => publishImportedImage("u1", DEVICE, `syncshot-import://${path}`, file)));
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    finish();
+    const results = await imports;
+    expect(results[0].docId).toBe(results[1].docId);
+    expect(mocks.uploadBytes).toHaveBeenCalledTimes(2);
+    expect(Object.keys(useSyncStore.getState().localCaptureDocIds)).toEqual(expect.arrayContaining(["syncshot-import://a", "syncshot-import://b"]));
+  });
+
+  it("rejects oversized imports before reading bytes or creating a preview", async () => {
+    const file = new File(["a"], "large.png", { type: "image/png" });
+    Object.defineProperty(file, "size", { value: 25 * 1024 * 1024 + 1 });
+    await expect(publishImportedImage("u1", DEVICE, "syncshot-import://large", file)).rejects.toThrow("25 MB");
+    expect(mocks.getDocs).not.toHaveBeenCalled();
+    expect(mocks.makeThumb).not.toHaveBeenCalled();
   });
 
   it("rejects unsupported files before writing Firebase", async () => {

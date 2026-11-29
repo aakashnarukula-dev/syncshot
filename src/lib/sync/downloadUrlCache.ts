@@ -39,13 +39,14 @@ export function createDownloadUrlCache(
       if (pending) return pending;
       const p = fetcher(path).then(
         (url) => {
-          cache.set(path, { url, expiresAt: now() + ttlMs });
-          inFlight.delete(path);
+          if (inFlight.get(path) === p) {
+            cache.set(path, { url, expiresAt: now() + ttlMs });
+            inFlight.delete(path);
+          }
           return url;
         },
         (err) => {
-          inFlight.delete(path);
-          cache.delete(path);
+          if (inFlight.get(path) === p) inFlight.delete(path);
           throw err;
         },
       );

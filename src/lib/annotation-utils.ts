@@ -225,3 +225,16 @@ function hexToRgba(hex: string, alpha: number): string {
   const b = parseInt(result[3], 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
+
+/** Shift an annotation (and its endpoints) by a delta, used after cropping. */
+export function offsetAnnotation(a: Annotation, dx: number, dy: number): Annotation {
+  const next = { ...a, x: a.x + dx, y: a.y + dy };
+  if (next.type === "line" || next.type === "arrow") {
+    next.endX += dx;
+    next.endY += dy;
+    if (next.controlPoints) {
+      next.controlPoints = next.controlPoints.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+    }
+  }
+  return next;
+}

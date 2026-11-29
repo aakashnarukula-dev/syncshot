@@ -4,7 +4,6 @@ import {
   Effect,
   EffectState,
   getCurrentWindow,
-  LogicalPosition,
   LogicalSize,
 } from "@tauri-apps/api/window";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
@@ -14,6 +13,8 @@ import { toast } from "sonner";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { loadLicenseStatus, type LicenseStatus } from "@/lib/license";
+import { nativeListeners } from "@/lib/nativeListeners";
+import { imageSizeError } from "@/lib/sync/types";
 import { createShortcutGate } from "@/lib/shortcutGate";
 import { Paywall } from "@/components/Paywall";
 // Light module (zustand + types only — no Firebase): safe in the entry chunk.
@@ -234,6 +235,10 @@ function expandedColumnGeometry(
   };
 }
 
+function setRailFrame(x: number, y: number, width: number, height: number) {
+  return invoke<void>("set_rail_frame", { x, y, width, height });
+}
+
 async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: number) {
   const appWindow = getCurrentWindow();
   const fallbackHeight = computeThumbWindowHeight(count);
@@ -265,10 +270,7 @@ async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: numb
     if (rect) {
       const x = rect.left; // flush to the left screen edge (pill touches edge)
       cacheRect(rect, rect);
-      await Promise.all([
-        appWindow.setSize(new LogicalSize(THUMB_WIDTH, rect.height)),
-        appWindow.setPosition(new LogicalPosition(x, rect.top)),
-      ]);
+      await setRailFrame(x, rect.top, THUMB_WIDTH, rect.height);
       placed = true;
     }
   } catch {}
@@ -313,16 +315,13 @@ async function showCollapsedThumbnail() {
   // CSS capsule. The small launcher uses its own clipped translucent surface;
   // native Sidebar vibrancy is restored only when the full rail expands.
   try { await appWindow.clearEffects(); } catch {}
-  await appWindow.setSize(new LogicalSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT));
-  try {
-    const rect = await cursorDisplayRect();
-    if (rect) {
-      const x = rect.left;
-      cacheRect(rect, rect);
-      const y = centeredPillY(rect);
-      await appWindow.setPosition(new LogicalPosition(x, y));
-    }
-  } catch {}
+  const rect = await cursorDisplayRect() ?? cachedWorkArea;
+  if (rect) {
+    cacheRect(rect, rect);
+    await setRailFrame(rect.left, centeredPillY(rect), COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
+  } else {
+    await appWindow.setSize(new LogicalSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT));
+  }
   try { await appWindow.setAlwaysOnTop(true); } catch {}
   try { await appWindow.setContentProtected(false); } catch {}
   await appWindow.show();
@@ -353,10 +352,7 @@ async function expandThumbWindow(view: ColumnView, thumbCount: number) {
     if (display && workArea) {
       const x = display.left;
       const { height, y } = expandedColumnGeometry(view, workArea);
-      await Promise.all([
-        appWindow.setPosition(new LogicalPosition(x, y)),
-        appWindow.setSize(new LogicalSize(THUMB_WIDTH, height)),
-      ]);
+      await setRailFrame(x, y, THUMB_WIDTH, height);
     } else {
       const height = view === "screenshots"
         ? computeThumbWindowHeight(thumbCount)
@@ -384,8 +380,7 @@ async function resizeThumbWindowKeepingBottom(count: number) {
       const x = display.left; // flush to the left screen edge (pill touches edge)
       const newH = workArea.height;
       const y = workArea.top;
-      await appWindow.setSize(new LogicalSize(THUMB_WIDTH, newH));
-      await appWindow.setPosition(new LogicalPosition(x, y));
+      await setRailFrame(x, y, THUMB_WIDTH, newH);
       placed = true;
     }
     if (!placed) {
@@ -469,6 +464,7 @@ function MainApp() {
   // A local scan or Firestore callback can observe a file while deletion is
   // still running. Suppress those paths until the operation settles so an
   // optimistic delete/replace cannot visually resurrect the old screenshot.
+  const uploadsRef = useRef(new Map<string, Promise<unknown>>());
   const pendingRemovalPathsRef = useRef<Set<string>>(new Set());
   const editorReplacedPathsRef = useRef<Set<string>>(new Set());
   // Editor crops can arrive faster than Storage/Firestore round-trips. Process
@@ -476,6 +472,7 @@ function MainApp() {
   const editorReplacementQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [isCollapsed, setIsCollapsed] = useState(true);
   const isCollapsedRef = useRef(true);
+  const railTransition = useRef({ serial: Promise.resolve(), generation: 0, moving: false });
   // Which list the edge column shows: local screenshot thumbnails or the
   // synced copied-text history. Ref mirrors state for stale-closure-free reads.
   const [columnView, setColumnView] = useState<ColumnView>("screenshots");
@@ -500,16 +497,16 @@ function MainApp() {
   // thumbnail fragments reported in the UI). Treat native pill geometry as the
   // authoritative safety signal and immediately select the pill renderer.
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    void getCurrentWindow().onResized(({ payload: size }) => {
+    const listeners = nativeListeners();
+    void listeners.add(getCurrentWindow().onResized(({ payload: size }) => {
       // `onResized` reports physical pixels. A 18 logical-px pill is 36 px on a
       // Retina display; 96 leaves room for scale factors without ever matching
       // the 240 logical-px expanded rail.
-      if (modeRef.current !== "thumbnail" || size.width > 96 || isCollapsedRef.current) return;
+      if (railTransition.current.moving || modeRef.current !== "thumbnail" || size.width > 96 || isCollapsedRef.current) return;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
-    }).then((stop) => { unlisten = stop; }).catch(() => {});
-    return () => { unlisten?.(); };
+    })).catch(console.error);
+    return listeners.dispose;
   }, []);
 
   // The native window starts hidden. Once settings resolve, surface a compact
@@ -567,7 +564,7 @@ function MainApp() {
       // Only while the column/pill is the visible surface and not mid-use.
       if (modeRef.current !== "thumbnail" || isCapturingRef.current) return;
       if (openEditorsRef.current > 0) return;
-      if (screenshotDragActiveRef.current) return;
+      if (railTransition.current.moving || screenshotDragActiveRef.current) return;
       // Paused while the window is focused or the cursor is inside it (both
       // sync checks — no IPC). :hover cross-checks the hover ref because
       // either alone can go stale when the window moves/hides under a
@@ -591,7 +588,7 @@ function MainApp() {
           w.outerSize(),
           w.scaleFactor(),
         ]);
-        if (isCapturingRef.current || modeRef.current !== "thumbnail") return;
+        if (railTransition.current.moving || isCapturingRef.current || modeRef.current !== "thumbnail") return;
         const currentX = position.x / scaleFactor;
         const currentY = position.y / scaleFactor;
         const currentWidth = size.width / scaleFactor;
@@ -604,10 +601,7 @@ function MainApp() {
             Math.abs(currentWidth - COLLAPSED_WIDTH) < 1 &&
             Math.abs(currentHeight - COLLAPSED_HEIGHT) < 1;
           if (alreadyPlaced || await cursorInsideWindow()) return;
-          await Promise.all([
-            w.setSize(new LogicalSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT)),
-            w.setPosition(new LogicalPosition(x, y)),
-          ]);
+          await setRailFrame(x, y, COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
         } else {
           const { height, y } = expandedColumnGeometry(
             columnViewRef.current,
@@ -619,10 +613,7 @@ function MainApp() {
             Math.abs(currentWidth - THUMB_WIDTH) < 1 &&
             Math.abs(currentHeight - height) < 1;
           if (alreadyPlaced || await cursorInsideWindow()) return;
-          await Promise.all([
-            w.setSize(new LogicalSize(THUMB_WIDTH, height)),
-            w.setPosition(new LogicalPosition(x, y)),
-          ]);
+          await setRailFrame(x, y, THUMB_WIDTH, height);
         }
       } catch {
         // ignore transient IPC errors
@@ -710,16 +701,12 @@ function MainApp() {
   // hands the shared window back to the column instead of closing the app.
   useEffect(() => {
     if (mode !== "pairing") return;
-    let unlisten: (() => void) | null = null;
-    (async () => {
-      try {
-        unlisten = await getCurrentWindow().onCloseRequested((event) => {
-          event.preventDefault();
-          void closePairing();
-        });
-      } catch {}
-    })();
-    return () => { unlisten?.(); };
+    const listeners = nativeListeners();
+    void listeners.add(getCurrentWindow().onCloseRequested((event) => {
+      event.preventDefault();
+      void closePairing();
+    })).catch(console.error);
+    return listeners.dispose;
   }, [mode, closePairing]);
 
   const updateThumbs = useCallback((updater: (prev: string[]) => string[]) => {
@@ -925,15 +912,16 @@ function MainApp() {
 
   // Sign-out clears only in-memory rail state. Firebase remains authoritative;
   // no persistent screenshot library exists on this Mac.
-  const prevAuthStateRef = useRef<string | null>(null);
   const syncAuthState = useSyncStore((s) => s.authState);
-  useEffect(() => {
-    const prev = prevAuthStateRef.current;
-    prevAuthStateRef.current = syncAuthState;
-    if (prev !== "signedIn" || syncAuthState !== "signedOut") return;
+  useEffect(() => useSyncStore.subscribe((current, previous) => {
+    if (current.uid === previous.uid) return;
+    licenseStatusRef.current = null;
+    setLicenseStatus(null);
+    pendingRemovalPathsRef.current.clear();
+    editorReplacedPathsRef.current.clear();
     updateThumbs(() => []);
     clearThumbs();
-  }, [syncAuthState, updateThumbs]);
+  }), [updateThumbs]);
 
   // Auto-present the sign-in screen on launch when signed out. SyncShot is a
   // local-first tool and sync is additive, so this gate is DISMISSIBLE: the
@@ -1155,7 +1143,7 @@ function MainApp() {
       // returns can expose old + edited tiles for one listener round-trip.
       for (const path of pendingRemovalPathsRef.current) {
         const id = cloudScreenshotId(path) ?? state.localCaptureDocIds[path];
-        if (id && !cloudIds.has(id) && !editorReplacedPathsRef.current.has(path)) {
+        if (id && !cloudIds.has(id) && !uploadsRef.current.has(path) && !editorReplacedPathsRef.current.has(path)) {
           pendingRemovalPathsRef.current.delete(path);
         }
       }
@@ -1215,7 +1203,8 @@ function MainApp() {
         if (modeRef.current === "thumbnail" && !isCollapsedRef.current) startAutoHide();
         return;
       }
-      if (useSyncStore.getState().authState !== "signedIn") {
+      const captureAccount = useSyncStore.getState();
+      if (captureAccount.authState !== "signedIn" || !captureAccount.uid) {
         toast.error("Sign in to SyncShot to capture");
         await openPairing();
         return;
@@ -1225,7 +1214,8 @@ function MainApp() {
       // A known-good status (refreshed every 60s) lets capture start now;
       // anything else still waits for the server before deciding.
       const cached = licenseStatusRef.current;
-      const hasCachedAccess = cached?.state === "licensed" || cached?.state === "trial";
+      const hasCachedAccess = (cached?.state === "licensed" && cached.key === captureAccount.uid) ||
+        (cached?.state === "trial" && cached.expiresAt > Date.now());
       const accessRequest = loadLicenseStatus().then((status) => {
         licenseStatusRef.current = status;
         setLicenseStatus(status);
@@ -1275,6 +1265,8 @@ function MainApp() {
       invoke("play_screenshot_sound").catch(console.error);
 
       const finalPath = screenshotPath;
+      // Start before cloud publication can unlink the original.
+      const dragReady = import("@/lib/sync/screenshots").then(module => module.retainCaptureForImmediateDrag(finalPath));
       // Keep the staging file alive until NSPasteboard has copied its bytes.
       // The upload publisher deletes this file, so starting both operations
       // independently created a race on fast connections.
@@ -1297,18 +1289,20 @@ function MainApp() {
       // Upload starts immediately from the staging file. publishScreenshot
       // switches the rail to cloud identity after the tiny thumb/doc lands,
       // continues the full upload, then deletes this temp file.
-      void clipboardReady.then(() => Promise.all([
+      const upload = Promise.all([clipboardReady, dragReady]).then(() => Promise.all([
         import("@/lib/sync/screenshots"),
         import("@/lib/sync/engine"),
       ])).then(([{ publishScreenshot }, { getDevice }]) => {
         const { uid } = useSyncStore.getState();
         const device = getDevice();
-        if (!uid || !device) throw new Error("Sync device unavailable");
+        if (uid !== captureAccount.uid || !uid || device?.uid !== uid) throw new Error("Account changed during capture");
         return publishScreenshot(uid, device, finalPath);
       }).catch((error) => {
         console.error("capture cloud upload failed:", error);
         toast.error("Screenshot upload failed", { duration: 5000 });
       });
+      uploadsRef.current.set(finalPath, upload);
+      void upload.finally(() => uploadsRef.current.delete(finalPath));
       // The native window is hidden at this point, so requestAnimationFrame may
       // be suspended indefinitely by WebKit. Commit the expanded React surface
       // synchronously, then let openThumbnailWindow show it immediately.
@@ -1428,30 +1422,29 @@ function MainApp() {
 
   // Setup tray menu event listeners - only once on mount
   useEffect(() => {
-    let unlisten1: (() => void) | null = null;
-    let unlisten2: (() => void) | null = null;
-    let unlisten3: (() => void) | null = null;
-    let unlisten4: (() => void) | null = null;
-    let unlisten5: (() => void) | null = null;
-    let unlisten6: (() => void) | null = null;
-
-    const setupListeners = async () => {
-      unlisten1 = await listen("capture-triggered", () => handleCapture("region"));
-      unlisten2 = await listen("capture-fullscreen", () => handleCapture("fullscreen"));
-      unlisten3 = await listen("capture-window", () => handleCapture("window"));
-      unlisten4 = await listen("open-preferences", async () => {
+    const listeners = nativeListeners();
+    const subscriptions = [
+      listen("capture-triggered", () => handleCapture("region")),
+      listen("capture-fullscreen", () => handleCapture("fullscreen")),
+      listen("capture-window", () => handleCapture("window")),
+      listen("open-preferences", async () => {
         await showNormalWindow(getCurrentWindow(), 640, 620, {
           title: "Preferences",
           resizable: true,
           alwaysOnTop: false,
         });
         setMode("preferences");
-      });
-      unlisten5 = await listen<{ originalPath: string; newPath: string; previewDataUrl?: string }>(
+      }),
+      listen<{ originalPath: string; newPath: string; previewDataUrl?: string; ownerUid?: string }>(
         "editor-saved",
         (event) => {
           const { originalPath, newPath, previewDataUrl } = event.payload;
           if (!newPath) return;
+          const owner = useSyncStore.getState().uid;
+          if (event.payload.ownerUid && event.payload.ownerUid !== owner) {
+            toast.error("Account changed. Edited image kept locally.", { description: newPath });
+            return;
+          }
 
           // Editor sends a compact preview with the save event. Seed and swap
           // synchronously: one edited tile replaces the original in one render,
@@ -1468,6 +1461,7 @@ function MainApp() {
             .catch(() => {})
             .then(async () => {
               const { uid } = useSyncStore.getState();
+              if (uid !== owner) throw new Error("Account changed during save");
               if (uid) {
                 const [{ deleteScreenshotByPath, findDocForCachePath, publishScreenshotReplacement, waitForScreenshotPublish }, { getDevice }] = await Promise.all([
                   import("@/lib/sync/screenshots"),
@@ -1478,6 +1472,7 @@ function MainApp() {
                 // Upload replacement first. Old cloud image stays valid until
                 // the new thumb/full are safely stored.
                 const result = await publishScreenshotReplacement(uid, device, newPath);
+                await uploadsRef.current.get(originalPath);
                 await waitForScreenshotPublish(originalPath);
                 const originalDocId = originalPath
                   ? findDocForCachePath(originalPath)?.id ?? cloudScreenshotId(originalPath) ?? useSyncStore.getState().localCaptureDocIds[originalPath]
@@ -1506,28 +1501,33 @@ function MainApp() {
 
           editorReplacementQueueRef.current = replacement
             .catch((error) => {
+              pendingRemovalPathsRef.current.delete(originalPath);
+              editorReplacedPathsRef.current.delete(originalPath);
+              if (owner === useSyncStore.getState().uid && originalPath) mergeThumbPages([originalPath]);
               console.error("edited screenshot replacement failed:", error);
               toast.error("Could not sync edited screenshot", { duration: 5000 });
             });
+          uploadsRef.current.set(newPath, editorReplacementQueueRef.current);
+          void editorReplacementQueueRef.current.finally(() => uploadsRef.current.delete(newPath));
         }
-      );
-      unlisten6 = await listen("editor-closed", () => {
+      ),
+      listen("editor-closed", () => {
         openEditorsRef.current = Math.max(0, openEditorsRef.current - 1);
         if (openEditorsRef.current === 0) {
           startAutoHide();
         }
-      });
-      const unlisten7 = await listen("open-license", async () => {
+      }),
+      listen("open-license", async () => {
         await showNormalWindow(getCurrentWindow(), 520, 640, {
           title: "Activate SyncShot",
         });
         setMode("main");
         setShowPaywall(true);
-      });
+      }),
       // Dock-icon click / second launch (emitted from Rust). If the column is
       // hidden, resurface it: expanded if there are screenshots, otherwise the
       // collapsed edge pill. If a window is already visible, just focus it.
-      const unlisten8 = await listen("surface-column", async () => {
+      listen("surface-column", async () => {
         try {
           const w = getCurrentWindow();
           if (await w.isVisible()) { await w.setFocus(); return; }
@@ -1551,33 +1551,24 @@ function MainApp() {
           await waitForRailPaint();
           await showCollapsedThumbnail();
         }
-      });
+      }),
       // Tray "Sign in & Sync" → straight into the single hosted auth window
       // (same one-window flow as launch); no intermediate launcher card.
-      const unlisten9 = await listen("open-library", () => { void openPairing(); });
+      listen("open-library", () => { void openPairing(); }),
       // Tray "Log Out" signs this device out (engine is code-split off the
       // critical path, so pull it in lazily). authState → signedOut then flips
       // the tray menu back via the bridge effect above.
-      const unlisten10 = await listen("tray-logout", () => {
+      listen("tray-logout", () => {
         import("@/lib/sync/engine")
           .then((m) => m.signOutDevice())
           .catch((e) => console.error("tray logout failed:", e));
-      });
-      const prevCleanup = unlisten6;
-      unlisten6 = () => { prevCleanup(); unlisten7(); unlisten8(); unlisten9(); unlisten10(); };
-    };
-
-    setupListeners();
-
-    return () => {
-      unlisten1?.();
-      unlisten2?.();
-      unlisten3?.();
-      unlisten4?.();
-      unlisten5?.();
-      unlisten6?.();
-    };
-  }, [handleCapture, updateThumbs, startAutoHide]);
+      }),
+    ];
+    for (const registration of subscriptions) {
+      void listeners.add(registration).catch(console.error);
+    }
+    return listeners.dispose;
+  }, [handleCapture, updateThumbs, mergeThumbPages, startAutoHide, openThumbnailWindow, openPairing]);
 
   // Reload settings when coming back from preferences
   const handleSettingsChange = useCallback(async () => {
@@ -1603,8 +1594,9 @@ function MainApp() {
       toast.error("Choose a PNG, JPEG, GIF, or WebP image");
       return;
     }
-    if (file.size === 0 || file.size > 64 * 1024 * 1024) {
-      toast.error(file.size === 0 ? "That image is empty" : "Image must be smaller than 64 MB");
+    const sizeError = imageSizeError(file.size);
+    if (sizeError) {
+      toast.error(sizeError);
       return;
     }
 
@@ -1616,32 +1608,27 @@ function MainApp() {
     updateThumbs((prev) => [stagingPath, ...prev.filter((path) => path !== stagingPath)]);
     startAutoHide();
 
-    void Promise.all([
+    const upload = Promise.all([
       import("@/lib/sync/screenshots"),
       import("@/lib/sync/engine"),
     ]).then(([{ publishImportedImage }, { getDevice }]) => {
       const liveUid = useSyncStore.getState().uid;
       const device = getDevice();
-      if (!liveUid || !device) throw new Error("Sync device unavailable");
+      if (!liveUid || liveUid !== state.uid || device?.uid !== liveUid) throw new Error("Account changed before upload");
       return publishImportedImage(liveUid, device, stagingPath, file);
     }).then(() => {
       toast.success("Image added", { duration: 1800 });
-    }).catch(async (error) => {
-      const mappedId = useSyncStore.getState().localCaptureDocIds[stagingPath];
-      updateThumbs((prev) => prev.filter((path) =>
-        path !== stagingPath && (!mappedId || cloudScreenshotId(path) !== mappedId),
-      ));
+    }).catch((error) => {
+      updateThumbs((prev) => prev.filter((path) => path !== stagingPath));
       dropThumb(stagingPath);
-      if (mappedId) {
-        const { deleteScreenshotByPath } = await import("@/lib/sync/screenshots");
-        await deleteScreenshotByPath(state.uid!, cloudScreenshotPath(mappedId)).catch(() => {});
-      }
       console.error("manual image upload failed:", error);
       toast.error("Could not add image", {
         description: error instanceof Error ? error.message : "Upload failed — check your connection",
         duration: 5000,
       });
     });
+    uploadsRef.current.set(stagingPath, upload);
+    void upload.finally(() => uploadsRef.current.delete(stagingPath));
   }, [openPairing, startAutoHide, updateThumbs]);
 
   const handleThumbnailItemEdit = useCallback(async (path: string) => {
@@ -1649,7 +1636,9 @@ function MainApp() {
       toast.info("Desktop screenshots are shown read-only");
       return;
     }
+    const ownerUid = useSyncStore.getState().uid;
     const access = await loadLicenseStatus();
+    if (!ownerUid || ownerUid !== useSyncStore.getState().uid) return;
     licenseStatusRef.current = access;
     setLicenseStatus(access);
     if (access.state !== "licensed" && access.state !== "trial") {
@@ -1695,6 +1684,7 @@ function MainApp() {
       await invoke("open_editor_window", {
         label,
         imagePath: path,
+        ownerUid,
         imageUrl,
         previewUrl,
       });
@@ -1721,9 +1711,11 @@ function MainApp() {
     // hash, deletes the cloud doc/blobs, THEN deletes the local file — so we
     // must NOT delete the local file first or the hash lookup races it. Signed
     // out (no uid), there's no cloud doc; just drop the local file.
+    const { uid } = useSyncStore.getState();
     const remove = async () => {
       try {
-        const { uid } = useSyncStore.getState();
+        await uploadsRef.current.get(path);
+        if (uid !== useSyncStore.getState().uid) return;
         if (uid) {
           const { deleteScreenshotByPath } = await import("@/lib/sync/screenshots");
           await deleteScreenshotByPath(uid, path);
@@ -1762,47 +1754,28 @@ function MainApp() {
     [saveDir],
   );
 
-  const handleToggleCollapsed = useCallback(async () => {
-    const next = !isCollapsedRef.current;
+  const handleToggleCollapsed = useCallback(() => {
+    const collapsed = !isCollapsedRef.current;
+    isCollapsedRef.current = collapsed;
+    setIsCollapsed(collapsed);
     idleTimerRef.current?.stop();
-    if (next) {
-      // COLLAPSE. triggerCollapse already played the genie-out so the column is
-      // fully invisible (opacity:0, curled into the pill). Resize the native
-      // window DOWN to the pill while the (invisible) column is still the rendered
-      // element. Switch React to the fixed-size pill before native IPC: a slow
-      // macOS resize must never leave the full screenshot column rendered in a
-      // narrow pill window.
-      isCollapsedRef.current = true;
-      setIsCollapsed(true);
-      await waitForRailPaint();
+    const transition = railTransition.current;
+    const generation = ++transition.generation;
+    transition.moving = true;
+    transition.serial = transition.serial.then(async () => {
+      if (generation !== transition.generation) return;
       try {
-        await showCollapsedThumbnail();
-      } catch (error) {
-        // The render state must still change if the native window happens to
-        // reject a geometry update during an app/Space transition. Otherwise
-        // the user sees a rail that its close button cannot dismiss; the next
-        // pill interaction retries native placement.
-        console.error("collapse thumbnail window failed:", error);
-      }
-    } else {
-      // EXPAND. The column stayed MOUNTED through the collapse (display-hidden,
-      // thumbs cached), so this swap is a pure CSS flip — no remount, no IPC, no
-      // decode. Sequence: unhide column (still opacity:0) -> resize window to
-      // final geometry -> one painted frame -> genie-in.
-      isCollapsedRef.current = false;
-      setIsCollapsed(false);
-      // Double rAF so React doesn't just COMMIT the swap but the pill-removed /
-      // opacity:0 column state is actually COMPOSITED to screen before we touch
-      // native geometry — otherwise the old collapsed pill rides the window's
-      // top edge upward during the resize (the "pill jumps up" flash).
-      await waitForRailPaint();
-      await expandThumbWindow(columnViewRef.current, thumbsRef.current.length);
-      // One more frame so the resized geometry is composited before the reveal
-      // starts (the genie must not unfurl inside a still-pill-sized window).
-      await waitForRailPaint();
-      setOpenSignal((n) => n + 1);
-      startAutoHide();
-    }
+        if (collapsed) await showCollapsedThumbnail();
+        else {
+          await expandThumbWindow(columnViewRef.current, thumbsRef.current.length);
+          if (generation === transition.generation) {
+            setOpenSignal(n => n + 1);
+            startAutoHide();
+          }
+        }
+      } catch (error) { console.error("Could not resize screenshot rail", error); }
+      finally { if (generation === transition.generation) transition.moving = false; }
+    });
   }, [startAutoHide]);
 
   useEffect(() => {
