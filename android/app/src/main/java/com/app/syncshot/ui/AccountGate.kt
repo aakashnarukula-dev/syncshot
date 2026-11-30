@@ -43,6 +43,7 @@ fun AccountGate(content: @Composable () -> Unit) {
             if (checking) CircularProgressIndicator()
             error?.let { Text(it) }
             Button(enabled = !checking, onClick = { checking = true; retry++ }) { Text("Check access again") }
+            com.app.syncshot.ui.theme.AppearanceControl(Modifier.fillMaxWidth())
             TextButton(onClick = { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() }) { Text("Sign out") }
         }
     }

@@ -6,6 +6,13 @@ service firebase.storage {
       let access = firestore.get(/databases/(default)/documents/entitlements/$(uid)).data;
       return access.lifetime == true || access.trialExpiresAt > request.time;
     }
+    // Installers are public. Only the release publisher can create or replace them via IAM.
+    match /releases/android/{file} {
+      allow get: if file.matches('SyncShot-Android-[0-9]+[.][0-9]+[.][0-9]+(-[a-f0-9]{64})?[.]apk');
+    }
+    match /releases/macos/{file} {
+      allow get: if file.matches('SyncShot-macOS-[0-9]+[.][0-9]+[.][0-9]+-Apple-Silicon[.]zip');
+    }
     match /users/{uid}/{allPaths=**} {
       allow read: if owner(uid) && active(uid);
       allow create, update: if owner(uid) && active(uid)

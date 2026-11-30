@@ -1,9 +1,10 @@
+import { MaterialSymbol } from "@/components/ui/material-symbol";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { animate } from "motion";
 import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { Check, ChevronLeft, ClipboardList, Copy, Download, Image as ImageIcon, ImageOff, ImagePlus, Link2, Loader2, Trash2 } from "lucide-react";
+import { Check, Copy, Download, ImageOff, Link2, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useSyncStore } from "@/stores/syncStore";
 import { getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
@@ -237,12 +238,12 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         onPointerDown={event => { if (event.button === 0) { event.preventDefault(); onToggleCollapsed(); } }}
         onClick={event => { if (event.detail === 0) onToggleCollapsed(); }}
         aria-label={isCollapsed ? "Show screenshots" : "Hide screenshots"}
-        className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-white/20 text-white cursor-pointer transition-[background,box-shadow] ${isCollapsed ? "bs-pill-in" : ""}`}
+        className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-border cursor-pointer transition-[background,box-shadow] ${isCollapsed ? "bs-pill-in" : ""}`}
       >
-        {isCollapsed ? <ImageIcon className="size-3.5" aria-hidden="true" /> : <ChevronLeft className="size-3.5" aria-hidden="true" />}
+        {isCollapsed ? <MaterialSymbol name="photo_library" className="size-3.5" aria-hidden="true" /> : <MaterialSymbol name="keyboard_arrow_left" className="size-3.5" aria-hidden="true" />}
       </button>
       <div
-        className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-white/[0.14] ${isCollapsed ? "hidden" : "flex"}`}
+        className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-border ${isCollapsed ? "hidden" : "flex"}`}
         onMouseEnter={() => onHoverChange?.(true)}
         onMouseMove={() => onHoverChange?.(true)}
         onMouseLeave={() => onHoverChange?.(false)}
@@ -264,31 +265,31 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
               }}
             />
             <div className="flex h-8 items-center gap-1.5">
-              <div className="flex h-full min-w-0 flex-1 items-center gap-0.5 rounded-md bg-white/[0.07] p-0.5 ring-1 ring-inset ring-white/[0.08] backdrop-blur-sm">
+              <div className="flex h-full min-w-0 flex-1 items-center gap-0.5 rounded-full bg-card p-0.5 ring-1 ring-inset ring-border">
                 <button
                   type="button"
                   onClick={() => onColumnViewChange("screenshots")}
                   aria-pressed={columnView === "screenshots"}
-                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded px-2 text-xs leading-none cursor-pointer transition-colors ${
+                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs leading-none cursor-pointer transition-colors ${
                     columnView === "screenshots"
-                      ? "bg-white/[0.16] text-white shadow-sm"
-                      : "text-white/50 hover:bg-white/[0.06] hover:text-white/85"
+                      ? "bg-secondary text-secondary-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
                   }`}
                 >
-                  <ImageIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <MaterialSymbol name="photo_library" className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="leading-none">Screenshots</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onColumnViewChange("clipboard")}
                   aria-pressed={columnView === "clipboard"}
-                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded px-2 text-xs leading-none cursor-pointer transition-colors ${
+                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs leading-none cursor-pointer transition-colors ${
                     columnView === "clipboard"
-                      ? "bg-white/[0.16] text-white shadow-sm"
-                      : "text-white/50 hover:bg-white/[0.06] hover:text-white/85"
+                      ? "bg-secondary text-secondary-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
                   }`}
                 >
-                  <ClipboardList className="size-3.5 shrink-0" aria-hidden="true" />
+                  <MaterialSymbol name="content_paste" className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="leading-none">Text</span>
                 </button>
               </div>
@@ -300,9 +301,9 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
                 }}
                 aria-label="Add image"
                 title="Add image"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/[0.12] bg-white/[0.07] text-white/75 shadow-sm transition-colors hover:bg-white/[0.14] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 cursor-pointer"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
               >
-                <ImagePlus className="size-3.5" aria-hidden="true" />
+                <MaterialSymbol name="add_photo_alternate" className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -512,9 +513,9 @@ function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove,
   if (paths.length === 0) {
     return (
       <div className={`flex-1 min-w-0 items-center justify-center px-5 text-center ${revealed ? "flex" : "hidden"}`}>
-        <div className="flex flex-col items-center gap-2 text-white/50">
+        <div className="flex flex-col items-center gap-2 text-muted-foreground">
           <ImageOff className="size-5" aria-hidden="true" />
-          <p className="text-xs font-medium text-white/80">No screenshots yet</p>
+          <p className="text-xs font-medium text-foreground">No screenshots yet</p>
           <p className="text-[11px] leading-4">Recent screenshots will appear here.</p>
         </div>
       </div>
@@ -1222,7 +1223,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         // the user can SEE it and remove it instead of staring at an endless
         // shimmer.
         <div
-          className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-md border border-neutral-700/40 bg-neutral-900/80 text-neutral-500 select-none"
+          className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-md border border-border bg-card text-muted-foreground select-none"
         >
           <ImageOff className="size-6" aria-hidden="true" />
           <span className="text-[11px] font-medium">Unavailable</span>

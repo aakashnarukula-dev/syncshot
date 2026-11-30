@@ -22,8 +22,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -116,14 +116,9 @@ fun ClipboardScreen(embedded: Boolean = false) {
             },
             modifier = Modifier.fillMaxSize(),
         ) {
-            // When embedded under RootScreen, leave room for the floating glass pill
-            // (pill height + spacing + gesture inset) so the last row scrolls clear.
-            val pillClearance =
-                if (embedded) 96.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                else 0.dp
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 12.dp + pillClearance),
+                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (sorted.isEmpty()) {
@@ -179,14 +174,14 @@ private fun ClipRow(item: ClipItem, onCopy: () -> Unit, onPin: () -> Unit, onDel
             }
             IconButton(onClick = onPin) {
                 Icon(
-                    if (item.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    if (item.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                     if (item.pinned) "Unpin" else "Pin",
                     tint = if (item.pinned) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Rounded.Delete, "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

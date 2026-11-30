@@ -29,3 +29,7 @@ CLAUDE.md
 # Tooling artifacts
 .playwright-mcp/
 firebase/.firebase/
+
+# Local release archives; published installers live in Firebase Storage.
+/releases/*.apk
+/releases/*.dmg

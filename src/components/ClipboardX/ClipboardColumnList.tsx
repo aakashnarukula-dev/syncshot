@@ -30,8 +30,8 @@ export function ClipboardColumnList() {
   if (entries.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-1 px-4 text-center">
-        <p className="text-sm text-white/80">No copied text yet</p>
-        <p className="text-xs text-white/50">
+        <p className="text-sm text-foreground">No copied text yet</p>
+        <p className="text-xs text-muted-foreground">
           {uid
             ? "Text you copy on paired devices shows up here."
             : "Pair a device to sync your clipboard."}
@@ -115,7 +115,7 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
   return (
     <li
       className={cn(
-        "group relative shrink-0 rounded-md bg-neutral-900/90 p-2.5 text-white transition-colors hover:bg-neutral-800/95",
+        "group relative shrink-0 rounded-md bg-card p-2.5 text-foreground transition-colors hover:bg-muted",
         entry.pinned && "ring-1 ring-white/25",
       )}
     >
@@ -125,10 +125,10 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
         aria-label="Copy this entry to the clipboard"
         className="block w-full text-left cursor-pointer focus-visible:outline-none"
       >
-        <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs leading-4 text-white/90">
+        <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs leading-4 text-foreground">
           {entry.text}
         </p>
-        <p className="mt-1.5 flex items-center gap-1.5 text-[10px] text-white/50">
+        <p className="mt-1.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
           {copied ? (
             <span className="flex items-center gap-1 text-green-400">
               <Check className="size-3" aria-hidden="true" />
@@ -149,8 +149,8 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
           aria-label={entry.pinned ? "Unpin entry" : "Pin entry"}
           aria-pressed={entry.pinned}
           className={cn(
-            "flex size-5 items-center justify-center rounded bg-black/70 cursor-pointer",
-            entry.pinned ? "text-white" : "text-white/60 hover:text-white",
+            "flex size-5 items-center justify-center rounded bg-secondary cursor-pointer",
+            entry.pinned ? "text-primary" : "text-secondary-foreground hover:text-primary",
           )}
         >
           {entry.pinned ? (
@@ -163,7 +163,7 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
           type="button"
           onClick={remove}
           aria-label="Delete entry"
-          className="flex size-5 items-center justify-center rounded bg-black/70 text-white/60 hover:bg-red-600/90 hover:text-white cursor-pointer"
+          className="flex size-5 items-center justify-center rounded bg-secondary text-secondary-foreground hover:bg-destructive hover:text-destructive-foreground cursor-pointer"
         >
           <Trash2 className="size-3" aria-hidden="true" />
         </button>

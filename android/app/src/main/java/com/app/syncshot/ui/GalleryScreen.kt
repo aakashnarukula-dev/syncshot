@@ -50,9 +50,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -315,7 +315,7 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, onClick: () -> Uni
             .padding(4.dp)
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         AsyncImage(
@@ -368,7 +368,7 @@ private fun FullScreenViewer(
             TextButton(onClick = {
                 confirmDelete = null
                 val item = deleting
-                scope.launch {
+                scope.launch(Dispatchers.Main.immediate) {
                     val ok = withContext(Dispatchers.IO) {
                         runCatching { ImageActions.deleteEverywhere(ctx, item) }.isSuccess
                     }
@@ -384,7 +384,7 @@ private fun FullScreenViewer(
     ) }
 
     fun save(item: ScreenshotEntity) {
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     val file = ImageActions.ensureFile(ctx, item.sha256, item.fullPath.takeIf { item.status == "full" }, item.mime)
@@ -569,7 +569,7 @@ private fun FullScreenViewer(
         Row(
             Modifier.fillMaxWidth().align(Alignment.TopStart).statusBarsPadding().padding(8.dp),
         ) {
-            PressIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClose)
+            PressIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClose)
         }
 
         // Google-Photos-style bottom action bar; fades out with the
@@ -578,16 +578,16 @@ private fun FullScreenViewer(
             Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .background(Color.Black.copy(alpha = 0.78f))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .graphicsLayer { alpha = bgAlpha }
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            BottomAction(Icons.Filled.Share, "Share") {
+            BottomAction(Icons.Rounded.Share, "Share") {
                 val item = current ?: return@BottomAction
                 val path = item.fullPath.takeIf { item.status == "full" }
-                scope.launch {
+                scope.launch(Dispatchers.Main.immediate) {
                     val f = withContext(Dispatchers.IO) {
                         runCatching { ImageActions.ensureFile(ctx, item.sha256, path, item.mime) }.getOrNull()
                     }
@@ -595,7 +595,7 @@ private fun FullScreenViewer(
                     else Toast.makeText(ctx, if (path == null) "Original is still uploading. Try again shortly." else "Couldn't load image", Toast.LENGTH_SHORT).show()
                 }
             }
-            BottomAction(Icons.Filled.Download, "Save") {
+            BottomAction(Icons.Rounded.Download, "Save") {
                 val item = current ?: return@BottomAction
                 if (android.os.Build.VERSION.SDK_INT <= 28 && ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     pendingSave = item.id
@@ -625,9 +625,9 @@ private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) 
             .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Icon(icon, null, tint = Color.White)
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.height(4.dp))
-        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+        Text(label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -636,7 +636,7 @@ private fun PressIcon(icon: ImageVector, desc: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.8f else 1f, label = "press")
-    IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.background(Color.Black.copy(alpha = 0.72f), androidx.compose.foundation.shape.CircleShape)) {
-        Icon(icon, desc, modifier = Modifier.scale(scale), tint = Color.White)
+    IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.background(MaterialTheme.colorScheme.secondaryContainer, androidx.compose.foundation.shape.CircleShape)) {
+        Icon(icon, desc, modifier = Modifier.scale(scale), tint = MaterialTheme.colorScheme.onSecondaryContainer)
     }
 }

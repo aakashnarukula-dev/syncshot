@@ -42,7 +42,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
       <div
         data-tauri-drag-region
         role="group" aria-label="Screenshot editing tools"
-        className="flex items-center gap-1 overflow-x-auto pr-3 h-11 bg-black border-b border-white/5"
+        className="flex items-center gap-1 overflow-x-auto pr-3 h-11 bg-card border-b border-border"
       >
         <div data-tauri-drag-region className="flex-1 h-full" />
         <div ref={zoomHostRef} className="shrink-0" />
@@ -66,8 +66,8 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
                   className={cn(
                     "size-8 rounded-md",
                     selectedTool === tool.type
-                      ? "bg-white/10 text-foreground"
-                      : "text-muted-foreground hover:text-foreground hover:bg-white/5"
+                      ? "bg-accent text-accent-foreground"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted"
                   )}
                   aria-label={tool.label}
                   aria-pressed={selectedTool === tool.type}
@@ -84,10 +84,10 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
             <Tooltip>
               <TooltipTrigger asChild>
                 <label
-                  className="relative size-8 rounded-md focus-within:ring-2 focus-within:ring-white grid place-items-center cursor-pointer hover:bg-white/5"
+                  className="relative size-8 rounded-md focus-within:ring-2 focus-within:ring-ring grid place-items-center cursor-pointer hover:bg-muted"
                 >
                   <span
-                    className="size-4 rounded-full border border-white/30 shadow-inner"
+                    className="size-4 rounded-full border border-input shadow-inner"
                     style={{ backgroundColor: color }}
                   />
                   <input
@@ -114,7 +114,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
                   size="icon"
                   onClick={onSave}
                   disabled={isSaving}
-                  className="size-8 rounded-md text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/30 disabled:opacity-50 cursor-pointer"
+                  className="size-8 rounded-md text-primary hover:bg-accent disabled:opacity-50 cursor-pointer"
                   aria-label="Save & Close"
                 >
                   {isSaving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
@@ -151,7 +151,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
                   variant="ghost"
                   size="icon"
                   onClick={onDelete}
-                  className="size-8 rounded-md text-red-400 hover:text-red-300 hover:bg-red-950/30"
+                  className="size-8 rounded-md text-destructive hover:bg-destructive/10"
                   aria-label="Delete"
                 >
                   <Trash2 className="size-4" />

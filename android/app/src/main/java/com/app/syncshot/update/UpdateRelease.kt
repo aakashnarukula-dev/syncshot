@@ -12,8 +12,8 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-internal const val RELEASES = "https://github.com/aakashnarukula-dev/syncshot/releases"
-internal const val FEED = "$RELEASES/latest/download/android-update.json"
+internal const val APK_BASE = "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2F"
+internal const val FEED = "https://syncshot-app.web.app/android-update.json"
 private const val MAX_APK_BYTES = 200L * 1024 * 1024
 
 internal data class UpdateRelease(val code: Long, val name: String, val url: String, val sha256: String) {
@@ -22,8 +22,8 @@ internal data class UpdateRelease(val code: Long, val name: String, val url: Str
             val data = JSONObject(json)
             val release = UpdateRelease(data.getLong("versionCode"), data.getString("versionName"),
                 data.getString("url"), data.getString("sha256").lowercase(java.util.Locale.ROOT))
-            require(release.code > 0 && release.name.length in 1..64)
-            require(release.url.startsWith("$RELEASES/download/") && release.url.endsWith(".apk"))
+            require(release.code > 0 && release.name.matches(Regex("""[0-9]+\.[0-9]+\.[0-9]+""")))
+            require(release.url == "${APK_BASE}SyncShot-Android-${release.name}-${release.sha256}.apk?alt=media")
             require(release.sha256.matches(Regex("[a-f0-9]{64}")))
             return release
         }

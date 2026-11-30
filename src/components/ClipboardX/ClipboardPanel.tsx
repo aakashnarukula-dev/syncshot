@@ -100,7 +100,7 @@ interface EmptyProps {
 function Empty({ title, body, actionLabel, onAction }: EmptyProps) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-      <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+      <div className="flex size-12 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
         <ClipboardList className="size-6" aria-hidden="true" />
       </div>
       <h2 className="text-balance text-lg font-semibold">{title}</h2>
@@ -109,7 +109,7 @@ function Empty({ title, body, actionLabel, onAction }: EmptyProps) {
         <button
           type="button"
           onClick={onAction}
-          className="mt-1 inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          className="mt-1 inline-flex h-9 items-center rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
         >
           {actionLabel}
         </button>

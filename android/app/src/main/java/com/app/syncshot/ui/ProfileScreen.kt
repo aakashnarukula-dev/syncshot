@@ -18,12 +18,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Laptop
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -128,7 +128,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
         ) {
             if (onBack != null) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
             } else {
                 Spacer(Modifier.size(12.dp))
@@ -149,7 +149,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                         Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.Phone, null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Rounded.AccountCircle, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.size(14.dp))
                         Column {
                             Text("Signed in as", style = MaterialTheme.typography.labelMedium,
@@ -164,6 +164,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                 }
             }
 
+            item { com.app.syncshot.ui.theme.AppearanceControl(Modifier.fillMaxWidth().padding(8.dp)) }
             item {
                 OutlinedButton(onClick = {
                     scope.launch {
@@ -188,7 +189,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                 DeviceRow(
                     name = "${Prefs(ctx).deviceName} (this device)",
                     subtitle = phone ?: "Active now",
-                    icon = Icons.Filled.Smartphone,
+                    icon = Icons.Rounded.Smartphone,
                     actionLabel = "Sign out",
                     onAction = { confirmSignOut = true },
                 )
@@ -212,8 +213,8 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                             "Last active ${DateUtils.getRelativeTimeSpanString(dev.lastSeenAt)}"
                         else dev.platform.ifBlank { "Paired device" },
                         icon = if (dev.platform.contains("mac", true) ||
-                            dev.platform.contains("darwin", true)) Icons.Filled.Laptop
-                        else Icons.Filled.Smartphone,
+                            dev.platform.contains("darwin", true)) Icons.Rounded.Laptop
+                        else Icons.Rounded.Smartphone,
                         actionLabel = "Log out",
                         onAction = { confirmRevoke = dev },
                     )
@@ -259,7 +260,7 @@ private fun DeviceRow(
             }
             OutlinedButton(onClick = onAction) {
                 Icon(
-                    Icons.AutoMirrored.Filled.Logout,
+                    Icons.AutoMirrored.Rounded.Logout,
                     null,
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.error,

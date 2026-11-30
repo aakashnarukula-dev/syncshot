@@ -4,12 +4,44 @@
     "public": "out",
     "cleanUrls": true,
     "trailingSlash": true,
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-    "predeploy": ["npx -y pnpm@10.28.0 --dir \"$PROJECT_DIR\" build"],
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "predeploy": [
+      "npx -y pnpm@10.28.0 --dir \"$PROJECT_DIR\" build"
+    ],
     "headers": [
       {
         "source": "/_next/static/**",
-        "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=31536000, immutable"
+          }
+        ]
+      },
+      {
+        "source": "/android-update.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
+          }
+        ]
+      }
+    ],
+    "redirects": [
+      {
+        "source": "/download/android",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.15-008cef3c569ebaacdf5e2a448a1a80a4b6d0ffd8bcbde37ca151ccbcd7ae5e94.apk?alt=media",
+        "type": 302
+      },
+      {
+        "source": "/download/mac",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fmacos%2FSyncShot-macOS-0.2.29-Apple-Silicon.zip?alt=media",
+        "type": 302
       }
     ]
   }

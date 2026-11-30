@@ -24,6 +24,9 @@ fun LoginScreen(onSignedIn: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(modifier = Modifier.widthIn(max = 440.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer) {
+                Icon(androidx.compose.ui.res.painterResource(com.app.syncshot.R.drawable.ic_syncshot), null, Modifier.padding(16.dp).size(48.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
             Text("SyncShot", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
             Text("Sign in to sync screenshots", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             Text("Use the same Google account on your Mac and phone.", textAlign = TextAlign.Center)
@@ -49,6 +52,7 @@ fun LoginScreen(onSignedIn: () -> Unit) {
             }
             if (busy) CircularProgressIndicator(Modifier.size(24.dp))
             Text("Already signed in with a phone number? Connect Google in Profile on that device first.", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            com.app.syncshot.ui.theme.AppearanceControl(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
         }
     }

@@ -1,5 +1,8 @@
 # SyncShot readiness audit — 2026-09-28
 
+Current Mac and Android installers are distributed through [SyncShot on Firebase](https://syncshot-app.web.app/#download). GitHub release links below describe earlier previews.
+
+
 This release hardens the Mac rail, replaces new phone logins with Google on Mac and Android, and adds a responsive charcoal product website. Checkout is deliberately a Razorpay preview. It never takes payment or grants paid access. This is not a claim that every hardware/OS combination has been verified.
 
 ## Fixed

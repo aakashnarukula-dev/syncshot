@@ -5,14 +5,18 @@ import App from "./App";
 import { Toaster } from "sonner";
 import { CheckCircle2 } from "lucide-react";
 
+import { initializeAppearance, useDarkAppearance } from "./lib/appearance";
+
+initializeAppearance();
+
 // A stalled/failed lazy-chunk preload would otherwise hang Suspense forever.
 window.addEventListener("vite:preloadError", () => window.location.reload());
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
+function AppToaster() {
+  const dark = useDarkAppearance();
+  return (
     <Toaster
-      theme="dark"
+      theme={dark ? "dark" : "light"}
       position="bottom-center"
       richColors={false}
       closeButton={false}
@@ -27,5 +31,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         className: "font-sans bg-card text-card-foreground shadow-lg rounded-full px-4 py-2 border border-border",
       }}
     />
-  </React.StrictMode>,
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode><App /><AppToaster /></React.StrictMode>,
 );

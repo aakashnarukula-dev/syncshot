@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Loader2, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { nativeListeners } from "@/lib/nativeListeners";
+import { AppearanceControl } from "./AppearanceControl";
 import { Switch } from "@/components/ui/switch";
 import { KeyboardShortcutManager } from "./KeyboardShortcutManager";
 import type { KeyboardShortcut } from "./KeyboardShortcutManager";
@@ -95,18 +96,22 @@ export function PreferencesPage({ onBack, onSettingsChange, onLoggedOut }: Prefe
 
   if (isLoading) {
     return (
-      <main className="min-h-dvh bg-black text-zinc-400 flex items-center justify-center font-sans text-sm">
+      <main className="h-dvh bg-background text-muted-foreground flex items-center justify-center font-sans text-sm">
         Loading preferences…
       </main>
     );
   }
 
   return (
-    <main className="min-h-dvh bg-black text-zinc-200 font-sans selection:bg-white selection:text-black">
-      <div className="max-w-2xl mx-auto px-8 pt-10 pb-16 space-y-10">
+    <main className="h-dvh overflow-y-auto bg-background text-foreground font-sans">
+      <div className="max-w-2xl mx-auto px-5 sm:px-8 pt-8 pb-12 space-y-6">
         <header className="space-y-1">
-          <h1 className="text-xl text-white font-semibold">Preferences</h1>
+          <h1 className="text-3xl text-balance font-medium">Preferences</h1>
         </header>
+
+        <Section label="Appearance">
+          <AppearanceControl />
+        </Section>
 
         <Section label="General">
           <Row
@@ -135,7 +140,7 @@ export function PreferencesPage({ onBack, onSettingsChange, onLoggedOut }: Prefe
               <button
                 onClick={handleLogout}
                 disabled={loggingOut}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/10 text-zinc-300 hover:text-white hover:border-white/20 focus:outline-none focus:border-emerald-500/40 disabled:opacity-50 transition-colors text-xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-input text-foreground hover:bg-muted disabled:opacity-50 transition-colors text-xs"
               >
                 {loggingOut ? (
                   <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -145,7 +150,7 @@ export function PreferencesPage({ onBack, onSettingsChange, onLoggedOut }: Prefe
                 Log out
               </button>
             </Row>
-            <button type="button" className="rounded-md border border-white/20 px-3 py-2 text-sm" onClick={async () => {
+            <button type="button" className="rounded-full border border-input px-3 py-2 text-sm" onClick={async () => {
               try {
                 const { startBrowserSignIn } = await import("@/lib/sync/firebase");
                 await startBrowserSignIn();
@@ -161,15 +166,15 @@ export function PreferencesPage({ onBack, onSettingsChange, onLoggedOut }: Prefe
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <section className="space-y-4">
-      <h2 className="text-sm font-semibold text-zinc-200">{label}</h2>
-      <div className="space-y-5 border-t border-white/5 pt-4">{children}</div>
+    <section className="rounded-2xl bg-card p-5 space-y-3">
+      <h2 className="text-base font-medium text-primary">{label}</h2>
+      <div className="space-y-4">{children}</div>
     </section>
   );
 }
 
 function Hint({ children }: { children: React.ReactNode }) {
-  return <p className="text-sm text-zinc-400">{children}</p>;
+  return <p className="text-sm text-pretty text-muted-foreground">{children}</p>;
 }
 
 function Row({
@@ -184,7 +189,7 @@ function Row({
   return (
     <div className="flex items-start justify-between gap-6 py-1">
       <div className="space-y-1">
-        <div className="text-sm text-zinc-200">{label}</div>
+        <div className="text-sm text-foreground">{label}</div>
         {hint && <Hint>{hint}</Hint>}
       </div>
       <div>{children}</div>

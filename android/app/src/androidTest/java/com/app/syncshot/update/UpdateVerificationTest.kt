@@ -12,9 +12,10 @@ class UpdateVerificationTest {
     @Test fun manifestRequiresVersionedSyncShotAssetAndHash() {
         fun parse(url: String, hash: String) = UpdateRelease.parse(
             """{"versionCode":17,"versionName":"2.0.15","url":"$url","sha256":"$hash"}""")
-        val url = "$RELEASES/download/v2/SyncShot-Android-2.0.15.apk"
+        val url = "${APK_BASE}SyncShot-Android-2.0.15-${"ab".repeat(32)}.apk?alt=media"
         assertEquals(17L, parse(url, "ab".repeat(32)).code)
         assertTrue(runCatching { parse("https://example.com/app.apk", "ab".repeat(32)) }.isFailure)
+        assertTrue(runCatching { parse(url.replace("2.0.15-", "2.0.14-"), "ab".repeat(32)) }.isFailure)
         assertTrue(runCatching { parse(url, "bad") }.isFailure)
     }
 

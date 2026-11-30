@@ -43,7 +43,7 @@ export function ScreenshotGrid({ paired, onOpenPairing }: ScreenshotGridProps) {
     return (
       <EmptyState
         title="Pair a device to start syncing"
-        body="Capture a screenshot on any paired device and it appears here in under a second."
+        body="Sign in on both devices to see your screenshots here."
         actionLabel="Set up pairing"
         onAction={onOpenPairing}
       />
@@ -89,7 +89,7 @@ interface EmptyStateProps {
 function EmptyState({ title, body, actionLabel, onAction }: EmptyStateProps) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-      <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+      <div className="flex size-12 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
         <ImageIcon className="size-6" aria-hidden="true" />
       </div>
       <h2 className="text-balance text-lg font-semibold">{title}</h2>
@@ -98,7 +98,7 @@ function EmptyState({ title, body, actionLabel, onAction }: EmptyStateProps) {
         <button
           type="button"
           onClick={onAction}
-          className="mt-1 inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          className="mt-1 inline-flex h-9 items-center rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
         >
           {actionLabel}
         </button>

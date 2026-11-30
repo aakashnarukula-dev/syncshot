@@ -19,14 +19,23 @@ internal fun UpdateBanner(updates: AppUpdates, activity: Activity) {
         is UpdateState.Error -> current.message
         else -> return
     }
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            when (state) {
-                is UpdateState.Ready -> TextButton(onClick = { updates.install(activity) }) { Text("Install") }
-                is UpdateState.Error -> TextButton(onClick = updates::check) { Text("Retry") }
-                else -> Unit
+    val colors = MaterialTheme.colorScheme
+    Surface(color = if (state is UpdateState.Error) colors.errorContainer else colors.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                when (state) {
+                    is UpdateState.Ready -> FilledTonalButton(onClick = { updates.install(activity) }) { Text("Install") }
+                    is UpdateState.Error -> TextButton(onClick = updates::check) { Text("Retry") }
+                    else -> Unit
+                }
+            }
+            val current = state
+            if (current is UpdateState.Downloading || current is UpdateState.Installing) {
+                Spacer(Modifier.height(6.dp))
+                if (current is UpdateState.Downloading && current.percent >= 0) {
+                    LinearProgressIndicator(progress = { current.percent.coerceIn(0, 100) / 100f }, modifier = Modifier.fillMaxWidth())
+                } else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
     }

@@ -30,8 +30,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "2.0.14"
+        versionCode = 17
+        versionName = "2.0.15"
 
         if (!hasGoogleServicesConfig) {
             // Firebase client configuration is public (authorization is
@@ -97,8 +97,6 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.coil.compose)
     implementation(libs.androidx.work.runtime.ktx)
-    implementation(libs.haze)
-    implementation(libs.haze.materials)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.firestore)

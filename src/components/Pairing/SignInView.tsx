@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, LogIn } from "lucide-react";
+import { AppearanceControl } from "@/components/preferences/AppearanceControl";
 import { Button } from "@/components/ui/button";
 import { hasRealFirebaseConfig } from "@/lib/sync/firebaseConfig";
 import { startBrowserSignIn } from "@/lib/sync/firebase";
@@ -93,7 +94,7 @@ export function SignInView({ autoStart = false }: { autoStart?: boolean }) {
       )}
 
       <div>
-        <h2 className="text-base font-semibold">Sign in with Google</h2>
+        <h2 className="text-2xl font-medium text-balance">Sign in with Google</h2>
         <p className="mt-0.5 text-sm text-muted-foreground">
           {error
             ? "Something went wrong. Try again to reopen Google sign-in."
@@ -105,6 +106,7 @@ export function SignInView({ autoStart = false }: { autoStart?: boolean }) {
         <LogIn className="size-4" aria-hidden="true" />
         {error ? "Try again" : "Continue with Google"}
       </Button>
+      <AppearanceControl />
 
     </div>
   );

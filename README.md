@@ -93,7 +93,7 @@ Clean screenshot workflows usually need three things: capture fast, polish fast 
 
 ### Download a release (recommended)
 
-1. Go to [Releases](https://github.com/aakashnarukula-dev/syncshot/releases)
+1. Go to [SyncShot downloads](https://syncshot-app.web.app/#download)
 2. Download `SyncShot-macOS-<version>-Apple-Silicon.zip` (M-series Macs; Intel builds are not published)
 3. Unzip it and move SyncShot.app to Applications
 4. First launch: right-click SyncShot.app → **Open**, or run:
@@ -108,9 +108,21 @@ xattr -d com.apple.quarantine /Applications/SyncShot.app
 
 ### Android updates
 
-Install the [signed Android APK](https://github.com/aakashnarukula-dev/syncshot/releases/latest/download/SyncShot-Android.apk) once. Existing installations through 2.0.13 need this same one-time upgrade. Install over the existing copy to keep your gallery and sign-in.
+Install the [signed Android APK](https://syncshot-app.web.app/download/android) once. Existing installations through 2.0.14 need this same one-time upgrade. Install over the existing copy to keep your gallery and sign-in.
 
-From 2.0.14, SyncShot checks at launch, while open, and periodically in the background. A new stable version downloads automatically. Tap **Install** in SyncShot and follow Android’s prompts. Android may ask you to allow SyncShot to install updates. You can also check from **Profile**.
+From 2.0.15, SyncShot checks at launch, while open, and periodically in the background. A new stable version downloads automatically. Tap **Install** in SyncShot and follow Android’s prompts. Android may ask you to allow SyncShot to install updates. You can also check from **Profile**.
+
+### Publish installers to Firebase
+
+Build the signed release, then stage it in SyncShot's Storage bucket. Each command verifies the artifact, uploads a versioned object, and downloads it again to compare SHA-256. Android also checks the release signing certificate. Use a Google Cloud account with write access to the release bucket.
+
+```sh
+python3 scripts/firebase-release.py --android-apk android/app/build/outputs/apk/release/app-release.apk
+python3 scripts/firebase-release.py --mac-app src-tauri/target/release/bundle/macos/SyncShot.app
+(cd syncshot-landing && firebase deploy --only hosting:landing --project syncshot-v2)
+```
+
+Deploying the landing site promotes the staged redirects and Android update manifest together. The permanent installer links are [Android](https://syncshot-app.web.app/download/android) and [Mac](https://syncshot-app.web.app/download/mac).
 
 ### Build from source
 

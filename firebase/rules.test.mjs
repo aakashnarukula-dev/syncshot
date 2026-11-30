@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { doc, setDoc, getDoc, Timestamp } from 'firebase/firestore';
-import { ref, uploadBytes } from 'firebase/storage';
+import { ref, uploadBytes, getBytes, listAll } from 'firebase/storage';
 let env;
 before(async () => {
  env = await initializeTestEnvironment({ projectId: 'demo-syncshot', firestore: { rules: await readFile(new URL('./firestore.rules', import.meta.url), 'utf8') }, storage: { rules: await readFile(new URL('./storage.rules', import.meta.url), 'utf8') } });
@@ -34,4 +34,18 @@ test('uploads require active access, correct account and image content type', as
  await assertFails(uploadBytes(ref(storage,'users/trial/screenshots/test/full.png'),new Uint8Array([1]),{contentType:'image/png'}));
  await assertFails(uploadBytes(ref(storage,'users/paid/screenshots/test/script.html'),new Uint8Array([1]),{contentType:'text/html'}));
  await assertFails(uploadBytes(ref(env.authenticatedContext('expired').storage(),'users/expired/screenshots/test/full.png'),new Uint8Array([1]),{contentType:'image/png'}));
+});
+
+test('only named release files permit public download', async () => {
+ const paths = ['releases/android/SyncShot-Android-2.0.15-'+ 'ab'.repeat(32) +'.apk','releases/macos/SyncShot-macOS-0.2.29-Apple-Silicon.zip','releases/android/private.txt'];
+ await env.withSecurityRulesDisabled(async context => {
+   for (const path of paths) await uploadBytes(ref(context.storage(), path), new Uint8Array([42]));
+ });
+ const storage = env.unauthenticatedContext().storage();
+ for (const path of paths.slice(0, 2)) {
+   await assertSucceeds(getBytes(ref(storage, path)));
+   await assertFails(uploadBytes(ref(env.authenticatedContext('paid').storage(), path), new Uint8Array([0])));
+ }
+ await assertFails(getBytes(ref(storage, paths[2])));
+ await assertFails(listAll(ref(storage, 'releases/android')));
 });

@@ -834,8 +834,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
 
   return (
-    <div className="flex flex-col h-dvh w-dvw bg-black text-foreground overflow-hidden">
-      <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-black pl-[88px]">
+    <div className="flex flex-col h-dvh w-dvw bg-background text-foreground overflow-hidden">
+      <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-card pl-[88px]">
         <AnnotationToolbar
           zoomHostRef={setZoomHost}
           selectedTool={selectedTool}
@@ -874,7 +874,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             onReady={revealReadyEditor}
           />
         ) : error ? (
-          <div role="alert" className="space-y-2 text-center text-red-400 p-5">
+          <div role="alert" className="space-y-2 text-center text-destructive p-5">
             <p className="mb-2 text-base font-medium text-balance">Could not load image</p>
             <p className="text-muted-foreground text-sm text-pretty">{error}</p>
             {loadError && <Button variant="outline" onClick={() => setOpenReq(req => ({ ...req, nonce: req.nonce + 1 }))}>Try again</Button>}

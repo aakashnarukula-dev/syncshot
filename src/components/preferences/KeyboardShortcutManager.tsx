@@ -229,8 +229,7 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <label className="text-sm font-medium text-foreground">Keyboard Shortcuts</label>
+      <div className="flex items-center justify-end">
         <Button
           type="button"
           variant="cta"
@@ -244,7 +243,7 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
 
       <div className="space-y-2">
         {shortcuts.map((shortcut) => (
-          <Card key={shortcut.id} className="bg-secondary border-border">
+          <Card key={shortcut.id} className="bg-background border-border">
             <CardContent className="p-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex-1 min-w-0">
@@ -252,7 +251,7 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
                     <div className="flex items-center gap-2">
                       <button
                         ref={recordingRef}
-                        className="flex-1 px-2 py-1 bg-card border-2 border-blue-500 rounded text-card-foreground text-sm focus:outline-none animate-pulse text-left"
+                        className="flex-1 px-2 py-1 bg-card border-2 border-primary rounded text-card-foreground text-sm focus:outline-none animate-pulse text-left"
                         autoFocus
                       >
                         {recordedShortcut ? formatShortcut(recordedShortcut) : "Press shortcut..."}
@@ -286,8 +285,8 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
                     className={cn(
                       "text-xs",
                       shortcut.enabled
-                        ? "text-green-400 hover:text-green-300"
-                        : "text-foreground0 hover:text-muted-foreground"
+                        ? "text-primary hover:text-primary/80"
+                        : "text-muted-foreground hover:text-muted-foreground"
                     )}
                   >
                     {shortcut.enabled ? "Enabled" : "Disabled"}

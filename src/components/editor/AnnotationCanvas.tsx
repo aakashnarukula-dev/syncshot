@@ -1195,7 +1195,7 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
           data-viewport-controls
           role="group"
           aria-label="Preview zoom"
-          className="flex items-center gap-1 border-r border-white/10 pr-2 text-white"
+          className="flex items-center gap-1 border-r border-border pr-2 text-foreground"
           title="Pinch or ⌘/Ctrl + scroll to zoom · Scroll to move · Space + drag to move"
         >
           <Button variant="ghost" size="icon" className="size-8" aria-label="Zoom out" title="Zoom out (⌘/Ctrl −)" onClick={zoomOut} disabled={!canZoomOut}><ZoomOut className="size-4" /></Button>

@@ -89,7 +89,7 @@ this page is public, so remove them from both before a real launch.
 
 > ⚠️ **Legacy vs current:** the `libraries/{libId}` + `pairingCodes` + `libId`-claim
 > functions are from the older multi-library/pairing design. The **current**
-> Firestore/Storage rules only expose `users/{uid}/**` — they don't grant clients
+> Firestore/Storage rules scope private library data to `users/{uid}/**`. Storage also serves versioned public installers under `releases/`. They don't grant clients
 > access to `libraries/**` or `pairingCodes/**` (those functions use the admin SDK,
 > which bypasses rules). Treat everything except `mintDesktopToken` as legacy until
 > confirmed still wired to a client. Don't document them as the live contract.
