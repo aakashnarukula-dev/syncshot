@@ -66,6 +66,9 @@ export interface TextAnnotation extends BaseAnnotation {
   text: string;
   fontSize: number;
   fontFamily: string;
+  /** A drag-defined paragraph wraps at its width. Point text grows as you type. */
+  wrap?: boolean;
+  minHeight?: number;
   width: number;
   height: number;
 }

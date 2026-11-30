@@ -72,6 +72,11 @@ function makeOptimisticThumbnail(canvas: HTMLCanvasElement): string {
   return thumb.toDataURL("image/webp", 0.78);
 }
 
+function finishActiveText() {
+  const active = document.activeElement;
+  if (active instanceof HTMLTextAreaElement && active.hasAttribute("data-annotation-input")) active.blur();
+}
+
 export function ImageEditor({ imagePath }: ImageEditorProps) {
   // Use Zustand store with selectors for optimized re-renders
   const settings = useSettings();
@@ -95,6 +100,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
   // Screenshot image state
   const screenshotImage = useEditorStore((state) => state.image);
+  const [hasTextDraft, setHasTextDraft] = useState(false);
   const hasChanges = useEditorStore(hasUnsavedEdits);
   const canUndo = useEditorStore(state => state.past.length > 0);
   const canRedo = useEditorStore(state => state.future.length > 0);
@@ -202,6 +208,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     try {
       const pending = await invoke<EditorPendingSource | null>("take_editor_pending_path");
       if (!pending) return;
+      finishActiveText();
       if (hasUnsavedEdits(useEditorStore.getState())) {
         nextImageRef.current = pending;
         setShowCloseConfirm(true);
@@ -233,6 +240,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         await listeners.add(w.onCloseRequested(async (event) => {
           // Always intercept: the singleton window hides instead of closing.
           event.preventDefault();
+          finishActiveText();
           if (hasUnsavedEdits(useEditorStore.getState())) {
             setShowCloseConfirm(true);
             return;
@@ -582,11 +590,12 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   const handleSave = useCallback(async () => {
     if (!screenshotImage || isSaving || isCopying) return;
 
+    finishActiveText();
     setIsSaving(true);
     const session = saveSessionRef.current;
     const snapshot = editorSnapshot(useEditorStore.getState());
     try {
-      const highQualityCanvas = await renderHighQualityCanvas(annotations);
+      const highQualityCanvas = await renderHighQualityCanvas(snapshot.annotations);
       if (!highQualityCanvas) return;
 
       if (session !== saveSessionRef.current) return;
@@ -610,11 +619,12 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   const handleCopy = useCallback(async () => {
     if (!screenshotImage || isSaving || isCopying) return;
     
+    finishActiveText();
     setIsCopying(true);
     const session = saveSessionRef.current;
     const snapshot = editorSnapshot(useEditorStore.getState());
     try {
-      const highQualityCanvas = await renderHighQualityCanvas(annotations);
+      const highQualityCanvas = await renderHighQualityCanvas(snapshot.annotations);
       
       if (!highQualityCanvas) return;
 
@@ -743,6 +753,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   }, [previewImage, screenshotImage, annotations, renderHighQualityCanvas]);
 
   const requestClose = useCallback(() => {
+    finishActiveText();
     if (hasUnsavedEdits(useEditorStore.getState())) {
       setShowCloseConfirm(true);
     } else {
@@ -792,6 +803,12 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // Keyboard shortcuts for save/copy/undo/redo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLTextAreaElement && e.target.hasAttribute("data-annotation-input") &&
+          (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleSave();
+        return;
+      }
       // Skip if typing in input fields
       if (e.defaultPrevented || showCloseConfirm || showOCRDialog || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
@@ -849,7 +866,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
           isExtracting={isOCRProcessing}
           onSave={handleSave}
           isSaving={isSaving}
-          hasChanges={hasChanges}
+          hasChanges={hasChanges || hasTextDraft}
           color={activeColor}
           onColorChange={handleColorChange}
         />
@@ -866,6 +883,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             previewImage={previewImage}
             showTransparencyGrid={false}
             activeColor={activeColor}
+            onTextDirty={setHasTextDraft}
+            onTextEditStart={() => setSelectedTool("select")}
             onAnnotationAdd={handleAnnotationAdd}
             onAnnotationUpdate={handleAnnotationUpdate}
             onAnnotationSelect={setSelectedAnnotation}

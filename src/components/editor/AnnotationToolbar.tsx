@@ -76,7 +76,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom" className="text-xs">
-                {tool.label}
+                {tool.type === "text" ? "Click to type or drag a paragraph. Drag corners to scale, sides to wrap, or the arrow handle to move." : tool.label}
               </TooltipContent>
             </Tooltip>
           ))}

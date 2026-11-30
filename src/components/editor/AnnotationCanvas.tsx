@@ -1,12 +1,15 @@
 import { createPortal } from "react-dom";
 import type { EditorBitmap } from "@/lib/canvas-utils";
 import { useRef, useEffect, useState, useCallback, useMemo, memo } from "react";
-import { Annotation, ToolType, Point } from "@/types/annotations";
+import { Annotation, ToolType, Point, TextAnnotation } from "@/types/annotations";
 import { drawAnnotationOnCanvas, offsetAnnotation } from "@/lib/annotation-utils";
 import { cn } from "@/lib/utils";
 import { useEditorViewport } from "@/hooks/useEditorViewport";
 import { Button } from "@/components/ui/button";
 import { ZoomIn, ZoomOut, Maximize } from "lucide-react";
+
+import { fitText, TEXT_LINE_HEIGHT } from "@/lib/text-layout";
+import { TextBoxOverlay } from "./TextBoxOverlay";
 
 function getDistanceToQuadraticCurve(
   point: Point,
@@ -109,6 +112,8 @@ interface AnnotationCanvasProps {
   /** Called on drag end - should commit to history */
   onAnnotationUpdate: (annotation: Annotation) => void;
   onAnnotationSelect: (annotation: Annotation | null) => void;
+  onTextEditStart?: () => void;
+  onTextDirty?: (dirty: boolean) => void;
   onAnnotationDelete?: (id: string) => void;
   /** Apply a crop. Rect is in canvas/preview pixel coordinates. */
   onCrop?: (rect: { x: number; y: number; width: number; height: number }) => void;
@@ -127,6 +132,9 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
   onAnnotationAdd,
   onAnnotationUpdate,
   onAnnotationSelect,
+  onTextEditStart,
+  onTextDirty,
+  onAnnotationDelete,
   onCrop,
   onReady,
 }: AnnotationCanvasProps) {
@@ -154,8 +162,9 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
   const [resizeStartPoint, setResizeStartPoint] = useState<Point | null>(null);
   const [hoveredHandleId, setHoveredHandleId] = useState<string | null>(null);
-  const [editingTextId, setEditingTextId] = useState<string | null>(null);
-  const editingTextRef = useRef<HTMLTextAreaElement | null>(null);
+  const [draft, setDraft] = useState<TextAnnotation | null>(null);
+  const originalText = useRef<TextAnnotation | null>(null);
+  const editingTextId = draft?.id;
 
   // Crop tool state (canvas-pixel coordinates). Box persists after drawing so
   // it can be moved/resized via corner & edge handles before applying.
@@ -252,16 +261,21 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
           };
         }
         case "text": {
+          const width = Math.abs(end.x - start.x);
+          const wrap = width * displayScale >= 8;
+          const minHeight = wrap ? Math.abs(end.y - start.y) : 0;
           return {
             id: generateId(),
             type: "text",
-            x: start.x,
-            y: start.y,
-            text: "Text",
+            x: wrap ? Math.min(start.x, end.x) : start.x,
+            y: wrap ? Math.min(start.y, end.y) : start.y,
+            text: "",
+            wrap,
             fontSize: 48,
             fontFamily: "Arial",
-            width: 200,
-            height: 60,
+            width: wrap ? Math.max(48, width) : 48,
+            height: Math.max(minHeight, 48 * TEXT_LINE_HEIGHT),
+            minHeight,
             fill: defaultColor,
             border: defaultBorder,
             alignment: defaultAlignment,
@@ -298,7 +312,7 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
           return null;
       }
     },
-    [nextNumber, activeColor]
+    [nextNumber, activeColor, displayScale]
   );
 
   const HANDLE_SIZE = 12;
@@ -339,14 +353,6 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
           handles.push({ id: "control", x: annotation.controlPoints[0].x, y: annotation.controlPoints[0].y });
         }
         return handles;
-      }
-      case "text": {
-        return [
-          { id: "nw", x: annotation.x, y: annotation.y },
-          { id: "ne", x: annotation.x + annotation.width, y: annotation.y },
-          { id: "sw", x: annotation.x, y: annotation.y + annotation.height },
-          { id: "se", x: annotation.x + annotation.width, y: annotation.y + annotation.height },
-        ];
       }
       case "number": {
         return [
@@ -536,7 +542,7 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     (ctx: CanvasRenderingContext2D, annotation: Annotation, isSelected: boolean) => {
       drawAnnotationOnCanvas(ctx, annotation);
 
-      if (isSelected && annotation.type !== "blur") {
+      if (isSelected && annotation.type !== "blur" && annotation.type !== "text") {
         ctx.save();
         ctx.strokeStyle = "#3b82f6";
         ctx.lineWidth = 2;
@@ -575,10 +581,6 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
               maxX - minX + padding * 2,
               maxY - minY + padding * 2
             );
-            break;
-          }
-          case "text": {
-            ctx.strokeRect(annotation.x - 5, annotation.y - 5, annotation.width + 10, annotation.height + 10);
             break;
           }
           case "number": {
@@ -650,7 +652,13 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     if (isDrawing && startPoint && currentPoint && selectedTool && selectedTool !== "select") {
       const tempAnnotation = createAnnotation(selectedTool, startPoint, currentPoint);
       if (tempAnnotation) {
-        drawAnnotation(ctx, tempAnnotation, false);
+        if (tempAnnotation.type === "text") {
+          ctx.save();
+          ctx.strokeStyle = "#2684ff";
+          ctx.lineWidth = 1 / displayScale;
+          ctx.strokeRect(tempAnnotation.x, tempAnnotation.y, tempAnnotation.width, tempAnnotation.height);
+          ctx.restore();
+        } else drawAnnotation(ctx, tempAnnotation, false);
       }
     }
 
@@ -690,7 +698,7 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
 
       ctx.restore();
     }
-  }, [previewImage, imageLoaded, annotations, selectedAnnotation, isDrawing, startPoint, currentPoint, selectedTool, drawAnnotation, createAnnotation, hoveredHandleId, editingTextId, cropRect]);
+  }, [previewImage, imageLoaded, annotations, selectedAnnotation, isDrawing, startPoint, currentPoint, selectedTool, drawAnnotation, createAnnotation, hoveredHandleId, editingTextId, cropRect, displayScale]);
 
   useEffect(() => {
     redraw();
@@ -748,9 +756,27 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     return () => window.removeEventListener("resize", handleResize);
   }, [imageLoaded, redraw]);
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  function beginText(box: TextAnnotation, isNew: boolean) {
+    originalText.current = isNew ? null : box;
+    onAnnotationSelect(isNew ? null : box);
+    onTextEditStart?.();
+    setDraft(box);
+  }
+
+  const handleMouseDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 || selectedTool === "pan" || spacePressed || isPanning) return;
+    if (draft && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    e.currentTarget.setPointerCapture(e.pointerId);
     const point = getCanvasCoordinates(e);
+    if (selectedTool === "text") {
+      const hit = [...annotations].reverse().find(a => isPointInAnnotation(point, a));
+      if (hit?.type === "text") {
+        // Focus changes after pointerdown can otherwise blur the new textarea.
+        e.preventDefault();
+        beginText(hit, false);
+        return;
+      }
+    }
 
     if (selectedTool === "crop") {
       if (cropRect) {
@@ -905,32 +931,6 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
         }
         return annotation;
       }
-      case "text": {
-        if (annotation.type !== "text" || startAnnotation.type !== "text") return annotation;
-        const dx = point.x - startPoint.x;
-        const dy = point.y - startPoint.y;
-        let { x, y, width, height } = startAnnotation;
-        
-        if (handle === "nw") {
-          x = startAnnotation.x + dx;
-          y = startAnnotation.y + dy;
-          width = Math.max(50, startAnnotation.width - dx);
-          height = Math.max(20, startAnnotation.height - dy);
-        } else if (handle === "ne") {
-          y = startAnnotation.y + dy;
-          width = Math.max(50, startAnnotation.width + dx);
-          height = Math.max(20, startAnnotation.height - dy);
-        } else if (handle === "sw") {
-          x = startAnnotation.x + dx;
-          width = Math.max(50, startAnnotation.width - dx);
-          height = Math.max(20, startAnnotation.height + dy);
-        } else if (handle === "se") {
-          width = Math.max(50, startAnnotation.width + dx);
-          height = Math.max(20, startAnnotation.height + dy);
-        }
-        
-        return { ...annotation, x, y, width, height };
-      }
       case "number": {
         const distance = Math.sqrt(
           Math.pow(point.x - startAnnotation.x, 2) + Math.pow(point.y - startAnnotation.y, 2)
@@ -1051,10 +1051,8 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
     if (isDrawing && startPoint && currentPoint && selectedTool && selectedTool !== "select") {
       const newAnnotation = createAnnotation(selectedTool, startPoint, getCanvasCoordinates(event));
       if (newAnnotation) {
-        onAnnotationAdd(newAnnotation);
-        if (newAnnotation.type === "text") {
-          setEditingTextId(newAnnotation.id);
-        }
+        if (newAnnotation.type === "text") beginText(newAnnotation, true);
+        else onAnnotationAdd(newAnnotation);
       }
       setIsDrawing(false);
       setStartPoint(null);
@@ -1074,50 +1072,56 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (selectedTool === "pan" || spacePressed || isPanning) return;
+    if ((selectedTool !== "select" && selectedTool !== "text") || spacePressed || isPanning) return;
     const point = getCanvasCoordinates(e);
-    const hit = [...annotations].reverse().find(
-      (ann) => ann.type === "text" && isPointInAnnotation(point, ann)
-    );
-    if (hit) {
-      onAnnotationSelect(hit);
-      setEditingTextId(hit.id);
-    }
+    const hit = [...annotations].reverse().find(a => isPointInAnnotation(point, a));
+    if (hit?.type === "text") beginText(hit, false);
   };
 
-  const editingText = editingTextId
-    ? annotations.find((a) => a.id === editingTextId && a.type === "text")
-    : null;
-  const editingTextOverlay = (() => {
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!editingText || editingText.type !== "text" || !canvas || !container) return null;
-    // Overlay shares the canvas transform; use untransformed CSS pixels.
-    const scale = parseFloat(canvas.style.width) / canvas.width || 1;
-    return {
-      left: editingText.x * scale,
-      top: editingText.y * scale,
-      width: editingText.width * scale,
-      height: editingText.height * scale,
-      fontSize: editingText.fontSize * scale,
-      fontFamily: editingText.fontFamily,
-      color: editingText.fill.hex,
-      value: editingText.text,
-    };
-  })();
-
+  const textBox = gesturePreview?.type === "text" ? gesturePreview
+    : draft ?? (selectedAnnotation?.type === "text" ? selectedAnnotation : null);
+  const ctx = textBox ? canvasRef.current?.getContext("2d") : null;
+  const original = originalText.current;
+  const dirtyText = !!draft && (original
+    ? draft.text !== original.text || draft.x !== original.x || draft.y !== original.y ||
+      draft.width !== original.width || draft.height !== original.height || draft.fontSize !== original.fontSize || draft.wrap !== original.wrap
+    : !!draft.text.trim());
   useEffect(() => {
-    if (editingTextId && editingTextRef.current) {
-      const ta = editingTextRef.current;
-      ta.focus();
-      ta.select();
-    }
-  }, [editingTextId]);
+    onTextDirty?.(dirtyText);
+    return () => onTextDirty?.(false);
+  }, [dirtyText, onTextDirty]);
 
-  const commitEditingText = (next: string) => {
-    if (!editingText || editingText.type !== "text") return;
-    onAnnotationUpdate({ ...editingText, text: next });
-  };
+  function finishText(cancel = false) {
+    if (!draft) return;
+    const original = originalText.current;
+    if (!cancel && dirtyText) {
+      if (!draft.text.trim()) {
+        if (original) onAnnotationDelete?.(original.id);
+      } else if (original) onAnnotationUpdate(draft);
+      else onAnnotationAdd(draft);
+    }
+    setDraft(null);
+    setGesturePreview(null);
+  }
+
+  function cancelCanvasGesture() {
+    if (cropActionRef.current) {
+      const action = cropActionRef.current;
+      setCropRect(action.mode === "draw" ? null : action.startRect);
+      cropActionRef.current = null;
+    }
+    setIsDrawing(false);
+    setStartPoint(null);
+    setCurrentPoint(null);
+    setGesturePreview(null);
+    setResizingAnnotation(null);
+    setResizeHandle(null);
+    setResizeStartPoint(null);
+    resizeStartAnnotationRef.current = null;
+    setDraggingAnnotation(null);
+    setDragOffset(null);
+    dragStartAnnotationRef.current = null;
+  }
 
   if (!previewImage) return null;
 
@@ -1131,10 +1135,10 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
         <canvas
           ref={canvasRef}
           data-editor-canvas
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          onPointerDown={handleMouseDown}
+          onPointerMove={handleMouseMove}
+          onPointerUp={handleMouseUp}
+          onPointerCancel={cancelCanvasGesture}
           onDoubleClick={handleDoubleClick}
           style={{
             width: "auto",
@@ -1148,46 +1152,13 @@ export const AnnotationCanvas = memo(function AnnotationCanvas({
             selectedTool === "select" || selectedTool === "pan" ? "" : "cursor-crosshair"
           )}
         />
-        {editingTextOverlay && (
-          <textarea
-            ref={editingTextRef}
-            defaultValue={editingTextOverlay.value}
-            onBlur={(e) => {
-              commitEditingText(e.target.value);
-              setEditingTextId(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setEditingTextId(null);
-              } else if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                const val = (e.target as HTMLTextAreaElement).value;
-                commitEditingText(val);
-                setEditingTextId(null);
-              }
-            }}
-            spellCheck={false}
-            style={{
-              position: "absolute",
-              left: editingTextOverlay.left,
-              top: editingTextOverlay.top,
-              width: editingTextOverlay.width,
-              height: editingTextOverlay.height,
-              fontSize: editingTextOverlay.fontSize,
-              fontFamily: editingTextOverlay.fontFamily,
-              color: editingTextOverlay.color,
-              lineHeight: 1,
-              padding: 0,
-              margin: 0,
-              border: "1px dashed rgba(59,130,246,0.7)",
-              outline: "none",
-              background: "transparent",
-              resize: "none",
-              overflow: "hidden",
-              zIndex: 30,
-            }}
-          />
+        {ctx && textBox && (selectedTool === "select" || selectedTool === "text") && (
+          <TextBoxOverlay key={textBox.id} box={textBox} editing={!!draft}
+            context={ctx} zoom={viewport.zoom} displayScale={displayScale}
+            onPreview={setGesturePreview}
+            onTransform={next => draft ? setDraft(next) : onAnnotationUpdate(next)}
+            onInput={text => draft && setDraft(fitText({ ...draft, text }, ctx))}
+            onFinish={finishText} />
         )}
       </div>
       {zoomHost && createPortal(

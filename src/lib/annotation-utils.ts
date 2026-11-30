@@ -1,5 +1,7 @@
 import { Annotation } from "@/types/annotations";
 
+import { textLines, TEXT_LINE_HEIGHT } from "./text-layout";
+
 export function drawAnnotationOnCanvas(ctx: CanvasRenderingContext2D, annotation: Annotation) {
   const fillColor = annotation.fill.hex;
   const fillOpacity = annotation.fill.opacity / 100;
@@ -108,7 +110,15 @@ export function drawAnnotationOnCanvas(ctx: CanvasRenderingContext2D, annotation
     case "text": {
       ctx.fillStyle = fillRgba;
       ctx.font = `${annotation.fontSize}px ${annotation.fontFamily}`;
-      ctx.fillText(annotation.text, annotation.x, annotation.y + annotation.fontSize);
+      const lineHeight = annotation.fontSize * TEXT_LINE_HEIGHT;
+      const metrics = ctx.measureText("Mg");
+      const ascent = metrics.fontBoundingBoxAscent;
+      const descent = metrics.fontBoundingBoxDescent;
+      const baseline = Number.isFinite(ascent + descent) ? (lineHeight - ascent - descent) / 2 + ascent : annotation.fontSize;
+      const lines = textLines(annotation, value => ctx.measureText(value).width);
+      lines.forEach((line, index) => {
+        ctx.fillText(line, annotation.x, annotation.y + baseline + index * lineHeight);
+      });
       break;
     }
     case "number": {

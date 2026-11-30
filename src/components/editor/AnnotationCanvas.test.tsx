@@ -12,13 +12,14 @@ const props = {
 };
 
 beforeEach(() => {
+  HTMLElement.prototype.setPointerCapture = vi.fn();
   document.body.append(zoomHost);
   vi.clearAllMocks();
   const context = { clearRect: vi.fn(), drawImage: vi.fn(), save: vi.fn(), restore: vi.fn(), strokeRect: vi.fn(), setLineDash: vi.fn() };
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1000, height: 500 } as DOMRect);
 });
-afterEach(() => { zoomHost.remove(); vi.restoreAllMocks(); });
+afterEach(() => { zoomHost.remove(); vi.restoreAllMocks(); delete (HTMLElement.prototype as Partial<HTMLElement>).setPointerCapture; });
 
 describe("preview transforms preserve editing pixels", () => {
   it("draws at original image coordinates after zoom without resampling the bitmap", () => {
@@ -35,9 +36,9 @@ describe("preview transforms preserve editing pixels", () => {
     expect(canvas.height).toBe(1000);
     // Browser geometry at 1:1: the centered 2000×1000 image exceeds the viewport.
     vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: -500, top: -250, width: 2000, height: 1000 } as DOMRect);
-    fireEvent.mouseDown(canvas, { clientX: 0, clientY: 0 });
-    fireEvent.mouseMove(canvas, { clientX: 100, clientY: 100 });
-    fireEvent.mouseUp(canvas, { clientX: 100, clientY: 100 });
+    fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(canvas, { clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(canvas, { clientX: 100, clientY: 100 });
     expect(props.onAnnotationAdd).toHaveBeenCalledWith(expect.objectContaining({ type: "rectangle", x: 500, y: 250, width: 100, height: 100 }));
     fireEvent.click(view.getByRole("button", { name: "Fit image to window" }));
     expect(view.getByRole("button", { name: "Zoom out" })).toBeDisabled();
@@ -57,10 +58,10 @@ describe("preview transforms preserve editing pixels", () => {
     fireEvent.doubleClick(canvas, { clientX: 150, clientY: 75 });
     const input = view.getByRole("textbox");
     expect(input.closest("[data-editor-transform]")).toBeTruthy();
-    expect(input).toHaveStyle({ left: "100px", top: "50px", width: "200px", height: "60px" });
+    expect(input.closest("[data-text-box]")).toHaveStyle({ left: "100px", top: "50px", width: "200px", height: "60px" });
     fireEvent.click(view.getByRole("button", { name: "Zoom in" }));
     expect(input.closest("[data-editor-transform]")).toHaveStyle({ transform: "translate(0px, 0px) scale(1.25)" });
-    expect(input).toHaveStyle({ left: "100px", top: "50px" });
+    expect(input.closest("[data-text-box]")).toHaveStyle({ left: "100px", top: "50px" });
   });
 });
 
@@ -69,9 +70,9 @@ it("draws a fresh crop inside the initial full frame and leaves a cancelled crop
   Object.assign(ctx, { rect: vi.fn(), fill: vi.fn(), fillRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn() });
   const view = render(<AnnotationCanvas {...props} selectedTool="crop" />);
   const canvas = view.container.querySelector("canvas")!;
-  fireEvent.mouseDown(canvas, { clientX: 100, clientY: 100 });
-  fireEvent.mouseMove(canvas, { clientX: 400, clientY: 300 });
-  fireEvent.mouseUp(canvas, { clientX: 400, clientY: 300 });
+  fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100 });
+  fireEvent.pointerMove(canvas, { clientX: 400, clientY: 300 });
+  fireEvent.pointerUp(canvas, { clientX: 400, clientY: 300 });
   fireEvent.keyDown(window, { key: "Enter" });
   expect(props.onCrop).toHaveBeenCalledWith({ x: 200, y: 200, width: 600, height: 400 });
   view.rerender(<AnnotationCanvas {...props} selectedTool="select" />);
@@ -92,10 +93,36 @@ it("commits a drag once at the release position while keeping the original geome
   });
   const view = render(<AnnotationCanvas {...props} annotations={[rect]} selectedTool="select" />);
   const canvas = view.container.querySelector("canvas")!;
-  fireEvent.mouseDown(canvas, { clientX: 200, clientY: 100 });
-  fireEvent.mouseMove(canvas, { clientX: 240, clientY: 110 });
+  fireEvent.pointerDown(canvas, { clientX: 200, clientY: 100 });
+  fireEvent.pointerMove(canvas, { clientX: 240, clientY: 110 });
   expect(props.onAnnotationUpdate).not.toHaveBeenCalled();
-  fireEvent.mouseUp(canvas, { clientX: 250, clientY: 125 });
+  fireEvent.pointerUp(canvas, { clientX: 250, clientY: 125 });
   expect(props.onAnnotationUpdate).toHaveBeenCalledExactlyOnceWith({ ...rect, x: 300, y: 150 });
   expect(rect.x).toBe(200);
+});
+
+it("keeps a new text draft through handle drags and commits it only once", () => {
+  Object.assign(HTMLCanvasElement.prototype.getContext("2d")!, { measureText: (value: string) => ({ width: value.length * 20 }) });
+  const view = render(<AnnotationCanvas {...props} selectedTool="text" />);
+  const canvas = view.container.querySelector("canvas")!;
+  fireEvent.pointerDown(canvas, { clientX: 100, clientY: 75 });
+  fireEvent.pointerUp(canvas, { clientX: 300, clientY: 125 });
+  const input = view.getByRole("textbox", { name: "Annotation text" });
+  fireEvent.change(input, { target: { value: "Hello\nworld" } });
+  const handle = view.getByRole("button", { name: "Scale text from bottom right" });
+  fireEvent.pointerDown(handle, { pointerId: 1, clientX: 300, clientY: 125 });
+  fireEvent.pointerMove(handle, { pointerId: 1, clientX: 400, clientY: 155 });
+  fireEvent.pointerUp(handle, { pointerId: 1, clientX: 400, clientY: 155 });
+  expect(props.onAnnotationAdd).not.toHaveBeenCalled();
+  expect(props.onAnnotationUpdate).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  expect(props.onAnnotationAdd).toHaveBeenCalledOnce();
+  expect(props.onAnnotationAdd.mock.calls[0][0]).toMatchObject({ x: 200, y: 150, text: "Hello\nworld", wrap: true });
+  expect(props.onAnnotationAdd.mock.calls[0][0].fontSize).toBeGreaterThan(48);
+  expect(view.queryByRole("textbox")).toBeNull();
+
+  fireEvent.pointerDown(canvas); fireEvent.pointerUp(canvas);
+  fireEvent.change(view.getByRole("textbox"), { target: { value: "discard" } });
+  fireEvent.keyDown(view.getByRole("textbox"), { key: "Escape" });
+  expect(props.onAnnotationAdd).toHaveBeenCalledOnce();
 });
