@@ -3,7 +3,7 @@ import { editorSnapshot, hasUnsavedEdits } from "@/stores/editorStore";
 import { nativeListeners } from "@/lib/nativeListeners";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow, LogicalSize, currentMonitor } from "@tauri-apps/api/window";
+import { getCurrentWindow, currentMonitor } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { offsetAnnotation } from "@/lib/annotation-utils";
@@ -34,6 +34,8 @@ interface EditorPendingSource {
   imageUrl?: string | null;
   previewUrl?: string | null;
   ownerUid?: string | null;
+  readOnly?: boolean;
+  anchor?: [number, number] | null;
 }
 
 /** URL sentinel the singleton window boots with before any image is chosen. */
@@ -91,6 +93,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     path: imagePath && imagePath !== PENDING_SENTINEL ? imagePath : "",
     url: "",
     previewUrl: "",
+    readOnly: false,
+    anchor: null as [number, number] | null,
     nonce: 0,
   }));
   // True from "new image requested" until the preview for it lands — the hook
@@ -139,9 +143,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // matches the real toolbar row exactly. Fallback to 45 if unmeasurable.
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [zoomHost, setZoomHost] = useState<HTMLDivElement | null>(null);
-  // The native singleton is hidden on open. Reveal exactly once, only after the
-  // final full-resolution canvas has painted and its geometry is settled.
-  const revealedNonceRef = useRef<number>(-1);
+  // Reopening the same live preview preserves its edits and in-flight image load.
+  const activeSource = useRef<EditorPendingSource | null>(null);
   const autoCopiedNonceRef = useRef<number>(-1);
 
   // Preview generator hook
@@ -179,6 +182,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
   const openImage = useCallback((source: EditorPendingSource) => {
     resetEditorSession();
+    activeSource.current = source;
     saveSessionRef.current = { path: source.imagePath, ownerUid: source.ownerUid };
     editorActions.initialize();
     setAwaitingPreview(true);
@@ -186,16 +190,18 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       path: source.imagePath,
       url: source.imageUrl ?? "",
       previewUrl: source.previewUrl ?? "",
+      readOnly: !!source.readOnly,
+      anchor: source.anchor ?? null,
       nonce: prev.nonce + 1,
     }));
   }, [resetEditorSession]);
 
   // Close = reset + HIDE (never destroy) so the webview stays warm for the
-  // next open. "editor-closed" must go out before the hide so the main
-  // window's open-editor counter resumes display-follow reliably.
+  // next open. Notify listeners before returning the singleton to idle.
   const closeEditor = useCallback(async () => {
     resetEditorSession();
-    setOpenReq((prev) => ({ path: "", url: "", previewUrl: "", nonce: prev.nonce + 1 }));
+    activeSource.current = null;
+    setOpenReq((prev) => ({ path: "", url: "", previewUrl: "", readOnly: false, anchor: null, nonce: prev.nonce + 1 }));
     try { await emit("editor-closed"); } catch {}
     try { await getCurrentWindow().hide(); } catch {}
   }, [resetEditorSession]);
@@ -208,6 +214,9 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     try {
       const pending = await invoke<EditorPendingSource | null>("take_editor_pending_path");
       if (!pending) return;
+      const active = activeSource.current;
+      if (active && active.imagePath === pending.imagePath && active.imageUrl === pending.imageUrl &&
+          active.ownerUid === pending.ownerUid && active.readOnly === pending.readOnly) return;
       finishActiveText();
       if (hasUnsavedEdits(useEditorStore.getState())) {
         nextImageRef.current = pending;
@@ -259,7 +268,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // an oversized window and leaves a thick black letterbox.
   useEffect(() => {
     if (!openReq.path) return;
-    revealedNonceRef.current = -1;
     const restoreWindowState = async () => {
       const appWindow = getCurrentWindow();
       // Un-fullscreen / un-maximize first, each guarded so one failing (or a
@@ -477,29 +485,21 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         } catch {
           try { await win.unmaximize(); } catch {}
         }
-        await win.setSize(new LogicalSize(finalW, finalH));
-        await win.center();
+        if (cancelled) return;
+        await invoke("center_editor_window", { anchor: openReq.anchor, width: finalW, height: finalH });
       } catch (e) {
         console.error("Failed to size editor window:", e);
       }
 
       if (cancelled) return;
-      // Mount the annotation canvas only after the hidden native window already
-      // has its final aspect-ratio-correct size. AnnotationCanvas reveals the
-      // window after its first full-resolution draw.
+      // Replace the loading preview once original pixels and final geometry are ready.
       useEditorStore.getState().loadImage(baseImg);
       setImageLoaded(true);
     };
     img.onerror = () => {
       if (cancelled) return;
+      activeSource.current = null;
       setLoadError(`Failed to load image from: ${imagePath}`);
-      void (async () => {
-        const win = getCurrentWindow();
-        try { await win.setSize(new LogicalSize(600, 320)); } catch {}
-        try { await win.center(); } catch {}
-        try { await win.show(); } catch {}
-        try { await win.setFocus(); } catch {}
-      })();
     };
 
     // PRIMARY: read the file's bytes over IPC and load a same-origin `blob:`
@@ -512,6 +512,10 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     // save/copy/crop/OCR all keep working. Asset URL kept as a dev fallback.
     (async () => {
       try {
+        if (openReq.readOnly && openReq.url.startsWith("data:image/")) {
+          img.src = openReq.url;
+          return;
+        }
         const buf = openReq.url
           ? await invoke<ArrayBuffer>("read_remote_image_bytes", { url: openReq.url })
           : await invoke<ArrayBuffer>("read_image_bytes", { path: imagePath });
@@ -521,7 +525,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         // The read above populated Rust's short-lived memory cache. Auto-copy
         // from that cache now, so opening a cloud image performs one Firebase
         // download instead of two concurrent full-resolution downloads.
-        if (openReq.url && autoCopiedNonceRef.current !== openReq.nonce) {
+        if (!openReq.readOnly && openReq.url && autoCopiedNonceRef.current !== openReq.nonce) {
           autoCopiedNonceRef.current = openReq.nonce;
           void invoke("copy_remote_image_to_clipboard", { url: openReq.url })
             .then(() => toast.success("Copied to clipboard", { duration: 1500 }))
@@ -530,12 +534,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       } catch {
         if (cancelled) return;
         if (openReq.url) {
+          activeSource.current = null;
           setLoadError("Failed to download screenshot from Firebase");
-          const win = getCurrentWindow();
-          try { await win.setSize(new LogicalSize(600, 320)); } catch {}
-          try { await win.center(); } catch {}
-          try { await win.show(); } catch {}
-          try { await win.setFocus(); } catch {}
           return;
         }
         img.crossOrigin = "anonymous";
@@ -553,31 +553,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       if (trimmedUrl) URL.revokeObjectURL(trimmedUrl);
     };
   }, [openReq]);
-
-  const revealReadyEditor = useCallback(async () => {
-    if (!openReq.path || revealedNonceRef.current === openReq.nonce) return;
-    revealedNonceRef.current = openReq.nonce;
-    const win = getCurrentWindow();
-    try {
-      // Canvas layout is authoritative. Correct any sub-pixel contain rounding
-      // while hidden, then reveal one complete frame—never resize after show.
-      const canvas = document.querySelector<HTMLCanvasElement>("canvas[data-editor-canvas]");
-      const rect = canvas?.getBoundingClientRect();
-      if (rect && rect.width >= 1 && rect.height >= 1) {
-        const toolbarH = toolbarRef.current?.offsetHeight || 45;
-        const targetW = Math.round(rect.width);
-        const targetH = Math.round(rect.height) + toolbarH;
-        if (window.innerWidth - targetW > 1 || window.innerHeight - targetH > 1) {
-          await win.setSize(new LogicalSize(targetW, targetH));
-          await win.center();
-        }
-      }
-    } catch (error) {
-      console.error("Editor final geometry failed:", error);
-    }
-    try { await win.show(); } catch {}
-    try { await win.setFocus(); } catch {}
-  }, [openReq.nonce, openReq.path]);
 
   const finishEditing = useCallback(async () => {
     const next = nextImageRef.current;
@@ -803,6 +778,10 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // Keyboard shortcuts for save/copy/undo/redo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (openReq.readOnly) {
+        if (e.key === "Escape") requestClose();
+        return;
+      }
       if (e.target instanceof HTMLTextAreaElement && e.target.hasAttribute("data-annotation-input") &&
           (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
@@ -847,13 +826,13 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [imageLoaded, isSaving, isCopying, handleSave, handleCopy, handleUndo, handleRedo, requestClose, showCloseConfirm, showOCRDialog]);
+  }, [imageLoaded, isSaving, isCopying, handleSave, handleCopy, handleUndo, handleRedo, requestClose, showCloseConfirm, showOCRDialog, openReq.readOnly]);
 
 
   return (
     <div className="flex flex-col h-dvh w-dvw bg-background text-foreground overflow-hidden">
       <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-card pl-[88px]">
-        <AnnotationToolbar
+        {openReq.readOnly ? <div className="flex h-11 items-center text-sm text-muted-foreground" data-tauri-drag-region>Screenshot preview</div> : <AnnotationToolbar
           zoomHostRef={setZoomHost}
           selectedTool={selectedTool}
           onToolSelect={setSelectedTool}
@@ -869,11 +848,13 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
           hasChanges={hasChanges || hasTextDraft}
           color={activeColor}
           onColorChange={handleColorChange}
-        />
+        />}
       </div>
 
       <div className="flex-1 flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
-        {previewImage && !awaitingPreview ? (
+        {openReq.readOnly && screenshotImage && imageLoaded && "src" in screenshotImage ? (
+          <img className="size-full object-contain" src={screenshotImage.src} alt="Screenshot preview" />
+        ) : previewImage && !awaitingPreview && !openReq.readOnly ? (
           <AnnotationCanvas
             key={openReq.nonce}
             zoomHost={zoomHost}
@@ -890,7 +871,6 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             onAnnotationSelect={setSelectedAnnotation}
             onAnnotationDelete={handleAnnotationDelete}
             onCrop={handleCrop}
-            onReady={revealReadyEditor}
           />
         ) : error ? (
           <div role="alert" className="space-y-2 text-center text-destructive p-5">
@@ -898,6 +878,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             <p className="text-muted-foreground text-sm text-pretty">{error}</p>
             {loadError && <Button variant="outline" onClick={() => setOpenReq(req => ({ ...req, nonce: req.nonce + 1 }))}>Try again</Button>}
           </div>
+        ) : openReq.previewUrl && !imageLoaded ? (
+          <img className="size-full object-contain" src={openReq.previewUrl} alt="Screenshot preview" />
         ) : imageLoaded ? (
           <div role="status" className="text-muted-foreground text-base text-pretty">Generating preview...</div>
         ) : (

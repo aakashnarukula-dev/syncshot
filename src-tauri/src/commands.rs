@@ -975,6 +975,8 @@ pub struct EditorPendingSource {
     image_url: Option<String>,
     preview_url: Option<String>,
     owner_uid: Option<String>,
+    read_only: bool,
+    anchor: Option<[f64; 2]>,
 }
 
 static EDITOR_PENDING_PATH: Mutex<Option<EditorPendingSource>> = Mutex::new(None);
@@ -1011,10 +1013,62 @@ pub fn build_editor_window(
     .map_err(|e| format!("Failed to open editor window: {}", e))
 }
 
-/// Open the editor for the given screenshot path. The singleton remains hidden
-/// while its webview decodes the full image, sizes itself to the final aspect
-/// ratio, and renders the first canvas frame. The frontend reveals it only
-/// after that handshake, preventing black/blurred/wrong-size flashes.
+/// Position the editor on the display where its thumbnail was selected.
+#[tauri::command]
+pub async fn center_editor_window(
+    window: tauri::WebviewWindow,
+    anchor: Option<[f64; 2]>,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    if window.label() != EDITOR_WINDOW_LABEL {
+        return Err("Expected screenshot editor".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        window
+            .with_webview(move |view| {
+                extern "C" {
+                    fn syncshot_center_editor(
+                        view: *mut std::ffi::c_void,
+                        w: f64,
+                        h: f64,
+                        x: f64,
+                        y: f64,
+                    );
+                }
+                let [x, y] = anchor.unwrap_or([f64::NAN; 2]);
+                unsafe {
+                    syncshot_center_editor(
+                        view.inner().cast(),
+                        width.unwrap_or(0.0),
+                        height.unwrap_or(0.0),
+                        x,
+                        y,
+                    )
+                };
+                let _ = tx.try_send(());
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv()
+            .await
+            .ok_or_else(|| "Editor window unavailable".to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = anchor;
+        if let (Some(w), Some(h)) = (width, height) {
+            window
+                .set_size(tauri::LogicalSize::new(w, h))
+                .map_err(|e| e.to_string())?;
+        }
+        window.center().map_err(|e| e.to_string())
+    }
+}
+
+/// Wake the singleton before pinging it. A hidden WKWebView can suspend both
+/// the pending-open listener and the image decoder it needs in order to show.
 #[tauri::command]
 pub async fn open_editor_window(
     app: tauri::AppHandle,
@@ -1023,6 +1077,8 @@ pub async fn open_editor_window(
     image_url: Option<String>,
     preview_url: Option<String>,
     owner_uid: Option<String>,
+    read_only: Option<bool>,
+    anchor: Option<[f64; 2]>,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
     let _ = label; // singleton now; parameter kept for IPC compatibility
@@ -1031,21 +1087,22 @@ pub async fn open_editor_window(
             *pending = Some(EditorPendingSource {
                 image_path,
                 owner_uid,
+                read_only: read_only.unwrap_or(false),
+                anchor,
                 image_url: image_url.filter(|url| !url.is_empty()),
                 preview_url: preview_url.filter(|url| !url.is_empty()),
             });
         }
     }
-    if let Some(win) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
-        let _ = win.unminimize();
-        let _ = win.hide();
-        // Ping only — the webview pulls the path via take_editor_pending_path,
-        // which also covers pings that land while it is still booting.
-        let _ = app.emit("editor-open", ());
-        return Ok(());
-    }
-    build_editor_window(&app, false)?;
-    Ok(())
+    let win = match app.get_webview_window(EDITOR_WINDOW_LABEL) {
+        Some(win) => win,
+        None => build_editor_window(&app, false)?,
+    };
+    let _ = win.unminimize();
+    center_editor_window(win.clone(), anchor, None, None).await?;
+    win.show().map_err(|e| e.to_string())?;
+    win.set_focus().map_err(|e| e.to_string())?;
+    win.emit("editor-open", ()).map_err(|e| e.to_string())
 }
 
 /// Copy an editor export independently of its temporary file lifetime.
@@ -1596,6 +1653,7 @@ pub async fn set_rail_frame(
     y: f64,
     width: f64,
     height: f64,
+    preferred_height: Option<f64>,
 ) -> Result<(), String> {
     if window.label() != "main"
         || ![x, y, width, height].iter().all(|n| n.is_finite())
@@ -1621,6 +1679,18 @@ pub async fn set_rail_frame(
                         let bottom = primary.frame().size.height - y - height;
                         let frame =
                             NSRect::new(NSPoint::new(x, bottom), NSSize::new(width, height));
+                        extern "C" {
+                            fn syncshot_set_rail_preferred_height(
+                                view: *mut std::ffi::c_void,
+                                height: f64,
+                            );
+                        }
+                        unsafe {
+                            syncshot_set_rail_preferred_height(
+                                webview.inner().cast(),
+                                preferred_height.unwrap_or(0.0),
+                            )
+                        };
                         window.setFrame_display(frame, true);
                         Some(())
                     })

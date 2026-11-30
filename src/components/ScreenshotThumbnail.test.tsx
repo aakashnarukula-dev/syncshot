@@ -128,15 +128,13 @@ describe("ScreenshotThumbnail add image", () => {
     expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
   });
 
-  it("reports hover and scroll activity to idle-timer owner", () => {
-    const onHoverChange = vi.fn();
+  it("reports real rail input without treating a parked pointer as activity", () => {
     const onActivity = vi.fn();
     const view = render(
       <ScreenshotThumbnail
         {...columnProps}
         paths={["/managed/shot.png"]}
         isReadOnly={() => false}
-        onHoverChange={onHoverChange}
         onActivity={onActivity}
       />,
     );
@@ -146,12 +144,14 @@ describe("ScreenshotThumbnail add image", () => {
     expect(rail).toBeTruthy();
     expect(scroller).toBeTruthy();
     fireEvent.mouseEnter(rail!);
+    fireEvent.pointerMove(rail!, { movementX: 0, movementY: 0 });
+    expect(onActivity).not.toHaveBeenCalled();
+    fireEvent.pointerMove(rail!, { movementX: 3 });
+    fireEvent.pointerDown(rail!);
+    fireEvent.keyDown(rail!, { key: "ArrowDown" });
+    fireEvent.wheel(rail!, { deltaY: 12 });
     fireEvent.scroll(scroller!);
-    fireEvent.mouseLeave(rail!);
-
-    expect(onHoverChange).toHaveBeenNthCalledWith(1, true);
-    expect(onActivity).toHaveBeenCalledTimes(1);
-    expect(onHoverChange).toHaveBeenLastCalledWith(false);
+    expect(onActivity).toHaveBeenCalledTimes(5);
   });
 });
 
@@ -216,6 +216,20 @@ describe("ThumbnailItem", () => {
     expect(startDragMock).not.toHaveBeenCalled();
     view.unmount();
     await act(async () => {});
+  });
+
+  it("opens once for a native release when WebKit swallows or duplicates the mouse click", () => {
+    const onEdit = vi.fn();
+    const view = render(<ThumbnailItem path="/managed/click.png" onEdit={onEdit} onRemove={vi.fn()} readOnly={false} />);
+    const tile = view.getByRole("button", { name: "Open screenshot" });
+    fireEvent(tile, new Event("syncshot-image-press"));
+    fireEvent(tile, new Event("syncshot-image-click"));
+    fireEvent.click(tile, { detail: 1 });
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    fireEvent(tile, new Event("syncshot-image-press"));
+    fireEvent.click(tile, { detail: 1 });
+    fireEvent(tile, new Event("syncshot-image-click"));
+    expect(onEdit).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a click with small pointer jitter working on first attempt", async () => {

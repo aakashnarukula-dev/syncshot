@@ -50,13 +50,12 @@ interface ScreenshotThumbnailProps {
   columnView: ColumnView;
   onColumnViewChange: (view: ColumnView) => void;
   onAddImage: (file: File) => void;
-  onEdit: (path: string) => void;
+  onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   onToggleCollapsed: () => void;
   /** Legacy/externally owned images can be viewed and copied, never mutated. */
   isReadOnly?: (path: string) => boolean;
-  onHoverChange?: (hovered: boolean) => void;
-  /** Resets idle timeout for non-hover activity such as keyboard scrolling. */
+  /** Actual rail input resets the five-second idle deadline. */
   onActivity?: () => void;
   /** Request the next newest-first source page once the rail reaches its end. */
   onLoadMore?: () => void;
@@ -79,7 +78,6 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   onRemove,
   onToggleCollapsed,
   isReadOnly = () => false,
-  onHoverChange,
   onActivity,
   onLoadMore,
   onDragStateChange,
@@ -214,9 +212,19 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     const press = (event: Event) => {
       const { x, y } = (event as CustomEvent<{ x: number; y: number }>).detail;
       pressed = document.elementFromPoint(x, y)?.closest("[data-rail-image]") ?? null;
+      pressed?.dispatchEvent(new Event("syncshot-image-press"));
     };
     const drag = () => { if (pressed?.isConnected) pressed.dispatchEvent(new Event("syncshot-start-drag")); };
-    const release = () => { pressed?.dispatchEvent(new Event("syncshot-end-drag")); pressed = null; };
+    const release = (event: Event) => {
+      const target = pressed;
+      pressed = null;
+      if (!target?.isConnected) return;
+      target.dispatchEvent(new Event("syncshot-end-drag"));
+      const end = (event as CustomEvent<{ click: boolean; x: number; y: number }>).detail;
+      if (end?.click && document.elementFromPoint(end.x, end.y)?.closest("[data-rail-image]") === target) {
+        target.dispatchEvent(new Event("syncshot-image-click"));
+      }
+    };
     window.addEventListener("syncshot-rail-pill", onToggleCollapsed);
     window.addEventListener("syncshot-rail-press", press);
     window.addEventListener("syncshot-rail-drag", drag);
@@ -244,10 +252,12 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
       </button>
       <div
         className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-border ${isCollapsed ? "hidden" : "flex"}`}
-        onMouseEnter={() => onHoverChange?.(true)}
-        onMouseMove={() => onHoverChange?.(true)}
-        onMouseLeave={() => onHoverChange?.(false)}
-        onWheel={onActivity}
+        onPointerMove={event => {
+          if (event.movementX || event.movementY) onActivity?.();
+        }}
+        onPointerDownCapture={onActivity}
+        onKeyDownCapture={onActivity}
+        onWheelCapture={onActivity}
       >
         <div ref={colRef} style={{ transformOrigin: "left center" }} className="flex-1 min-w-0 flex flex-col pl-[24px]">
           {/* Screenshots / Text segmented toggle, pinned above the active list. */}
@@ -363,7 +373,7 @@ interface VirtualThumbListProps {
    * geometry, so a cold reveal (mounted while the window was still pill-sized,
    * clientWidth 0) gets a guaranteed post-resize layout pass. */
   revealSignal?: number;
-  onEdit: (path: string) => void;
+  onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   isReadOnly: (path: string) => boolean;
   onActivity?: () => void;
@@ -555,7 +565,7 @@ function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove,
 interface ThumbnailItemProps {
   warmDrag?: boolean;
   path: string;
-  onEdit: (path: string) => void;
+  onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   readOnly: boolean;
   onDragStateChange?: (active: boolean) => void;
@@ -690,6 +700,17 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const dragButtonRef = useRef<HTMLButtonElement>(null);
   const dragPointerRef = useRef<{ id: number; x: number; y: number; target: HTMLButtonElement } | null>(null);
   const suppressDragClickRef = useRef(false);
+  const openedPressRef = useRef(false);
+  const [opening, setOpening] = useState(false);
+  const openPressedImage = () => {
+    if (suppressDragClickRef.current || openedPressRef.current) return;
+    openedPressRef.current = true;
+    const pending = onEdit(path);
+    if (pending) {
+      setOpening(true);
+      void pending.finally(() => { if (mountedRef.current) setOpening(false); });
+    }
+  };
   const mountedRef = useRef(true);
 
   const releaseDragPointer = () => {
@@ -1129,9 +1150,17 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       releaseDragPointer();
       abandonPendingDragRef.current?.();
     };
+    const press = () => {
+      openedPressRef.current = false;
+      suppressDragClickRef.current = false;
+    };
+    button?.addEventListener("syncshot-image-press", press);
+    button?.addEventListener("syncshot-image-click", openPressedImage);
     button?.addEventListener("syncshot-start-drag", start);
     button?.addEventListener("syncshot-end-drag", end);
     return () => {
+      button?.removeEventListener("syncshot-image-press", press);
+      button?.removeEventListener("syncshot-image-click", openPressedImage);
       button?.removeEventListener("syncshot-start-drag", start);
       button?.removeEventListener("syncshot-end-drag", end);
     };
@@ -1167,9 +1196,11 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           }}
           onPointerDown={(event) => {
             dragDiagnostic(`pointer-down button=${event.button} uploading=${isUploading} active=${dragActiveRef.current} prepared=${dragPreparationRef.current ? "yes" : "no"}`);
-            if (event.button !== 0 || isUploading || dragActiveRef.current) return;
-            pointerHeldRef.current = true;
+            if (event.button !== 0 || dragActiveRef.current) return;
+            openedPressRef.current = false;
             suppressDragClickRef.current = false;
+            if (isUploading) return;
+            pointerHeldRef.current = true;
             dragPointerRef.current = {
               id: event.pointerId,
               x: event.clientX,
@@ -1194,17 +1225,13 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             suppressDragClickRef.current = true;
             beginDrag();
           }}
-          onClick={() => {
-            if (suppressDragClickRef.current) {
+          onKeyDown={event => {
+            if (event.key === "Enter" || event.key === " ") {
+              openedPressRef.current = false;
               suppressDragClickRef.current = false;
-              return;
-            }
-            if (isUploading) {
-              toast.info("Image is still uploading", { duration: 1800 });
-            } else {
-              onEdit(path);
             }
           }}
+          onClick={openPressedImage}
       >
       {/* Skeleton keeps the slot's fixed size and animates while the thumbnail
           decodes, so fast scrolling shows a shimmer instead of blank gaps.
@@ -1290,10 +1317,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       ) : null}
       </button>
 
-      {dragPending ? (
+      {dragPending || opening ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md bg-neutral-950/50 text-white">
           <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          <span className="sr-only">Preparing drag</span>
+          <span className="sr-only">{opening ? "Opening screenshot" : "Preparing drag"}</span>
         </div>
       ) : null}
 

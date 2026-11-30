@@ -454,6 +454,7 @@ pub fn run() {
             clear_remote_image_cache,
             delete_file,
             open_editor_window,
+            commands::center_editor_window,
             take_editor_pending_path,
             get_desktop_directory,
             remove_legacy_screenshot_directory,

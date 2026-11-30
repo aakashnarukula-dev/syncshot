@@ -25,7 +25,7 @@ import {
   registerRenameCapturePath,
   useSyncStore,
 } from "@/stores/syncStore";
-import { cacheThumbBlob, cacheThumbDataUrl, clearThumbs, cloneThumb, dropThumb } from "@/lib/thumbCache";
+import { cacheThumbBlob, cacheThumbDataUrl, clearThumbs, cloneThumb, dropThumb, getCachedThumbUrl } from "@/lib/thumbCache";
 // Firebase-FREE column ordering (own module so the heavy Firebase SDK stays off
 // this startup-critical path): order the edge column by each screenshot's true
 // creation time, not file mtime.
@@ -38,7 +38,7 @@ import {
   isSyncedCacheFile,
   orderScreenshotsByCreatedAt,
 } from "@/lib/sync/order";
-import { createRailIdleTimer } from "@/lib/railIdle";
+import { useRailAutoHide } from "@/lib/railIdle";
 import { omitPendingPaths, replaceRailPath } from "@/lib/railPaths";
 
 // A capture can change from a staging path to a cloud URL while its editor is
@@ -184,11 +184,9 @@ type DisplayRect = { left: number; top: number; width: number; height: number };
 // Cache the display's true AppKit visibleFrame. It is already the usable work
 // area (menu bar and Dock excluded) in Tauri's logical-position coordinate
 // space, so the compact launcher and full-height rail can share one centre.
-let cachedMon: DisplayRect | null = null;
 let cachedWorkArea: DisplayRect | null = null;
-function cacheRect(rect: DisplayRect, workArea: DisplayRect = rect) {
-  cachedMon = rect;
-  cachedWorkArea = workArea;
+function cacheRect(rect: DisplayRect) {
+  cachedWorkArea = rect;
 }
 
 function centeredPillY(workArea: DisplayRect): number {
@@ -235,8 +233,8 @@ function expandedColumnGeometry(
   };
 }
 
-function setRailFrame(x: number, y: number, width: number, height: number) {
-  return invoke<void>("set_rail_frame", { x, y, width, height });
+function setRailFrame(x: number, y: number, width: number, height: number, preferredHeight = 0) {
+  return invoke<void>("set_rail_frame", { x, y, width, height, preferredHeight });
 }
 
 async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: number) {
@@ -269,7 +267,7 @@ async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: numb
     const rect = await rectPromise;
     if (rect) {
       const x = rect.left; // flush to the left screen edge (pill touches edge)
-      cacheRect(rect, rect);
+      cacheRect(rect);
       await setRailFrame(x, rect.top, THUMB_WIDTH, rect.height);
       placed = true;
     }
@@ -281,28 +279,8 @@ async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: numb
   }
 
   await flags;
-  await appWindow.show();
-}
-
-// WebKit's :hover can go stale when the shared window is hidden and re-shown
-// (e.g. right after the pairing window closes). Verify against the real cursor
-// before the display-follow poll moves the window; on failure err toward
-// "hovering" so an active control surface is never yanked away.
-async function cursorInsideWindow(onError = true): Promise<boolean> {
-  try {
-    const w = getCurrentWindow();
-    const [pos, size, sf, [mx, my]] = await Promise.all([
-      w.outerPosition(),
-      w.outerSize(),
-      w.scaleFactor(),
-      invoke<[number, number]>("get_mouse_position"),
-    ]);
-    const x = pos.x / sf;
-    const y = pos.y / sf;
-    return mx >= x && mx < x + size.width / sf && my >= y && my < y + size.height / sf;
-  } catch {
-    return onError;
-  }
+  // Showing an already visible Tauri window makes it key and interrupts editing.
+  if (!(await appWindow.isVisible())) await appWindow.show();
 }
 
 async function showCollapsedThumbnail() {
@@ -317,14 +295,15 @@ async function showCollapsedThumbnail() {
   try { await appWindow.clearEffects(); } catch {}
   const rect = await cursorDisplayRect() ?? cachedWorkArea;
   if (rect) {
-    cacheRect(rect, rect);
+    cacheRect(rect);
     await setRailFrame(rect.left, centeredPillY(rect), COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
   } else {
     await appWindow.setSize(new LogicalSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT));
   }
   try { await appWindow.setAlwaysOnTop(true); } catch {}
   try { await appWindow.setContentProtected(false); } catch {}
-  await appWindow.show();
+  // Showing an already visible Tauri window makes it key and interrupts editing.
+  if (!(await appWindow.isVisible())) await appWindow.show();
 }
 
 // Expand from the collapsed pill. The window is ALREADY visible with its flags
@@ -333,26 +312,18 @@ async function showCollapsedThumbnail() {
 // (opacity 0, pre-reveal) so the grow/move is invisible — no jump.
 async function expandThumbWindow(view: ColumnView, thumbCount: number) {
   const appWindow = getCurrentWindow();
-  let display = cachedMon;
-  let workArea = cachedWorkArea;
-  if (!display || !workArea) {
-    const rect = await cursorDisplayRect();
-    if (rect) {
-      cacheRect(rect, rect);
-    }
-    display = cachedMon;
-    workArea = cachedWorkArea;
-  }
+  const workArea = await cursorDisplayRect() ?? cachedWorkArea;
   try {
     await appWindow.setEffects({
       effects: [Effect.Sidebar],
       state: EffectState.Active,
       radius: RAIL_RADIUS,
     }).catch(() => {});
-    if (display && workArea) {
-      const x = display.left;
+    if (workArea) {
+      cacheRect(workArea);
+      const x = workArea.left;
       const { height, y } = expandedColumnGeometry(view, workArea);
-      await setRailFrame(x, y, THUMB_WIDTH, height);
+      await setRailFrame(x, y, THUMB_WIDTH, height, view === "clipboard" ? computeClipWindowHeight(useSyncStore.getState().clipboard.length) : 0);
     } else {
       const height = view === "screenshots"
         ? computeThumbWindowHeight(thumbCount)
@@ -365,19 +336,11 @@ async function expandThumbWindow(view: ColumnView, thumbCount: number) {
 async function resizeThumbWindowKeepingBottom(count: number) {
   const appWindow = getCurrentWindow();
   try {
-    let display = cachedMon;
-    let workArea = cachedWorkArea;
-    if (!display || !workArea) {
-      const rect = await cursorDisplayRect();
-      if (rect) {
-        cacheRect(rect, rect);
-      }
-      display = cachedMon;
-      workArea = cachedWorkArea;
-    }
+    const workArea = await cursorDisplayRect() ?? cachedWorkArea;
     let placed = false;
-    if (display && workArea) {
-      const x = display.left; // flush to the left screen edge (pill touches edge)
+    if (workArea) {
+      cacheRect(workArea);
+      const x = workArea.left;
       const newH = workArea.height;
       const y = workArea.top;
       await setRailFrame(x, y, THUMB_WIDTH, newH);
@@ -485,7 +448,6 @@ function MainApp() {
   // while actually visible (otherwise it animates behind a hidden window).
   const [openSignal, setOpenSignal] = useState(0);
   const [autoCollapseSignal, setAutoCollapseSignal] = useState(0);
-  const openEditorsRef = useRef(0);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const licenseStatusRef = useRef<LicenseStatus | null>(null);
   const [showPaywall, setShowPaywall] = useState(false);
@@ -544,86 +506,8 @@ function MainApp() {
     return () => clearInterval(interval);
   }, []);
 
-  // Cursor parked on/inside the column (per its enter/leave/move handlers) —
-  // used to pause the display-follow poll: relocating only matters when the
-  // cursor is AWAY from the window, so polling IPC while the user is hovering
-  // or focused on it is pure churn.
-  const columnHoveredRef = useRef(false);
   const screenshotDragActiveRef = useRef(false);
-
-  // Follow the cursor across displays: while the edge pill / thumbnail column is
-  // the visible surface, relocate it to whichever physical display the cursor is
-  // currently on (flush-left, vertically centered) — live, not only at reveal.
-  // Repositions only (never resizes), so it preserves collapsed-pill vs expanded-
-  // column geometry and won't fight the genie animations.
-  useEffect(() => {
-    const POLL_MS = 400;
-    let busy = false;
-    const id = setInterval(async () => {
-      if (busy) return;
-      // Only while the column/pill is the visible surface and not mid-use.
-      if (modeRef.current !== "thumbnail" || isCapturingRef.current) return;
-      if (openEditorsRef.current > 0) return;
-      if (railTransition.current.moving || screenshotDragActiveRef.current) return;
-      // Paused while the window is focused or the cursor is inside it (both
-      // sync checks — no IPC). :hover cross-checks the hover ref because
-      // either alone can go stale when the window moves/hides under a
-      // stationary cursor.
-      busy = true;
-      try {
-        const w = getCurrentWindow();
-        if (await cursorInsideWindow()) return;
-        if (!(await w.isVisible())) return; // hidden → nothing to move
-        const rect = await cursorDisplayRect(); // cursor's current display
-        if (!rect) return;
-        // `rect` is the true usable work area, so both states share its centre.
-        // Re-check geometry even on the same display. macOS can reposition a
-        // borderless window after Space/Dock changes; the old display-only
-        // early return permanently preserved that vertical drift.
-        const x = rect.left;
-        const workArea = rect;
-        cacheRect(rect, workArea);
-        const [position, size, scaleFactor] = await Promise.all([
-          w.outerPosition(),
-          w.outerSize(),
-          w.scaleFactor(),
-        ]);
-        if (railTransition.current.moving || isCapturingRef.current || modeRef.current !== "thumbnail") return;
-        const currentX = position.x / scaleFactor;
-        const currentY = position.y / scaleFactor;
-        const currentWidth = size.width / scaleFactor;
-        const currentHeight = size.height / scaleFactor;
-        if (isCollapsedRef.current) {
-          const y = centeredPillY(workArea);
-          const alreadyPlaced =
-            Math.abs(currentX - x) < 1 &&
-            Math.abs(currentY - y) < 1 &&
-            Math.abs(currentWidth - COLLAPSED_WIDTH) < 1 &&
-            Math.abs(currentHeight - COLLAPSED_HEIGHT) < 1;
-          if (alreadyPlaced || await cursorInsideWindow()) return;
-          await setRailFrame(x, y, COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
-        } else {
-          const { height, y } = expandedColumnGeometry(
-            columnViewRef.current,
-            workArea,
-          );
-          const alreadyPlaced =
-            Math.abs(currentX - x) < 1 &&
-            Math.abs(currentY - y) < 1 &&
-            Math.abs(currentWidth - THUMB_WIDTH) < 1 &&
-            Math.abs(currentHeight - height) < 1;
-          if (alreadyPlaced || await cursorInsideWindow()) return;
-          await setRailFrame(x, y, THUMB_WIDTH, height);
-        }
-      } catch {
-        // ignore transient IPC errors
-      } finally {
-        busy = false;
-      }
-    }, POLL_MS);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const railPressHeld = useRef(false);
 
   // Boot the Firebase realtime sync engine once. It runs for the life of this
   // (always-alive, usually hidden) main webview — independent of which mode is
@@ -778,48 +662,40 @@ function MainApp() {
     setOpenSignal((n) => n + 1);
   }, [setColumnViewBoth]);
 
-  // Keep outside clicks inert, but collapse an expanded screenshot column five
-  // seconds after capture/reveal. Signal the child so its existing genie-out
-  // animation runs before native window geometry shrinks back to the pill.
-  const idleTimerRef = useRef<ReturnType<typeof createRailIdleTimer> | null>(null);
-  if (!idleTimerRef.current) {
-    idleTimerRef.current = createRailIdleTimer(SCREENSHOT_COLUMN_AUTO_HIDE_MS, async () => {
-      if (modeRef.current !== "thumbnail" || isCollapsedRef.current) return true;
-      if (isCapturingRef.current || openEditorsRef.current > 0) return true;
-      if (screenshotDragActiveRef.current) {
-        if (await invoke<boolean>("primary_mouse_button_down").catch(() => false)) return true;
-        screenshotDragActiveRef.current = false;
-      }
-      // Native geometry is authoritative. WebKit can omit mouseleave when the
-      // window hides, changes display, or hands a drag to another app.
-      const inside = await cursorInsideWindow(false);
-      columnHoveredRef.current = inside;
-      return inside;
-    }, () => setAutoCollapseSignal(signal => signal + 1));
-  }
-  const startAutoHide = useCallback(() => idleTimerRef.current?.restart(), []);
-  const pauseAutoHide = useCallback(() => idleTimerRef.current?.stop(), []);
-  useEffect(() => pauseAutoHide, [pauseAutoHide]);
-
-  const handleHoverChange = useCallback((active: boolean) => {
-    columnHoveredRef.current = active;
-    if (!isCollapsedRef.current) {
-      // Full grace period begins only after pointer leaves rail. Scroll/wheel
-      // activity reports active too, so timer cannot expire mid-interaction.
-      startAutoHide();
+  const railGestureInProgress = useCallback(async () => {
+    if (isCapturingRef.current) return true;
+    if (!railPressHeld.current && !screenshotDragActiveRef.current) return false;
+    // A native drag may finish in another app without delivering pointerup to WebKit.
+    const held = await invoke<boolean>("primary_mouse_button_down").catch(() => false);
+    if (!held) {
+      railPressHeld.current = false;
+      screenshotDragActiveRef.current = false;
     }
-  }, [pauseAutoHide, startAutoHide]);
-
-  const handleColumnActivity = useCallback(() => {
-    // Hover already pauses timer. Keyboard/inertial scrolling after pointer
-    // leaves instead restarts full grace period without creating stuck hover.
-    if (!columnHoveredRef.current && !isCollapsedRef.current) startAutoHide();
-  }, [startAutoHide]);
-
+    return held;
+  }, []);
+  const requestIdleCollapse = useCallback(() => setAutoCollapseSignal(n => n + 1), []);
+  const recordRailActivity = useRailAutoHide(
+    mode === "thumbnail" && !isCollapsed, openSignal, SCREENSHOT_COLUMN_AUTO_HIDE_MS,
+    railGestureInProgress, requestIdleCollapse,
+  );
+  useEffect(() => {
+    const press = () => { railPressHeld.current = true; recordRailActivity(); };
+    const release = () => {
+      if (!railPressHeld.current) return;
+      railPressHeld.current = false;
+      recordRailActivity();
+    };
+    window.addEventListener("syncshot-rail-press", press);
+    window.addEventListener("syncshot-rail-release", release);
+    return () => {
+      window.removeEventListener("syncshot-rail-press", press);
+      window.removeEventListener("syncshot-rail-release", release);
+    };
+  }, [recordRailActivity]);
   const handleScreenshotDragStateChange = useCallback((active: boolean) => {
     screenshotDragActiveRef.current = active;
-    if (!isCollapsedRef.current) startAutoHide();
-  }, [pauseAutoHide, startAutoHide]);
+    recordRailActivity();
+  }, [recordRailActivity]);
 
   // Toggle Screenshots/Text while expanded: swap the view instantly (both
   // lists stay mounted), let the new content paint at the current size, then
@@ -828,10 +704,10 @@ function MainApp() {
   const handleColumnViewChange = useCallback(async (view: ColumnView) => {
     if (columnViewRef.current === view) return;
     setColumnViewBoth(view);
-    startAutoHide();
+    recordRailActivity();
     await waitForRailPaint();
     await expandThumbWindow(view, thumbsRef.current.length);
-  }, [setColumnViewBoth, startAutoHide]);
+  }, [setColumnViewBoth, recordRailActivity]);
   const [shortcuts, setShortcuts] = useState<KeyboardShortcut[]>(DEFAULT_SHORTCUTS);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [tempDir, setTempDir] = useState<string>("/tmp");
@@ -873,8 +749,8 @@ function MainApp() {
         try {
           const visible = await getCurrentWindow().isVisible();
           if (!isCollapsedRef.current && visible) {
+            recordRailActivity();
             await resizeThumbWindowKeepingBottom(next.length);
-            startAutoHide();
             return;
           }
         } catch {}
@@ -883,7 +759,6 @@ function MainApp() {
         isCollapsedRef.current = false;
         setIsCollapsed(false);
         const reveal = openThumbnailWindow(next.length)
-          .then(() => startAutoHide())
           .finally(() => {
             if (incomingRevealRef.current === reveal) incomingRevealRef.current = null;
           });
@@ -908,7 +783,7 @@ function MainApp() {
       registerIncomingScreenshotPreview(null);
       registerIncomingScreenshotSaved(null);
     };
-  }, [mergeThumbPages, openThumbnailWindow, setColumnViewBoth, startAutoHide, updateThumbs]);
+  }, [mergeThumbPages, openThumbnailWindow, setColumnViewBoth, recordRailActivity, updateThumbs]);
 
   // Sign-out clears only in-memory rail state. Firebase remains authoritative;
   // no persistent screenshot library exists on this Mac.
@@ -1184,8 +1059,6 @@ function MainApp() {
     if (isCapturingRef.current) return;
     // Acquire before any await, including permission and account checks.
     isCapturingRef.current = true;
-    idleTimerRef.current?.stop();
-    columnHoveredRef.current = false;
 
     const appWindow = getCurrentWindow();
     // Keep the pre-capture surface so an Escape/capture/save failure always
@@ -1200,7 +1073,6 @@ function MainApp() {
       // macOS owns consent UI. A missing grant must not open a second app
       // dialog, navigate away from the current surface, or hide the pill.
       if (!await invoke<boolean>("request_capture_permission")) {
-        if (modeRef.current === "thumbnail" && !isCollapsedRef.current) startAutoHide();
         return;
       }
       const captureAccount = useSyncStore.getState();
@@ -1312,7 +1184,6 @@ function MainApp() {
         setIsCollapsed(false);
       });
       await openThumbnailWindow(next.length, mouseX, mouseY);
-      startAutoHide();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const normalizedError = errorMessage.toLowerCase();
@@ -1336,7 +1207,6 @@ function MainApp() {
           setIsCollapsed(false);
         });
         await openThumbnailWindow(thumbsRef.current.length);
-        startAutoHide();
       }
 
       if (normalizedError.includes("permission") || normalizedError.includes("denied") || normalizedError.includes("not authorized")) {
@@ -1352,8 +1222,9 @@ function MainApp() {
       }
     } finally {
       isCapturingRef.current = false;
+      recordRailActivity();
     }
-  }, [updateThumbs, reportError, openPairing, openThumbnailWindow, startAutoHide]);
+  }, [updateThumbs, reportError, openPairing, openThumbnailWindow, recordRailActivity]);
 
   // Setup hotkeys whenever settings change
   useEffect(() => {
@@ -1511,12 +1382,6 @@ function MainApp() {
           void editorReplacementQueueRef.current.finally(() => uploadsRef.current.delete(newPath));
         }
       ),
-      listen("editor-closed", () => {
-        openEditorsRef.current = Math.max(0, openEditorsRef.current - 1);
-        if (openEditorsRef.current === 0) {
-          startAutoHide();
-        }
-      }),
       listen("open-license", async () => {
         await showNormalWindow(getCurrentWindow(), 520, 640, {
           title: "Activate SyncShot",
@@ -1538,8 +1403,8 @@ function MainApp() {
         try {
           [mx, my] = await invoke<[number, number]>("get_mouse_position");
         } catch {}
-        cachedMon = null;
         cachedWorkArea = null;
+        setMode("thumbnail");
         if (thumbsRef.current.length > 0) {
           isCollapsedRef.current = false;
           setIsCollapsed(false);
@@ -1568,7 +1433,7 @@ function MainApp() {
       void listeners.add(registration).catch(console.error);
     }
     return listeners.dispose;
-  }, [handleCapture, updateThumbs, mergeThumbPages, startAutoHide, openThumbnailWindow, openPairing]);
+  }, [handleCapture, updateThumbs, mergeThumbPages, openThumbnailWindow, openPairing]);
 
   // Reload settings when coming back from preferences
   const handleSettingsChange = useCallback(async () => {
@@ -1606,7 +1471,7 @@ function MainApp() {
     const stagingPath = importScreenshotPath();
     cacheThumbBlob(stagingPath, file);
     updateThumbs((prev) => [stagingPath, ...prev.filter((path) => path !== stagingPath)]);
-    startAutoHide();
+    recordRailActivity();
 
     const upload = Promise.all([
       import("@/lib/sync/screenshots"),
@@ -1629,72 +1494,78 @@ function MainApp() {
     });
     uploadsRef.current.set(stagingPath, upload);
     void upload.finally(() => uploadsRef.current.delete(stagingPath));
-  }, [openPairing, startAutoHide, updateThumbs]);
+  }, [openPairing, recordRailActivity, updateThumbs]);
 
+  const openingImage = useRef<{ path: string } | null>(null);
   const handleThumbnailItemEdit = useCallback(async (path: string) => {
-    if (!isManagedScreenshotPath(path, saveDir)) {
-      toast.info("Desktop screenshots are shown read-only");
-      return;
-    }
+    if (openingImage.current?.path === path) return;
+    const request = { path };
+    openingImage.current = request;
     const ownerUid = useSyncStore.getState().uid;
-    const access = await loadLicenseStatus();
-    if (!ownerUid || ownerUid !== useSyncStore.getState().uid) return;
-    licenseStatusRef.current = access;
-    setLicenseStatus(access);
-    if (access.state !== "licensed" && access.state !== "trial") {
-      setShowPaywall(true);
-      await showNormalWindow(getCurrentWindow(), 520, 640, {
-        title: "Activate SyncShot",
-      });
-      setMode("main");
-      return;
-    }
-    // The editor is a reused singleton window (pre-warmed hidden at startup),
-    // so at most ONE editor is ever open — set the counter, don't increment,
-    // or open→open→close would wedge it above zero and pause display-follow.
-    const label = "editor-main";
+    const current = () => openingImage.current === request && ownerUid === useSyncStore.getState().uid;
+    const anchor = invoke<[number, number]>("get_mouse_position").catch(() => null);
     try {
-      openEditorsRef.current = 1;
-      pauseAutoHide();
+      let readOnly = !isManagedScreenshotPath(path, saveDir);
       let imageUrl: string | undefined;
       let previewUrl: string | undefined;
-      if (isCloudScreenshotPath(path)) {
-        const {
-          findDocForCachePath,
-          resolveScreenshotFullImageUrl,
-          resolveScreenshotThumbnailUrl,
-        } = await import("@/lib/sync/screenshots");
-        const item = findDocForCachePath(path);
-        if (!item?.fullPath) throw new Error("Screenshot is still uploading");
-        // Use the SAME versioned URLs as the viewport preloader. Rust's RAM
-        // cache is URL-keyed; passing Firestore's raw unversioned URLs here
-        // caused every click to miss preloaded bytes and redownload for 2-3s.
-        const [resolvedImageUrl, resolvedPreviewUrl] = await Promise.all([
-          resolveScreenshotFullImageUrl(item),
-          resolveScreenshotThumbnailUrl(item),
-        ]);
-        if (!resolvedImageUrl) throw new Error("Screenshot is still uploading");
-        imageUrl = resolvedImageUrl;
-        previewUrl = resolvedPreviewUrl ?? undefined;
-      } else {
-        void invoke("copy_to_clipboard", { path })
-          .then(() => toast.success("Copied to clipboard", { duration: 1500 }))
-          .catch((e) => console.error("copy on open failed:", e));
+      if (!readOnly) {
+        if (!ownerUid) { if (current()) await openPairing(); return; }
+        const cached = licenseStatusRef.current;
+        const access = cached?.state === "licensed" && cached.key === ownerUid ? cached : await loadLicenseStatus();
+        if (!current()) return;
+        licenseStatusRef.current = access;
+        setLicenseStatus(access);
+        if (access.state === "unavailable") throw new Error("Could not verify access. Check your connection and try again.");
+        if (access.state !== "licensed" && access.state !== "trial") {
+          setShowPaywall(true);
+          await showNormalWindow(getCurrentWindow(), 520, 640, { title: "Activate SyncShot" });
+          setMode("main");
+          return;
+        }
       }
+      if (isImportScreenshotPath(path)) {
+        // The original file is still in this webview until upload finishes.
+        // Blob URLs are not portable between the two WKWebViews.
+        const local = getCachedThumbUrl(path);
+        if (!local) throw new Error("Image is still being prepared.");
+        const blob = await (await fetch(local)).blob();
+        imageUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error("Could not read selected image."));
+          reader.readAsDataURL(blob);
+        });
+        readOnly = true;
+      } else if (!readOnly) {
+        const { findDocForCachePath, resolveScreenshotFullImageUrl, resolveScreenshotThumbnailUrl } = await import("@/lib/sync/screenshots");
+        const item = findDocForCachePath(path);
+        if (item && (isCloudScreenshotPath(path) || item.status === "full")) {
+          const [full, thumb] = await Promise.all([
+            resolveScreenshotFullImageUrl(item),
+            resolveScreenshotThumbnailUrl(item).catch(() => null),
+          ]);
+          imageUrl = full ?? thumb ?? undefined;
+          if (!imageUrl) throw new Error("Screenshot preview is still being prepared.");
+          previewUrl = thumb ?? undefined;
+          readOnly = !full;
+        } else if (isCloudScreenshotPath(path)) {
+          throw new Error("Screenshot is no longer available.");
+        }
+      }
+      const location = await anchor;
+      if (!current()) return;
       await invoke("open_editor_window", {
-        label,
-        imagePath: path,
-        ownerUid,
-        imageUrl,
-        previewUrl,
+        label: "editor-main", imagePath: path, imageUrl, previewUrl, readOnly, anchor: location, ownerUid,
       });
-    } catch (err) {
-      openEditorsRef.current = 0;
-      startAutoHide();
-      console.error("open_editor_window failed:", err);
-      toast.error("Failed to open editor");
+      if (!readOnly && !imageUrl && current()) {
+        void invoke("copy_to_clipboard", { path }).catch(e => console.error("copy on open failed:", e));
+      }
+    } catch (error) {
+      if (current()) toast.error("Could not open screenshot", { description: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (openingImage.current === request) openingImage.current = null;
     }
-  }, [pauseAutoHide, saveDir, startAutoHide]);
+  }, [openPairing, saveDir]);
 
   const handleThumbnailItemRemove = useCallback(async (path: string) => {
     if (!isManagedScreenshotPath(path, saveDir)) {
@@ -1736,7 +1607,6 @@ function MainApp() {
     };
     void remove();
     if (remaining.length === 0) {
-      idleTimerRef.current?.stop();
       // Keep the launcher available after the last item is deleted rather than
       // leaving the user with an invisible app surface.
       isCollapsedRef.current = true;
@@ -1758,7 +1628,6 @@ function MainApp() {
     const collapsed = !isCollapsedRef.current;
     isCollapsedRef.current = collapsed;
     setIsCollapsed(collapsed);
-    idleTimerRef.current?.stop();
     const transition = railTransition.current;
     const generation = ++transition.generation;
     transition.moving = true;
@@ -1770,13 +1639,12 @@ function MainApp() {
           await expandThumbWindow(columnViewRef.current, thumbsRef.current.length);
           if (generation === transition.generation) {
             setOpenSignal(n => n + 1);
-            startAutoHide();
           }
         }
       } catch (error) { console.error("Could not resize screenshot rail", error); }
       finally { if (generation === transition.generation) transition.moving = false; }
     });
-  }, [startAutoHide]);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1804,8 +1672,7 @@ function MainApp() {
         onRemove={handleThumbnailItemRemove}
         isReadOnly={isReadOnlyScreenshot}
         onToggleCollapsed={handleToggleCollapsed}
-        onHoverChange={handleHoverChange}
-        onActivity={handleColumnActivity}
+        onActivity={recordRailActivity}
         onLoadMore={loadOlderPillPage}
         onDragStateChange={handleScreenshotDragStateChange}
       />
