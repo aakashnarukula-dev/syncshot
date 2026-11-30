@@ -74,7 +74,7 @@ const THUMB_ITEM_HEIGHT = Math.round((THUMB_WIDTH - THUMB_INNER_PAD_X) * 3 / 4);
 const THUMB_GAP = 20; // gap-5
 const THUMB_VERT_PAD = 32; // py-4
 const THUMB_VISIBLE_COUNT = 5; // start scrolling after five screenshots
-const SCREENSHOT_COLUMN_AUTO_HIDE_MS = 5_000;
+const SCREENSHOT_COLUMN_AUTO_HIDE_MS = 3_000;
 const THUMB_MAX_HEIGHT =
   THUMB_VISIBLE_COUNT * THUMB_ITEM_HEIGHT +
   (THUMB_VISIBLE_COUNT - 1) * THUMB_GAP +
