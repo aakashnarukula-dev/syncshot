@@ -47,6 +47,7 @@ interface ScreenshotThumbnailProps {
   openSignal?: number;
   /** Bumped when the parent idle timer requests the normal animated collapse. */
   autoCollapseSignal?: number;
+  confirmIdleCollapse?: () => Promise<boolean>;
   columnView: ColumnView;
   onColumnViewChange: (view: ColumnView) => void;
   onAddImage: (file: File) => void;
@@ -55,7 +56,7 @@ interface ScreenshotThumbnailProps {
   onToggleCollapsed: () => void;
   /** Legacy/externally owned images can be viewed and copied, never mutated. */
   isReadOnly?: (path: string) => boolean;
-  /** Actual rail input resets the five-second idle deadline. */
+  /** Actual rail input resets the idle deadline. */
   onActivity?: () => void;
   /** Request the next newest-first source page once the rail reaches its end. */
   onLoadMore?: () => void;
@@ -71,6 +72,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   isCollapsed,
   openSignal = 0,
   autoCollapseSignal = 0,
+  confirmIdleCollapse,
   columnView,
   onColumnViewChange,
   onAddImage,
@@ -119,7 +121,8 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   const prevOpenRef = useRef(openSignal);
   const prevAutoCollapseRef = useRef(autoCollapseSignal);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    collapseGenerationRef.current++;
     setAnimatingOut(false);
     collapsePendingRef.current = false;
     if (collapseTimerRef.current) {
@@ -154,7 +157,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     });
   }, [openSignal]);
 
-  const triggerCollapse = useCallback(() => {
+  const triggerCollapse = useCallback((automatic = false) => {
     // Motion's `finished` promise rejects when WebKit interrupts an animation
     // (for example while the borderless window is being resized). Previously
     // that rejection was swallowed, leaving the rail permanently expanded.
@@ -164,14 +167,15 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     collapsePendingRef.current = true;
     const generation = ++collapseGenerationRef.current;
     setAnimatingOut(true);
-    const complete = () => {
+    const complete = async () => {
       if (!collapsePendingRef.current || generation !== collapseGenerationRef.current) return;
       collapsePendingRef.current = false;
       if (collapseTimerRef.current) {
         clearTimeout(collapseTimerRef.current);
         collapseTimerRef.current = null;
       }
-      onToggleCollapsed();
+      if (automatic && confirmIdleCollapse && !(await confirmIdleCollapse())) return;
+      if (generation === collapseGenerationRef.current) onToggleCollapsed();
     };
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { complete(); return; }
     collapseTimerRef.current = setTimeout(complete, COL_OUT_MS + 100);
@@ -186,12 +190,12 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     });
     animRef.current = anim;
     void anim.finished.then(complete, complete);
-  }, [animatingOut, isCollapsed, onToggleCollapsed]);
+  }, [animatingOut, isCollapsed, onToggleCollapsed, confirmIdleCollapse]);
 
   useEffect(() => {
     if (prevAutoCollapseRef.current === autoCollapseSignal) return;
     prevAutoCollapseRef.current = autoCollapseSignal;
-    triggerCollapse();
+    triggerCollapse(true);
   }, [autoCollapseSignal, triggerCollapse]);
 
   useEffect(() => {

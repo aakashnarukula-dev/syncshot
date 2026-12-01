@@ -482,6 +482,7 @@ pub fn run() {
             commands::set_rail_frame,
             commands::drag_diagnostic,
             commands::primary_mouse_button_down,
+            commands::rail_hover_blocks_close,
             save_image_to_downloads,
             set_clipboard_text,
             get_mouse_position,

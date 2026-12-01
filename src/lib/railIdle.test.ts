@@ -4,6 +4,22 @@ import { createRailIdleTimer, useRailAutoHide } from "./railIdle";
 
 afterEach(() => vi.useRealTimers());
 describe("rail idle deadline", () => {
+  it("stays open during stationary hover and closes after the pointer leaves", async () => {
+    vi.useFakeTimers();
+    let lastHover = Date.now();
+    const close = vi.fn();
+    const timer = createRailIdleTimer(3000, async () => Date.now() - lastHover < 3000, close);
+    timer.restart();
+    for (let tick = 0; tick < 16; tick++) {
+      lastHover = Date.now();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(close).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(2749);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).toHaveBeenCalledOnce();
+  });
   it("rechecks a held drag and recovers after a missing release event", async () => {
     vi.useFakeTimers();
     const occupied = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
@@ -12,7 +28,7 @@ describe("rail idle deadline", () => {
     timer.restart();
     await vi.advanceTimersByTimeAsync(3000);
     expect(close).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(250);
     expect(close).toHaveBeenCalledOnce();
   });
   it("ignores an old drag query after a fresh capture resets the deadline", async () => {

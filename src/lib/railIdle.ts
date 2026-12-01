@@ -13,17 +13,20 @@ export function createRailIdleTimer(
     clearTimeout(timer);
     timer = undefined;
   };
-  const restart = () => {
-    stop();
+  const schedule = (wait: number) => {
     const current = generation;
     timer = setTimeout(async () => {
       timer = undefined;
       let waiting = false;
       try { waiting = await shouldWait(); } catch { /* A failed native drag check should not pin the rail. */ }
       if (generation !== current) return;
-      if (waiting) restart();
+      if (waiting) schedule(250);
       else collapse();
-    }, delay);
+    }, wait);
+  };
+  const restart = () => {
+    stop();
+    schedule(delay);
   };
   return { restart, stop };
 }

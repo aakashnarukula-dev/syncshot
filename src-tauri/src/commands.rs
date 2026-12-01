@@ -1793,7 +1793,7 @@ fn capture_failure(
     }
 }
 
-/// Blocking body shared by the interactive (`-i`) and window (`-w`) captures.
+/// Blocking body shared by interactive region and window captures.
 /// Runs on the blocking pool: the screencapture session lasts as long as the
 /// user takes to drag a selection / pick a window (minutes, possibly), and the
 /// old inline `wait_with_output()` parked a tokio worker for the whole session
@@ -1801,7 +1801,7 @@ fn capture_failure(
 /// blocking exhausted the runtime and EVERY async command queued for seconds.
 /// SCREENCAPTURE_LOCK is held for the session by design (one capture UI at a
 /// time); a std Mutex is fine now that waiters park blocking-pool threads.
-fn native_capture_blocking(save_dir: &str, mode_flag: &str) -> Result<String, String> {
+fn native_capture_blocking(save_dir: &str, mode_flags: &[&str]) -> Result<String, String> {
     let _lock = SCREENCAPTURE_LOCK
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
@@ -1817,7 +1817,7 @@ fn native_capture_blocking(save_dir: &str, mode_flag: &str) -> Result<String, St
     let path_str = screenshot_path.to_string_lossy().to_string();
 
     let mut child = Command::new("screencapture")
-        .arg(mode_flag)
+        .args(mode_flags)
         .arg("-x")
         // `-o`: in window-capture mode, omit the window's drop shadow. macOS bakes
         // the shadow into a wide TRANSPARENT margin around the window, which the
@@ -1864,7 +1864,7 @@ fn native_capture_blocking(save_dir: &str, mode_flag: &str) -> Result<String, St
 /// This properly handles Screen Recording permissions through the system
 #[tauri::command]
 pub async fn native_capture_interactive(save_dir: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || native_capture_blocking(&save_dir, "-i"))
+    tauri::async_runtime::spawn_blocking(move || native_capture_blocking(&save_dir, &["-i"]))
         .await
         .map_err(|e| format!("Capture task failed: {}", e))?
 }
@@ -2166,6 +2166,20 @@ pub async fn get_mouse_position() -> Result<(f64, f64), String> {
 }
 
 #[tauri::command]
+pub async fn rail_hover_blocks_close(window: tauri::WebviewWindow, idle_ms: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        window.label() == "main"
+            && crate::rail_interaction::hover_blocks_close(&window, idle_ms).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, idle_ms);
+        false
+    }
+}
+
+#[tauri::command]
 pub fn primary_mouse_button_down() -> bool {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -2207,7 +2221,74 @@ pub fn cursor_display_bounds(x: Option<f64>, y: Option<f64>) -> Option<(i64, i64
 /// Capture specific window using macOS native screencapture
 #[tauri::command]
 pub async fn native_capture_window(save_dir: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || native_capture_blocking(&save_dir, "-w"))
-        .await
-        .map_err(|e| format!("Capture task failed: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        if let Some((window, bounds)) = onyx_pane_under_pointer() {
+            let window_flag = format!("-l{window}");
+            let path = native_capture_blocking(&save_dir, &[&window_flag, "-a"])?;
+            if let Err(error) = crop_onyx_pane(&path, bounds) {
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
+            return Ok(path);
+        }
+        native_capture_blocking(&save_dir, &["-i", "-W", "-w"])
+    })
+    .await
+    .map_err(|e| format!("Capture task failed: {}", e))?
+}
+
+#[cfg(target_os = "macos")]
+fn onyx_pane_under_pointer() -> Option<(u32, [f64; 4])> {
+    extern "C" {
+        fn syncshot_onyx_pane(bounds: *mut f64) -> u32;
+    }
+    let mut bounds = [0.0; 4];
+    let window = unsafe { syncshot_onyx_pane(bounds.as_mut_ptr()) };
+    let [left, top, right, bottom] = bounds;
+    (window != 0
+        && bounds.iter().all(|value| (0.0..=1.0).contains(value))
+        && left < right
+        && top < bottom)
+        .then_some((window, bounds))
+}
+
+#[cfg(target_os = "macos")]
+fn crop_onyx_pane(path: &str, [left, top, right, bottom]: [f64; 4]) -> Result<(), String> {
+    let image =
+        image::open(path).map_err(|error| format!("Could not read Onyx capture: {error}"))?;
+    let width = f64::from(image.width());
+    let height = f64::from(image.height());
+    let x = (left * width).round() as u32;
+    let y = (top * height).round() as u32;
+    let pane_width = ((right * width).round() as u32).saturating_sub(x);
+    let pane_height = ((bottom * height).round() as u32).saturating_sub(y);
+    if pane_width == 0 || pane_height == 0 {
+        return Err("Onyx pane is outside the captured window".into());
+    }
+    image
+        .crop_imm(x, y, pane_width, pane_height)
+        .save(path)
+        .map_err(|error| format!("Could not save Onyx pane: {error}"))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn onyx_capture_keeps_only_the_selected_pane_pixels() {
+    let path = std::env::temp_dir().join(generate_filename("onyx-crop-test", "png").unwrap());
+    let contents = image::RgbImage::from_fn(120, 80, |x, y| {
+        if (40..80).contains(&x) && (8..64).contains(&y) {
+            image::Rgb([0, 0, 255])
+        } else {
+            image::Rgb([255, 0, 0])
+        }
+    });
+    contents.save(&path).unwrap();
+    crop_onyx_pane(path.to_str().unwrap(), [1.0 / 3.0, 0.1, 2.0 / 3.0, 0.8]).unwrap();
+    let cropped = image::open(&path).unwrap().into_rgb8();
+    fs::remove_file(path).unwrap();
+    assert_eq!(cropped.dimensions(), (40, 56));
+    assert!(cropped
+        .pixels()
+        .all(|pixel| *pixel == image::Rgb([0, 0, 255])));
 }

@@ -8,29 +8,31 @@
 @interface SyncShotRailMouse : NSObject
 @property(weak) WKWebView *view;
 @property(strong) id token;
-@property(strong) id globalToken;
 @property(strong) NSTimer *followTimer;
 // Zero fills the work area. A positive height fits the pill or clipboard list.
 @property CGFloat preferredHeight;
 @property BOOL tracking;
 @property BOOL pill;
 @property NSPoint origin;
-@property NSTimeInterval lastActivity;
+@property NSTimeInterval lastHover;
 @end
 
 @implementation SyncShotRailMouse
-- (void)reportMovementAt:(NSPoint)pointer {
+- (BOOL)isHoveredAt:(NSPoint)pointer {
     NSWindow *window = self.view.window;
-    if (!window.isVisible || NSWidth(window.frame) <= 40 || !NSPointInRect(pointer, window.frame)) return;
-    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
-    if (now - self.lastActivity < 0.15) return;
-    self.lastActivity = now;
-    [self.view evaluateJavaScript:@"window.dispatchEvent(new Event('syncshot-rail-activity'))" completionHandler:nil];
+    if (!window.isVisible || !window.isOnActiveSpace || fabs(NSWidth(window.frame) - 240) > 1) {
+        self.lastHover = 0;
+        return NO;
+    }
+    if (!NSPointInRect(pointer, window.frame)) return NO;
+    self.lastHover = NSProcessInfo.processInfo.systemUptime;
+    return YES;
 }
 - (void)followPointer {
     NSWindow *window = self.view.window;
-    if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons) return;
     NSPoint pointer = NSEvent.mouseLocation;
+    [self isHoveredAt:pointer];
+    if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons) return;
     NSRect frame = window.frame;
     if ((fabs(NSWidth(frame) - 24) > 1 && fabs(NSWidth(frame) - 240) > 1) ||
         NSPointInRect(pointer, frame)) return;
@@ -49,14 +51,6 @@
     if (!view || !view.window || event.window != view.window) return event;
     NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
     CGFloat y = view.isFlipped ? point.y : NSHeight(view.bounds) - point.y;
-    if (event.type == NSEventTypeMouseMoved) {
-        // Borderless WKWebViews occasionally drop DOM pointermove events while
-        // scrolling or decoding thumbnails. Native movement remains reliable.
-        // Throttle bridge traffic while retaining a fresh idle deadline during
-        // continuous pointer movement over an expanded rail.
-        [self reportMovementAt:NSEvent.mouseLocation];
-        return event;
-    }
     if (event.type == NSEventTypeLeftMouseUp) {
         BOOL clicked = self.tracking && NSPointInRect(point, view.bounds) &&
                        hypot(point.x - self.origin.x, point.y - self.origin.y) < 5;
@@ -92,11 +86,17 @@
 - (void)dealloc {
     [_followTimer invalidate];
     if (_token) [NSEvent removeMonitor:_token];
-    if (_globalToken) [NSEvent removeMonitor:_globalToken];
 }
 @end
 
 static char key;
+
+bool syncshot_rail_hover_blocks_close(void *rawView, double idleSeconds) {
+    SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
+    // Sample again on the actual close path, including re-entry between ticks.
+    return [mouse isHoveredAt:NSEvent.mouseLocation] ||
+        (mouse.lastHover > 0 && NSProcessInfo.processInfo.systemUptime - mouse.lastHover < idleSeconds);
+}
 
 void syncshot_set_rail_preferred_height(void *rawView, double height) {
     SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
@@ -114,18 +114,10 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
         [weakMouse followPointer];
     }];
     [[NSRunLoop mainRunLoop] addTimer:mouse.followTimer forMode:NSRunLoopCommonModes];
-    mouse.token = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+    mouse.token = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
         handler:^NSEvent *(NSEvent *event) {
             SyncShotRailMouse *current = weakMouse;
             return current ? [current handle:event] : event;
-        }];
-    mouse.globalToken = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
-        handler:^(__unused NSEvent *event) {
-            SyncShotRailMouse *current = weakMouse;
-            if (!current) return;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [current reportMovementAt:NSEvent.mouseLocation];
-            });
         }];
     objc_setAssociatedObject(view, &key, mouse, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

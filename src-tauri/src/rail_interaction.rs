@@ -6,6 +6,23 @@ use objc2_modern::{runtime::AnyObject, AnyThread};
 
 extern "C" {
     fn syncshot_set_rail_mouse_monitor(view: *mut std::ffi::c_void, enabled: bool);
+    fn syncshot_rail_hover_blocks_close(view: *mut std::ffi::c_void, idle_seconds: f64) -> bool;
+}
+
+pub async fn hover_blocks_close(window: &tauri::WebviewWindow, idle_ms: u32) -> bool {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    if window
+        .with_webview(move |view| {
+            let hovering = unsafe {
+                syncshot_rail_hover_blocks_close(view.inner().cast(), f64::from(idle_ms) / 1000.0)
+            };
+            let _ = tx.try_send(hovering);
+        })
+        .is_err()
+    {
+        return false;
+    }
+    rx.recv().await.unwrap_or(false)
 }
 
 const TRACKING_MARKER: &str = "SyncShotInactiveRailTracking";

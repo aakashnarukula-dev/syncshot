@@ -662,8 +662,9 @@ function MainApp() {
     setOpenSignal((n) => n + 1);
   }, [setColumnViewBoth]);
 
-  const railGestureInProgress = useCallback(async () => {
+  const railInUse = useCallback(async () => {
     if (isCapturingRef.current) return true;
+    if (await invoke<boolean>("rail_hover_blocks_close", { idleMs: SCREENSHOT_COLUMN_AUTO_HIDE_MS }).catch(() => false)) return true;
     if (!railPressHeld.current && !screenshotDragActiveRef.current) return false;
     // A native drag may finish in another app without delivering pointerup to WebKit.
     const held = await invoke<boolean>("primary_mouse_button_down").catch(() => false);
@@ -676,8 +677,14 @@ function MainApp() {
   const requestIdleCollapse = useCallback(() => setAutoCollapseSignal(n => n + 1), []);
   const recordRailActivity = useRailAutoHide(
     mode === "thumbnail" && !isCollapsed, openSignal, SCREENSHOT_COLUMN_AUTO_HIDE_MS,
-    railGestureInProgress, requestIdleCollapse,
+    railInUse, requestIdleCollapse,
   );
+  const confirmIdleCollapse = useCallback(async () => {
+    if (!(await railInUse())) return true;
+    recordRailActivity();
+    setOpenSignal(n => n + 1);
+    return false;
+  }, [railInUse, recordRailActivity]);
   useEffect(() => {
     const press = () => { railPressHeld.current = true; recordRailActivity(); };
     const release = () => {
@@ -687,11 +694,9 @@ function MainApp() {
     };
     window.addEventListener("syncshot-rail-press", press);
     window.addEventListener("syncshot-rail-release", release);
-    window.addEventListener("syncshot-rail-activity", recordRailActivity);
     return () => {
       window.removeEventListener("syncshot-rail-press", press);
       window.removeEventListener("syncshot-rail-release", release);
-      window.removeEventListener("syncshot-rail-activity", recordRailActivity);
     };
   }, [recordRailActivity]);
   const handleScreenshotDragStateChange = useCallback((active: boolean) => {
@@ -1667,6 +1672,7 @@ function MainApp() {
         isCollapsed={isCollapsed}
         openSignal={openSignal}
         autoCollapseSignal={autoCollapseSignal}
+        confirmIdleCollapse={confirmIdleCollapse}
         columnView={columnView}
         onColumnViewChange={handleColumnViewChange}
         onAddImage={handleAddImage}
