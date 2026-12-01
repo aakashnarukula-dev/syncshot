@@ -9,15 +9,92 @@
 @property(weak) WKWebView *view;
 @property(strong) id token;
 @property(strong) NSTimer *followTimer;
+@property(strong) NSTrackingArea *cursorArea;
 // Zero fills the work area. A positive height fits the pill or clipboard list.
 @property CGFloat preferredHeight;
 @property BOOL tracking;
 @property BOOL pill;
 @property NSPoint origin;
 @property NSTimeInterval lastHover;
+@property BOOL ownsPointingCursor;
+@property BOOL cursorProbePending;
+@property BOOL cursorProbeQueued;
+@property BOOL cursorSuppressedForDrag;
 @end
 
 @implementation SyncShotRailMouse
+- (BOOL)isPillPoint:(NSPoint)point {
+    NSRect bounds = self.view.bounds;
+    return NSPointInRect(point, bounds) && point.x < 24 && fabs(point.y - NSMidY(bounds)) <= 36;
+}
+- (void)setPointingCursor:(BOOL)pointing {
+    if (pointing) {
+        [NSCursor.pointingHandCursor set];
+    } else if (self.ownsPointingCursor && NSCursor.currentCursor == NSCursor.pointingHandCursor) {
+        [NSCursor.arrowCursor set];
+    }
+    self.ownsPointingCursor = pointing;
+}
+- (BOOL)cursorPoint:(NSPoint *)point {
+    WKWebView *view = self.view;
+    NSWindow *window = view.window;
+    NSPoint pointer = NSEvent.mouseLocation;
+    if (!window.isVisible || !window.isOnActiveSpace || window.attachedSheet ||
+        !NSPointInRect(pointer, window.frame) ||
+        [NSWindow windowNumberAtPoint:pointer belowWindowWithWindowNumber:0] != window.windowNumber) return NO;
+    *point = [view convertPoint:[window convertPointFromScreen:pointer] fromView:nil];
+    return NSPointInRect(*point, view.bounds);
+}
+- (void)refreshCursor {
+    if (self.cursorSuppressedForDrag && (NSEvent.pressedMouseButtons & 1)) return;
+    self.cursorSuppressedForDrag = NO;
+    NSPoint point;
+    if (![self cursorPoint:&point]) {
+        [self setPointingCursor:NO];
+        return;
+    }
+    if ([self isPillPoint:point]) {
+        [self setPointingCursor:YES];
+        return;
+    }
+    WKWebView *view = self.view;
+    if (NSWidth(view.bounds) < 40) {
+        [self setPointingCursor:NO];
+        return;
+    }
+    if (self.cursorProbePending) {
+        self.cursorProbeQueued = YES;
+        return;
+    }
+
+    // Ask WebKit about the actual target so scrolling, clipped thumbnails and
+    // overlays use the same hit testing as clicks. Keep one probe in flight.
+    self.cursorProbePending = YES;
+    CGFloat y = view.isFlipped ? point.y : NSHeight(view.bounds) - point.y;
+    NSString *script = [NSString stringWithFormat:
+        @"!!document.elementFromPoint(%ld,%ld)?.closest('[data-rail-image]')",
+        (long)floor(point.x), (long)floor(y)];
+    __weak SyncShotRailMouse *weakMouse = self;
+    [view evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        SyncShotRailMouse *mouse = weakMouse;
+        if (!mouse) return;
+        mouse.cursorProbePending = NO;
+        NSPoint current;
+        if (!mouse.cursorSuppressedForDrag && [mouse cursorPoint:&current]) {
+            [mouse setPointingCursor:[mouse isPillPoint:current] ||
+                (!error && [result isKindOfClass:NSNumber.class] && [result boolValue])];
+        } else {
+            [mouse setPointingCursor:NO];
+        }
+        if (mouse.cursorProbeQueued) {
+            mouse.cursorProbeQueued = NO;
+            [mouse refreshCursor];
+        }
+    }];
+}
+- (void)mouseMoved:(__unused NSEvent *)event { [self refreshCursor]; }
+- (void)mouseEntered:(__unused NSEvent *)event { [self refreshCursor]; }
+- (void)mouseExited:(__unused NSEvent *)event { [self refreshCursor]; }
 - (BOOL)isHoveredAt:(NSPoint)pointer {
     NSWindow *window = self.view.window;
     if (!window.isVisible || !window.isOnActiveSpace || fabs(NSWidth(window.frame) - 240) > 1) {
@@ -32,6 +109,7 @@
     NSWindow *window = self.view.window;
     NSPoint pointer = NSEvent.mouseLocation;
     [self isHoveredAt:pointer];
+    [self refreshCursor];
     if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons) return;
     NSRect frame = window.frame;
     if ((fabs(NSWidth(frame) - 24) > 1 && fabs(NSWidth(frame) - 240) > 1) ||
@@ -57,6 +135,8 @@
         BOOL handled = self.pill;
         self.pill = NO;
         self.tracking = NO;
+        self.cursorSuppressedForDrag = NO;
+        [self refreshCursor];
         NSString *script = [NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('syncshot-rail-release',{detail:{click:%@,x:%ld,y:%ld}}))",
                             clicked ? @"true" : @"false", (long)floor(point.x), (long)floor(y)];
         [view evaluateJavaScript:script completionHandler:nil];
@@ -66,7 +146,8 @@
         NSRect bounds = view.bounds;
         self.origin = point;
         self.tracking = NSPointInRect(point, bounds);
-        self.pill = self.tracking && point.x < 24 && fabs(point.y - NSMidY(bounds)) <= 36;
+        self.pill = [self isPillPoint:point];
+        [self refreshCursor];
         if (self.pill) {
             self.tracking = NO;
             [view evaluateJavaScript:@"window.dispatchEvent(new Event('syncshot-rail-pill'))" completionHandler:nil];
@@ -79,6 +160,9 @@
         }
     } else if (self.tracking && hypot(point.x - self.origin.x, point.y - self.origin.y) >= 5) {
         self.tracking = NO;
+        // The native drag session owns the pointer and drop badges now.
+        self.cursorSuppressedForDrag = YES;
+        [self setPointingCursor:NO];
         [view evaluateJavaScript:@"window.dispatchEvent(new Event('syncshot-rail-drag'))" completionHandler:nil];
     }
     return self.pill ? nil : event;
@@ -105,10 +189,20 @@ void syncshot_set_rail_preferred_height(void *rawView, double height) {
 
 void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     WKWebView *view = (__bridge WKWebView *)rawView;
-    if (!enabled) { objc_setAssociatedObject(view, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
-    if (objc_getAssociatedObject(view, &key)) return;
+    SyncShotRailMouse *existing = objc_getAssociatedObject(view, &key);
+    if (!enabled) {
+        [existing setPointingCursor:NO];
+        if (existing.cursorArea) [view removeTrackingArea:existing.cursorArea];
+        objc_setAssociatedObject(view, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (existing) return;
     SyncShotRailMouse *mouse = [SyncShotRailMouse new];
     mouse.view = view;
+    mouse.cursorArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:mouse userInfo:nil];
+    [view addTrackingArea:mouse.cursorArea];
     __weak SyncShotRailMouse *weakMouse = mouse;
     mouse.followTimer = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
         [weakMouse followPointer];

@@ -1197,7 +1197,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         isExiting ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
       }`}
     >
-      <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot" className="relative block size-full rounded-md focus-visible:outline-2 focus-visible:outline-white"
+      <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot" className="relative block size-full cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-white"
           onMouseEnter={() => {
             if (isUploading) return;
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
@@ -1291,7 +1291,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           //     Tauri's asset protocol supplies CORS headers.
           crossOrigin={/^(blob:|data:|https?:\/\/)/i.test(src) ? undefined : "anonymous"}
           decoding="async"
-          className={`relative block h-full w-full object-cover select-none rounded-md cursor-pointer transition-opacity duration-200 ${
+          className={`relative block h-full w-full object-cover select-none rounded-md transition-opacity duration-200 ${
             ready ? "opacity-100" : "opacity-0"
           }`}
           // WebKit's HTML drag negotiation can consume the first gesture in
