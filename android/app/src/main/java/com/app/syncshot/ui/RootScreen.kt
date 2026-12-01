@@ -10,9 +10,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material3.Icon
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -122,8 +119,8 @@ private fun AppHeader(onUpload: () -> Unit, onProfile: () -> Unit) {
                 Modifier.padding(start = 12.dp, end = 6.dp).size(32.dp), tint = MaterialTheme.colorScheme.primary)
         },
         actions = {
-            FilledTonalIconButton(onClick = onUpload) { Icon(Icons.Rounded.CloudUpload, "Upload screenshot") }
-            IconButton(onClick = onProfile) { Icon(Icons.Rounded.AccountCircle, "Profile") }
+            FilledTonalIconButton(onClick = onUpload) { Icon(painterResource(R.drawable.symbol_cloud_upload), "Upload screenshot") }
+            IconButton(onClick = onProfile) { Icon(painterResource(R.drawable.symbol_account_circle), "Profile") }
         },
     )
 }

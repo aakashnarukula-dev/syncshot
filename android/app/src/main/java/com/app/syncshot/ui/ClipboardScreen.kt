@@ -21,10 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -34,14 +30,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.painterResource
+import com.app.syncshot.R
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -61,9 +57,8 @@ fun ClipboardScreen(embedded: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var refreshKey by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
-    val clipsFlow = remember(refreshKey) {
+    val clipsFlow = remember {
         if (FirebaseRepo.signedIn) FirebaseRepo.clipboardSnapshots()
         else flowOf(emptyList<ClipItem>())
     }
@@ -115,11 +110,18 @@ fun ClipboardScreen(embedded: Boolean = false) {
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
-                refreshing = true
-                refreshKey++
-                scope.launch { delay(700); refreshing = false }
+                if (!refreshing) {
+                    refreshing = true
+                    scope.launch {
+                        try {
+                            if (!FirebaseRepo.refreshClipboard()) {
+                                Toast.makeText(ctx, "Couldn't refresh clipboard. Try again.", Toast.LENGTH_SHORT).show()
+                            }
+                        } finally { refreshing = false }
+                    }
+                }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.weight(1f),
         ) {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -179,14 +181,14 @@ private fun ClipRow(item: ClipItem, onCopy: () -> Unit, onPin: () -> Unit, onDel
             }
             IconButton(onClick = onPin) {
                 Icon(
-                    if (item.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    painterResource(if (item.pinned) R.drawable.symbol_push_pin_fill1 else R.drawable.symbol_push_pin),
                     if (item.pinned) "Unpin" else "Pin",
                     tint = if (item.pinned) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Rounded.Delete, "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(painterResource(R.drawable.symbol_delete), "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

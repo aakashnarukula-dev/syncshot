@@ -336,10 +336,21 @@ object FirebaseRepo {
         return true
     }
 
+    private fun clipboardQuery() = col("clipboard")
+        .orderBy("createdAt", Query.Direction.DESCENDING)
+        .limit(200)
+
+    suspend fun refreshClipboard(): Boolean = kotlinx.coroutines.withTimeoutOrNull(8_000) {
+        try {
+            clipboardQuery().get(Source.SERVER).await()
+            true
+        } catch (_: com.google.firebase.firestore.FirebaseFirestoreException) {
+            false
+        }
+    } == true
+
     fun clipboardSnapshots(): Flow<List<ClipItem>> = callbackFlow {
-        val reg = col("clipboard")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(200)
+        val reg = clipboardQuery()
             .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
                 if (snap != null) trySend(snap.documents.mapNotNull { ClipItem.from(it) })
             }

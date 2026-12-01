@@ -35,7 +35,7 @@
     "redirects": [
       {
         "source": "/download/android",
-        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.17-fe03bf43e4a614d4e32e4b150ea6a7c61703f71096e9b27649f5836c271e5b86.apk?alt=media",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.18-f15d3d965bea8ea09df16c26d260d7a27925c8a0f1b22b2e24da25cf4338933a.apk?alt=media",
         "type": 302
       },
       {

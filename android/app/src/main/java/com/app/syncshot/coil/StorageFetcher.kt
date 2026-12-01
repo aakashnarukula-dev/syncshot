@@ -1,6 +1,7 @@
 package com.app.syncshot.coil
 
 import coil.ImageLoader
+import coil.annotation.ExperimentalCoilApi
 import coil.decode.DataSource
 import coil.decode.ImageSource
 import coil.disk.DiskCache
@@ -16,6 +17,7 @@ import java.io.IOException
 
 /** Authenticated Storage previews use Coil's bounded disk cache. Originals
  *  stay on the existing lazy download path. */
+@OptIn(ExperimentalCoilApi::class)
 class StorageFetcher(
     private val ref: StorageReference,
     private val options: Options,

@@ -104,42 +104,47 @@ class SyncService : Service() {
                     delivered.retainAll(docs.mapTo(mutableSetOf()) { it.id })
                 }
             }
-            // The grid grows ScreenshotPaging.limit as the user scrolls; each new
-            // value re-subscribes the listener at the larger page size (collectLatest
-            // cancels the prior listener). The newest `limit` docs are always
-            // included, so live captures still arrive at the top.
-            ScreenshotPaging.limit.collectLatest { limit ->
+            var appliedPage: FirebaseRepo.ScreenshotPage? = null
+            var appliedLimit = 0L
+            // Paging and manual refresh share one listener and one reconciliation path.
+            ScreenshotPaging.request.collectLatest { (limit, refreshId) ->
                 FirebaseRepo.screenshotSnapshots(owner, limit).retryWhen { _, _ ->
                     delay(5_000)
                     FirebaseRepo.uid == owner
                 }.collect { page ->
                     if (FirebaseRepo.uid != owner) return@collect
                     val docs = page.docs
-                    db.withTransaction {
-                    dao.upsertAll(docs.map { ScreenshotEntity.of(it).copy(deviceUid = owner) })
-                    // A synced original supersedes older optimistic retry IDs.
-                    docs.filter { it.status == "full" }.forEach {
-                        dao.removeLocalDuplicates(owner, it.sha256, it.id)
-                    }
-                    // Reconcile deletes ONLY from authoritative server snapshots — a
-                    // partial cache emission must never drive a delete.
-                    if (!page.fromCache) {
-                        if (docs.size < limit) {
-                            // The listener returned fewer than its page limit, so it
-                            // reached the end of the collection: `docs` is the COMPLETE
-                            // server set. Drop every other local row — this clears
-                            // bulk-deleted shots that sit past the page window (and the
-                            // whole table when everything was deleted).
-                            if (docs.isEmpty()) dao.clearSynced(owner)
-                            else dao.keepOnly(owner, docs.map { it.id })
-                        } else {
-                            // A full page: there may be older docs beyond it, so only
-                            // reconcile within this page's time window.
-                            dao.pruneWithinWindow(owner, docs.map { it.id }, docs.minOf { it.createdAt })
+                    val needsReconcile = !page.fromCache && (appliedPage?.fromCache != false || appliedLimit != limit)
+                    if (docs != appliedPage?.docs || needsReconcile) {
+                        db.withTransaction {
+                            dao.upsertAll(docs.map { ScreenshotEntity.of(it).copy(deviceUid = owner) })
+                            // A synced original supersedes older optimistic retry IDs.
+                            docs.filter { it.status == "full" }.forEach {
+                                dao.removeLocalDuplicates(owner, it.sha256, it.id)
+                            }
+                            // Reconcile deletes ONLY from authoritative server snapshots — a
+                            // partial cache emission must never drive a delete.
+                            if (!page.fromCache) {
+                                if (docs.size < limit) {
+                                    // The listener returned fewer than its page limit, so it
+                                    // reached the end of the collection: `docs` is the COMPLETE
+                                    // server set. Drop every other local row — this clears
+                                    // bulk-deleted shots that sit past the page window (and the
+                                    // whole table when everything was deleted).
+                                    if (docs.isEmpty()) dao.clearSynced(owner)
+                                    else dao.keepOnly(owner, docs.map { it.id })
+                                } else {
+                                    // A full page: there may be older docs beyond it, so only
+                                    // reconcile within this page's time window.
+                                    dao.pruneWithinWindow(owner, docs.map { it.id }, docs.minOf { it.createdAt })
+                                }
+                            }
                         }
-                    }
+                        appliedPage = page
+                        appliedLimit = limit
                     }
                     if (page.fromCache) return@collect
+                    ScreenshotPaging.completeRefresh(refreshId)
                     val baseline = notificationBaseline
                     if (baseline == null) {
                         notificationBaseline = docs.maxOfOrNull { it.createdAt } ?: 0L

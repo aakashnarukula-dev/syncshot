@@ -1,13 +1,10 @@
 package com.app.syncshot.ui.theme
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BrightnessAuto
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.res.painterResource
+import com.app.syncshot.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -35,11 +32,11 @@ fun AppearanceControl(modifier: Modifier = Modifier) {
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         val icon = when (choice) {
-                            Appearance.System -> Icons.Rounded.BrightnessAuto
-                            Appearance.Light -> Icons.Rounded.LightMode
-                            Appearance.Dark -> Icons.Rounded.DarkMode
+                            Appearance.System -> painterResource(R.drawable.symbol_brightness_auto)
+                            Appearance.Light -> painterResource(R.drawable.symbol_light_mode)
+                            Appearance.Dark -> painterResource(R.drawable.symbol_dark_mode)
                         }
-                        Icon(if (theme.mode == choice) Icons.Rounded.Check else icon, null, Modifier.size(18.dp))
+                        Icon(if (theme.mode == choice) painterResource(R.drawable.symbol_check) else icon, null, Modifier.size(18.dp))
                         Text(choice.name, style = MaterialTheme.typography.labelMedium)
                     }
                 }

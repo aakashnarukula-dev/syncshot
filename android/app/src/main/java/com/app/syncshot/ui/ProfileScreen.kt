@@ -18,12 +18,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.Laptop
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -33,6 +27,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.painterResource
+import com.app.syncshot.R
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -128,7 +124,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
         ) {
             if (onBack != null) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    Icon(painterResource(R.drawable.symbol_arrow_back), contentDescription = "Back")
                 }
             } else {
                 Spacer(Modifier.size(12.dp))
@@ -149,7 +145,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                         Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.AccountCircle, null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(painterResource(R.drawable.symbol_account_circle), null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.size(14.dp))
                         Column {
                             Text("Signed in as", style = MaterialTheme.typography.labelMedium,
@@ -189,7 +185,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                 DeviceRow(
                     name = "${Prefs(ctx).deviceName} (this device)",
                     subtitle = phone ?: "Active now",
-                    icon = Icons.Rounded.Smartphone,
+                    icon = painterResource(R.drawable.symbol_smartphone),
                     actionLabel = "Sign out",
                     onAction = { confirmSignOut = true },
                 )
@@ -213,8 +209,8 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                             "Last active ${DateUtils.getRelativeTimeSpanString(dev.lastSeenAt)}"
                         else dev.platform.ifBlank { "Paired device" },
                         icon = if (dev.platform.contains("mac", true) ||
-                            dev.platform.contains("darwin", true)) Icons.Rounded.Laptop
-                        else Icons.Rounded.Smartphone,
+                            dev.platform.contains("darwin", true)) painterResource(R.drawable.symbol_laptop_mac)
+                        else painterResource(R.drawable.symbol_smartphone),
                         actionLabel = "Log out",
                         onAction = { confirmRevoke = dev },
                     )
@@ -238,7 +234,7 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
 private fun DeviceRow(
     name: String,
     subtitle: String,
-    icon: ImageVector,
+    icon: Painter,
     actionLabel: String,
     onAction: () -> Unit,
 ) {
@@ -260,7 +256,7 @@ private fun DeviceRow(
             }
             OutlinedButton(onClick = onAction) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.Logout,
+                    painterResource(R.drawable.symbol_logout),
                     null,
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.error,

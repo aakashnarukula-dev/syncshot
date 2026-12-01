@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.painterResource
+import com.app.syncshot.R
 import androidx.compose.ui.semantics.Role
 import androidx.paging.LoadState
 import androidx.activity.compose.BackHandler
@@ -52,13 +54,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,7 +82,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -141,7 +136,7 @@ private fun imageModel(
     if (preferFull) {
         builder.crossfade(140).placeholderMemoryCacheKey("$cacheKey:thumb")
     } else {
-        builder.size(384)
+        builder.size(384).crossfade(false)
     }
     if (local != null) {
         return builder.data(local).memoryCacheKey(
@@ -196,13 +191,15 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
                     PullToRefreshBox(
                         isRefreshing = refreshing,
                         onRefresh = {
-                            refreshing = true
-                            ScreenshotPaging.reset()
-                            scope.launch {
-                                try {
-                                    com.app.syncshot.data.PreviewRepair.removeMissing(ctx)
-                                    shots.refresh()
-                                } finally { refreshing = false }
+                            if (!refreshing) {
+                                refreshing = true
+                                scope.launch {
+                                    try {
+                                        if (!ScreenshotPaging.refresh()) {
+                                            Toast.makeText(ctx, "Couldn't refresh screenshots. Try again.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally { refreshing = false }
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -591,8 +588,8 @@ private fun FullScreenViewer(
                     .graphicsLayer { alpha = bgAlpha },
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                PressIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClose)
-                PressIcon(Icons.Rounded.Info, "Screenshot details") { showDetails = true }
+                PressIcon(painterResource(R.drawable.symbol_arrow_back), "Back", onClose)
+                PressIcon(painterResource(R.drawable.symbol_info), "Screenshot details") { showDetails = true }
             }
         }
 
@@ -608,7 +605,7 @@ private fun FullScreenViewer(
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        BottomAction(Icons.Rounded.ContentCopy, "Copy") {
+                        BottomAction(painterResource(R.drawable.symbol_content_copy), "Copy") {
                             val item = current ?: return@BottomAction
                             scope.launch {
                                 val result = runCatching {
@@ -621,7 +618,7 @@ private fun FullScreenViewer(
                                 Toast.makeText(ctx, result.fold({ "Copied to clipboard" }, { it.message ?: "Copy failed" }), Toast.LENGTH_SHORT).show()
                             }
                         }
-                        BottomAction(Icons.Rounded.Share, "Share") {
+                        BottomAction(painterResource(R.drawable.symbol_share), "Share") {
                             val item = current ?: return@BottomAction
                             val path = item.fullPath.takeIf { item.status == "full" }
                             scope.launch(Dispatchers.Main.immediate) {
@@ -632,14 +629,14 @@ private fun FullScreenViewer(
                                 else Toast.makeText(ctx, if (path == null) "Original is still uploading. Try again shortly." else "Couldn't load image", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        BottomAction(Icons.Rounded.Download, "Save") {
+                        BottomAction(painterResource(R.drawable.symbol_download), "Save") {
                             val item = current ?: return@BottomAction
                             if (android.os.Build.VERSION.SDK_INT <= 28 && ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                                 pendingSave = item.id
                                 writePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                             } else save(item)
                         }
-                        BottomAction(Icons.Outlined.Delete, "Delete") {
+                        BottomAction(painterResource(R.drawable.symbol_delete), "Delete") {
                             confirmDelete = current
                         }
                     }
@@ -659,7 +656,7 @@ internal fun startsVerticalDrag(x: Float, y: Float, touchSlop: Float): Boolean =
     abs(y) > touchSlop && abs(y) > abs(x) * 1.25f
 
 @Composable
-private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun BottomAction(icon: Painter, label: String, onClick: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -675,7 +672,7 @@ private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) 
 }
 
 @Composable
-private fun PressIcon(icon: ImageVector, desc: String, onClick: () -> Unit) {
+private fun PressIcon(icon: Painter, desc: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.8f else 1f, label = "press")
