@@ -51,6 +51,7 @@ interface ScreenshotThumbnailProps {
   columnView: ColumnView;
   onColumnViewChange: (view: ColumnView) => void;
   onAddImage: (file: File) => void;
+  receivingDrop?: boolean;
   onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   onToggleCollapsed: () => void;
@@ -76,6 +77,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   columnView,
   onColumnViewChange,
   onAddImage,
+  receivingDrop = false,
   onEdit,
   onRemove,
   onToggleCollapsed,
@@ -278,33 +280,33 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
                 if (file) onAddImage(file);
               }}
             />
-            <div className="flex h-8 items-center gap-1.5">
+            <div className="flex h-8 items-center gap-1">
               <div className="flex h-full min-w-0 flex-1 items-center gap-0.5 rounded-full bg-card p-0.5 ring-1 ring-inset ring-border">
                 <button
                   type="button"
                   onClick={() => onColumnViewChange("screenshots")}
                   aria-pressed={columnView === "screenshots"}
-                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs leading-none cursor-pointer transition-colors ${
+                  className={`flex h-full grow items-center justify-center gap-1 rounded-full px-1 text-xs leading-none cursor-pointer transition-colors ${
                     columnView === "screenshots"
                       ? "bg-secondary text-secondary-foreground"
                       : "text-muted-foreground hover:bg-muted hover:text-foreground"
                   }`}
                 >
                   <MaterialSymbol name="photo_library" className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="leading-none">Screenshots</span>
+                  <span className="whitespace-nowrap leading-none">Screenshots</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onColumnViewChange("clipboard")}
                   aria-pressed={columnView === "clipboard"}
-                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs leading-none cursor-pointer transition-colors ${
+                  className={`flex h-full grow items-center justify-center gap-1 rounded-full px-1 text-xs leading-none cursor-pointer transition-colors ${
                     columnView === "clipboard"
                       ? "bg-secondary text-secondary-foreground"
                       : "text-muted-foreground hover:bg-muted hover:text-foreground"
                   }`}
                 >
                   <MaterialSymbol name="content_paste" className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="leading-none">Text</span>
+                  <span className="whitespace-nowrap leading-none">Text</span>
                 </button>
               </div>
               <button
@@ -322,6 +324,11 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
             </div>
           </div>
 
+          {receivingDrop && (
+            <div role="status" className="pointer-events-none absolute inset-2 left-7 z-20 grid place-items-center rounded-xl border-2 border-dashed border-primary bg-card/90 px-3 text-center text-sm font-medium">
+              Drop images to add
+            </div>
+          )}
           {/* Both views stay mounted once loaded (hidden, not unmounted) so
               toggling never re-decodes thumbnails or refetches clipboard. */}
           <VirtualThumbList

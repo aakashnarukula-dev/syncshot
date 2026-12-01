@@ -19,6 +19,7 @@ class SsxApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.app.syncshot.sync.Notifications.removeScreenshotAlerts(this)
         updates.schedule()
         runCatching {
             Firebase.firestore.firestoreSettings = firestoreSettings {

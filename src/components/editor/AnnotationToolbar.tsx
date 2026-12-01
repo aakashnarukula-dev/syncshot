@@ -42,11 +42,11 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
       <div
         data-tauri-drag-region
         role="group" aria-label="Screenshot editing tools"
-        className="flex items-center gap-1 overflow-x-auto pr-3 h-11 bg-card border-b border-border"
+        className="flex min-h-11 flex-wrap items-center gap-1 px-2 py-1.5 bg-card border-b border-border"
       >
-        <div data-tauri-drag-region className="flex-1 h-full" />
+        <div data-tauri-drag-region className="h-8 min-w-[76px] flex-1" />
         <div ref={zoomHostRef} className="shrink-0" />
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="contents">
           {([{ label: "Undo", Icon: Undo2, run: onUndo, enabled: canUndo, shortcut: "⌘Z" },
              { label: "Redo", Icon: Redo2, run: onRedo, enabled: canRedo, shortcut: "⇧⌘Z" }]).map(({ label, Icon, run, enabled, shortcut }) => (
             <Tooltip key={label}>
@@ -105,7 +105,7 @@ export const AnnotationToolbar = memo(function AnnotationToolbar({ zoomHostRef, 
             </Tooltip>
           )}
         </div>
-        <div className="ml-1 flex shrink-0 items-center gap-1">
+        <div className="contents">
           {onSave && hasChanges && (
             <Tooltip>
               <TooltipTrigger asChild>

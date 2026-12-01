@@ -87,8 +87,7 @@ object FirebaseRepo {
      *  mislabelling a JPEG/HEIC payload as PNG. */
     private fun cacheFullLocally(ctx: Context, sha: String, full: ByteArray, mime: String) {
         runCatching {
-            val f = ImageFiles.receivedFile(ctx, sha, mime)
-            if (!f.exists() || f.length() == 0L) f.writeBytes(full)
+            ImageFiles.cacheReceived(ctx, sha, mime, full)
         }
     }
 

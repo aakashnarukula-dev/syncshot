@@ -4,6 +4,15 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,7 +24,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -27,11 +35,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.app.syncshot.R
 import com.app.syncshot.data.FirebaseRepo
+import com.app.syncshot.ui.theme.AppearanceButton
+import com.app.syncshot.ui.theme.LocalThemeChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,18 +93,32 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
         }
     }
 
-    val header: @Composable () -> Unit = {
-        AppHeader(
+    val header: @Composable () -> Unit = { AppHeader(onProfile = { showProfile = true }) }
+    val navigation: @Composable () -> Unit = {
+        LibraryNavigation(
+            tab = tab,
+            onSelect = { tab = it },
             onUpload = {
                 pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            onProfile = { showProfile = true },
         )
     }
-    val navigation: @Composable () -> Unit = { LibraryNavigation(tab) { tab = it } }
+    val forward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { pad ->
-        Box(Modifier.fillMaxSize().padding(pad)) {
-            if (showProfile) {
+        AnimatedContent(
+            targetState = showProfile,
+            modifier = Modifier.fillMaxSize().padding(pad),
+            transitionSpec = {
+                val direction = if (targetState) forward else -forward
+                val enter = slideInHorizontally(tween(180, easing = LinearOutSlowInEasing)) { it / 5 * direction } +
+                    fadeIn(tween(150))
+                val exit = slideOutHorizontally(tween(180, easing = FastOutLinearInEasing)) { -it / 8 * direction } +
+                    fadeOut(tween(140))
+                enter togetherWith exit
+            },
+            label = "Profile navigation",
+        ) { profile ->
+            if (profile) {
                 ProfileScreen(onSignedOut = onSignedOut, onBack = { showProfile = false })
             } else {
                 screenState.SaveableStateProvider(tab) {
@@ -111,15 +139,21 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AppHeader(onUpload: () -> Unit, onProfile: () -> Unit) {
+private fun AppHeader(onProfile: () -> Unit) {
+    val titleStyle = MaterialTheme.typography.titleLarge
+    val logoSize = with(LocalDensity.current) { titleStyle.fontSize.toDp() }
     TopAppBar(
-        title = { Text("SyncShot", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("SyncShot", style = titleStyle) },
         navigationIcon = {
-            Icon(painterResource(R.drawable.ic_syncshot), null,
-                Modifier.padding(start = 12.dp, end = 6.dp).size(32.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                painterResource(R.drawable.ic_syncshot),
+                contentDescription = null,
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp).size(logoSize),
+                tint = if (LocalThemeChoice.current.dark) Color.White else MaterialTheme.colorScheme.onSurface,
+            )
         },
         actions = {
-            FilledTonalIconButton(onClick = onUpload) { Icon(painterResource(R.drawable.symbol_cloud_upload), "Upload screenshot") }
+            AppearanceButton()
             IconButton(onClick = onProfile) { Icon(painterResource(R.drawable.symbol_account_circle), "Profile") }
         },
     )

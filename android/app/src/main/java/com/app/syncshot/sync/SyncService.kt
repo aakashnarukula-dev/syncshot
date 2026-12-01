@@ -22,6 +22,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -84,24 +86,21 @@ class SyncService : Service() {
             // the per-install deviceId, not the uid.
             val prefs = Prefs(this@SyncService)
             val myDeviceId = prefs.deviceId
-            // A force-stop/relaunch must treat the first server snapshot as a
-            // baseline, even when an old persisted watermark is 0. Otherwise
-            // every screenshot created while the app was away is replayed as a
-            // "new" notification. This marker deliberately lives only for this
-            // service session; later snapshots are the live-notification stream.
-            val notificationPages = Channel<List<ScreenshotDoc>>(Channel.CONFLATED)
-            var notificationBaseline: Long? = null
-            var baselineIds = emptySet<String>()
+            // Skip the initial library on launch. Prefetch new originals as they arrive.
+            val incomingPages = Channel<List<ScreenshotDoc>>(Channel.CONFLATED)
+            var incomingCutoff: Long? = null
+            var initialIds = emptySet<String>()
             launch {
-                val delivered = mutableSetOf<String>()
-                for (docs in notificationPages) {
+                val cached = mutableSetOf<String>()
+                for (docs in incomingPages) {
                     if (FirebaseRepo.uid != owner) break
-                    for (doc in docs) {
-                        if (doc.id !in delivered && Receiver.receive(this@SyncService, doc, owner)) {
-                            delivered.add(doc.id)
-                        }
+                    for (batch in docs.filter { it.id !in cached }.chunked(3)) {
+                        val received = batch.map { doc ->
+                            async { doc.id.takeIf { Receiver.receive(this@SyncService, doc, owner) } }
+                        }.awaitAll()
+                        cached.addAll(received.filterNotNull())
                     }
-                    delivered.retainAll(docs.mapTo(mutableSetOf()) { it.id })
+                    cached.retainAll(docs.mapTo(mutableSetOf()) { it.id })
                 }
             }
             var appliedPage: FirebaseRepo.ScreenshotPage? = null
@@ -145,17 +144,17 @@ class SyncService : Service() {
                     }
                     if (page.fromCache) return@collect
                     ScreenshotPaging.completeRefresh(refreshId)
-                    val baseline = notificationBaseline
+                    val baseline = incomingCutoff
                     if (baseline == null) {
-                        notificationBaseline = docs.maxOfOrNull { it.createdAt } ?: 0L
-                        baselineIds = docs.mapTo(mutableSetOf()) { it.id }
+                        incomingCutoff = docs.maxOfOrNull { it.createdAt } ?: 0L
+                        initialIds = docs.mapTo(mutableSetOf()) { it.id }
                         return@collect
                     }
                     // Full-image fetches must never hold up the realtime gallery.
                     // Retry incomplete downloads on the next page without skipping
                     // another image that has the same server timestamp.
-                    notificationPages.trySend(docs.filter {
-                        it.id !in baselineIds && it.deviceId != myDeviceId && it.status == "full" && it.createdAt >= baseline
+                    incomingPages.trySend(docs.filter {
+                        it.id !in initialIds && it.deviceId != myDeviceId && it.status == "full" && it.createdAt >= baseline
                     }.sortedBy { it.createdAt })
                 }
             }

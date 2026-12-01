@@ -463,14 +463,13 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         // dimensions so the window fits the visible content, not the margin.
         const imgLogW = baseImg.naturalWidth / scale;
         const imgLogH = baseImg.naturalHeight / scale;
-        // Measure the real toolbar row instead of hardcoding — h-11 + a 1px
-        // bottom border is 45px, but reading offsetHeight tracks any change.
+        // Keep the toolbar's measured height out of the image fit budget.
         const toolbarH = toolbarRef.current?.offsetHeight || 45;
         const availW = monLogW * 0.85;
         const availH = monLogH * 0.85 - toolbarH;
         // Do NOT clamp to <=1 — smaller screenshots scale UP to a large window.
         const fit = Math.min(availW / imgLogW, availH / imgLogH);
-        const finalW = Math.max(1, Math.round(imgLogW * fit));
+        const finalW = Math.max(260, Math.round(imgLogW * fit));
         const contentH = Math.max(1, Math.round(imgLogH * fit));
         const finalH = contentH + toolbarH;
 
@@ -831,8 +830,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
   return (
     <div className="flex flex-col h-dvh w-dvw bg-background text-foreground overflow-hidden">
-      <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-card pl-[88px]">
-        {openReq.readOnly ? <div className="flex h-11 items-center text-sm text-muted-foreground" data-tauri-drag-region>Screenshot preview</div> : <AnnotationToolbar
+      <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-card">
+        {openReq.readOnly ? <div className="flex h-11 items-center pl-[88px] text-sm text-muted-foreground" data-tauri-drag-region>Screenshot preview</div> : <AnnotationToolbar
           zoomHostRef={setZoomHost}
           selectedTool={selectedTool}
           onToolSelect={setSelectedTool}

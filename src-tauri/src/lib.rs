@@ -468,6 +468,7 @@ pub fn run() {
             get_screenshot_thumbnail,
             get_screenshot_thumbnail_path,
             read_image_bytes,
+            commands::read_dropped_image,
             read_remote_image_bytes,
             file_exists,
             stat_file,

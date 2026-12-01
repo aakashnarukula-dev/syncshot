@@ -32,7 +32,7 @@ class StorageFetcher(
             cache.openSnapshot(key)?.let { snapshot ->
                 return SourceResult(
                     source = ImageSource(snapshot.data, cache.fileSystem, key, snapshot),
-                    mimeType = "image/webp",
+                    mimeType = null,
                     dataSource = DataSource.DISK,
                 )
             }

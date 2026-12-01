@@ -273,6 +273,7 @@ async function publishForHash(
   mime: string,
   eagerThumb = true,
   adoptAfterFull = false,
+  completeBeforePublish = false,
 ): Promise<PublishOutcome> {
   const thumbPromise = eagerThumb ? makeThumb(blob) : null;
   // Hash lookup can take longer than decoding. Observe early decode failures
@@ -307,7 +308,7 @@ async function publishForHash(
   useSyncStore.getState().mapLocalCapture(path, id);
 
   const thumbRef = ref(storage, `users/${uid}/screenshots/${id}/thumb.webp`);
-  const thumbnailUpload = uploadBytes(thumbRef, thumb, { contentType: "image/webp" });
+  const thumbnailUpload = uploadBytes(thumbRef, thumb, { contentType: thumb.type || "image/webp" });
   const originalUpload = uploadFullImage(uid, id, blob, mime);
   void originalUpload.catch(() => {});
   await thumbnailUpload;
@@ -334,16 +335,15 @@ async function publishForHash(
 
   // Android uses the same content ID. Never downgrade a concurrent full
   // document or reset its original timestamp when both devices publish.
-  // Imported bytes exist only in memory. Publish their gallery entry once both
-  // objects exist, so a failed import can be retried without a broken tile.
-  const imported = isImportScreenshotPath(path) ? await originalUpload : null;
+  // Imports and editor replacements become visible only once both objects exist.
+  const completed = completeBeforePublish ? await originalUpload : null;
   const created = await runTransaction(db, async (transaction) => {
     const snapshot = await transaction.get(docRef);
     if (snapshot.exists()) {
-      transaction.update(docRef, { thumbUrl, ...imported });
+      transaction.update(docRef, { thumbUrl, ...completed });
       return false;
     }
-    transaction.set(docRef, { ...metadata, ...imported });
+    transaction.set(docRef, { ...metadata, ...completed });
     return true;
   });
 
@@ -352,8 +352,8 @@ async function publishForHash(
   // cloud path absent from the snapshot and briefly remove it (or show both).
   if (!adoptAfterFull) finalPath = await adoptCloudIdentity(path, id, sha256);
 
-  const full = imported ?? await originalUpload;
-  if (!imported) await updateDoc(docRef, full);
+  const full = completed ?? await originalUpload;
+  if (!completed) await updateDoc(docRef, full);
   if (adoptAfterFull) finalPath = await adoptCloudIdentity(path, id, sha256);
   return { published: created, docId: id, sha256, finalPath, fullUrl: full.fullUrl, fullPath: full.fullPath };
 }
@@ -363,6 +363,7 @@ const uploadsByHash = new Map<string, Promise<PublishOutcome>>();
 async function publishBlobDetailed(
   uid: string, device: DeviceRef, path: string, buf: ArrayBuffer,
   blob: Blob, mime: string, eagerThumb: boolean, adoptAfterFull: boolean,
+  completeBeforePublish = false,
 ): Promise<PublishOutcome> {
   const sizeError = imageSizeError(blob.size);
   if (sizeError) throw new Error(sizeError);
@@ -374,7 +375,7 @@ async function publishBlobDetailed(
     await adoptCloudIdentity(path, result.docId, sha);
     return { ...result, published: false };
   }
-  const upload = publishForHash(uid, device, path, sha, blob, mime, eagerThumb, adoptAfterFull);
+  const upload = publishForHash(uid, device, path, sha, blob, mime, eagerThumb, adoptAfterFull, completeBeforePublish);
   uploadsByHash.set(key, upload);
   try { return await upload; }
   finally { uploadsByHash.delete(key); }
@@ -392,6 +393,7 @@ async function publishScreenshotDetailed(
   path: string,
   eagerThumb = true,
   adoptAfterFull = false,
+  completeBeforePublish = false,
 ): Promise<PublishOutcome> {
   const buf = await readLocalBytes(path);
   return publishBlobDetailed(
@@ -403,6 +405,7 @@ async function publishScreenshotDetailed(
     "image/png",
     eagerThumb,
     adoptAfterFull,
+    completeBeforePublish,
   );
 }
 
@@ -425,6 +428,7 @@ export async function publishImportedImage(
     buf,
     file,
     mime,
+    true,
     true,
     true,
   );
@@ -474,7 +478,7 @@ export async function publishScreenshotReplacement(
   device: DeviceRef,
   path: string,
 ): Promise<PublishScreenshotResult> {
-  const outcome = await publishScreenshotDetailed(uid, device, path, true, true);
+  const outcome = await publishScreenshotDetailed(uid, device, path, true, true, true);
   await invoke("delete_file", { path }).catch(() => {});
   return {
     published: outcome.published,

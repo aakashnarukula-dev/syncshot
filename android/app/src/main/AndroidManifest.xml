@@ -36,12 +36,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".sync.CopyActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
         <!-- Share target: shared URLs/text from another app's share sheet route
              here (ACTION_SEND text/plain) and get saved via writeClipboard. This
              is the reliable capture path for a "share URL" action, which never

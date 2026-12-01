@@ -42,10 +42,13 @@ internal fun UpdateBanner(updates: AppUpdates, activity: Activity) {
 }
 
 @Composable
-internal fun CheckForUpdates(updates: AppUpdates) {
+internal fun CheckForUpdates(updates: AppUpdates, modifier: Modifier = Modifier) {
     val state by updates.state.collectAsStateWithLifecycle()
-    OutlinedButton(onClick = updates::check, enabled = state !is UpdateState.Checking &&
-        state !is UpdateState.Installing && state !is UpdateState.Downloading) {
+    OutlinedButton(
+        onClick = updates::check,
+        modifier = modifier,
+        enabled = state !is UpdateState.Checking && state !is UpdateState.Installing && state !is UpdateState.Downloading,
+    ) {
         Text(when (state) {
             UpdateState.Checking -> "Checking for updates…"
             UpdateState.Current -> "Up to date · ${com.app.syncshot.BuildConfig.VERSION_NAME}"

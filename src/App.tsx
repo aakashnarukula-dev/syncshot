@@ -518,6 +518,8 @@ function MainApp() {
   }, [captureOwner]);
 
   const screenshotDragActiveRef = useRef(false);
+  const railDropActiveRef = useRef(false);
+  const [receivingDrop, setReceivingDrop] = useState(false);
   const railPressHeld = useRef(false);
 
   // Boot the Firebase realtime sync engine once. It runs for the life of this
@@ -674,7 +676,7 @@ function MainApp() {
   }, [setColumnViewBoth]);
 
   const railInUse = useCallback(async () => {
-    if (isCapturingRef.current) return true;
+    if (isCapturingRef.current || railDropActiveRef.current) return true;
     if (await invoke<boolean>("rail_hover_blocks_close", { idleMs: SCREENSHOT_COLUMN_AUTO_HIDE_MS }).catch(() => false)) return true;
     if (!railPressHeld.current && !screenshotDragActiveRef.current) return false;
     // A native drag may finish in another app without delivering pointerup to WebKit.
@@ -1576,8 +1578,58 @@ function MainApp() {
       });
     });
     uploadsRef.current.set(stagingPath, upload);
-    void upload.finally(() => uploadsRef.current.delete(stagingPath));
+    return upload.finally(() => uploadsRef.current.delete(stagingPath));
   }, [openPairing, recordRailActivity, updateThumbs]);
+
+  const addDroppedImages = useCallback(async (paths: string[]) => {
+    const owner = useSyncStore.getState().uid;
+    if (!owner) {
+      toast.error("Sign in to SyncShot to add images");
+      await openPairing();
+      return;
+    }
+    await handleColumnViewChange("screenshots").catch(console.error);
+    for (const path of paths) {
+      if (useSyncStore.getState().uid !== owner) break;
+      try {
+        const buffer = await invoke<ArrayBuffer>("read_dropped_image", { path });
+        if (useSyncStore.getState().uid !== owner) break;
+        const bytes = new Uint8Array(buffer);
+        const type = bytes[0] === 0xff ? "image/jpeg"
+          : bytes[0] === 0x47 ? "image/gif"
+          : bytes[0] === 0x52 ? "image/webp"
+          : "image/png";
+        await handleAddImage(new File([buffer], path.split("/").pop() || "Screenshot", { type }));
+      } catch (error) {
+        toast.error("Could not add image", { description: String(error) });
+      }
+    }
+  }, [handleAddImage, handleColumnViewChange, openPairing]);
+
+  useEffect(() => {
+    if (mode !== "thumbnail" || isCollapsed) return;
+    const listeners = nativeListeners();
+    const setDrop = (active: boolean) => {
+      railDropActiveRef.current = active;
+      setReceivingDrop(active);
+    };
+    void listeners.add(getCurrentWindow().onDragDropEvent(({ payload }) => {
+      if (payload.type === "leave" || payload.type === "drop") {
+        const incoming = railDropActiveRef.current;
+        setDrop(false);
+        if (incoming) {
+          recordRailActivity();
+          if (payload.type === "drop") void addDroppedImages(payload.paths);
+        }
+      } else if (!screenshotDragActiveRef.current) {
+        setDrop(true);
+      }
+    })).catch(console.error);
+    return () => {
+      listeners.dispose();
+      setDrop(false);
+    };
+  }, [mode, isCollapsed, addDroppedImages, recordRailActivity]);
 
   const openingImage = useRef<{ path: string } | null>(null);
   const handleThumbnailItemEdit = useCallback(async (path: string) => {
@@ -1752,6 +1804,7 @@ function MainApp() {
         columnView={columnView}
         onColumnViewChange={handleColumnViewChange}
         onAddImage={handleAddImage}
+        receivingDrop={receivingDrop}
         onEdit={handleThumbnailItemEdit}
         onRemove={handleThumbnailItemRemove}
         isReadOnly={isReadOnlyScreenshot}

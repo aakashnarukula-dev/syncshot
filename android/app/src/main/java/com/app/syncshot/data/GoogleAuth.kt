@@ -13,8 +13,11 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.tasks.await
 
 object GoogleAuth {
+    val isConnected: Boolean
+        get() = Firebase.auth.currentUser?.providerData?.any { it.providerId == GoogleAuthProvider.PROVIDER_ID } == true
+
     suspend fun signIn(context: Context) {
-        if (Firebase.auth.currentUser?.providerData?.any { it.providerId == "google.com" } == true) return
+        if (isConnected) return
         val resource = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
         check(resource != 0) { "Google sign-in is not configured in this build. Install the latest release or contact support." }
         val clientId = context.getString(resource)
@@ -30,7 +33,8 @@ object GoogleAuth {
         val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
         val firebaseCredential = GoogleAuthProvider.getCredential(token, null)
         val current = Firebase.auth.currentUser
-        if (current != null && !current.isAnonymous && current.providerData.none { it.providerId == "google.com" }) {
+        if (current != null && !current.isAnonymous) {
+            if (isConnected) return
             // Preserve the phone account UID and its entire library. Never silently merge users.
             current.linkWithCredential(firebaseCredential).await()
         } else {

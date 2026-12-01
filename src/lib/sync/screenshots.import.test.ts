@@ -45,7 +45,7 @@ vi.mock("firebase/firestore", () => ({
 }));
 
 import { registerRenameCapturePath, useSyncStore } from "@/stores/syncStore";
-import { publishImportedImage, publishScreenshot, waitForScreenshotPublish } from "./screenshots";
+import { publishImportedImage, publishScreenshot, publishScreenshotReplacement, waitForScreenshotPublish } from "./screenshots";
 
 const DEVICE: DeviceRef = {
   uid: "u1",
@@ -152,6 +152,26 @@ describe("publishImportedImage", () => {
     expect(results[0].docId).toBe(results[1].docId);
     expect(mocks.uploadBytes).toHaveBeenCalledTimes(2);
     expect(Object.keys(useSyncStore.getState().localCaptureDocIds)).toEqual(expect.arrayContaining(["syncshot-import://a", "syncshot-import://b"]));
+  });
+
+  it("does not expose an edited screenshot until the complete original is uploaded", async () => {
+    let finish!: () => void;
+    mocks.invoke.mockResolvedValueOnce(new ArrayBuffer(10));
+    mocks.uploadBytes.mockResolvedValueOnce(undefined).mockImplementationOnce(
+      () => new Promise<void>(resolve => { finish = resolve; }),
+    );
+    const save = publishScreenshotReplacement("u1", DEVICE, "/tmp/edited.png");
+
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect(mocks.setDoc).not.toHaveBeenCalled();
+
+    finish();
+    await save;
+    expect(mocks.setDoc).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: "full", fullPath: "users/u1/screenshots/sha256-sha-import/full.png" }),
+    );
+    expect(mocks.updateDoc).not.toHaveBeenCalled();
   });
 
   it("rejects oversized imports before reading bytes or creating a preview", async () => {

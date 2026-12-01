@@ -14,10 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -43,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.app.syncshot.data.DeviceDoc
 import com.app.syncshot.data.FirebaseRepo
+import com.app.syncshot.data.GoogleAuth
 import com.app.syncshot.data.Prefs
 import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.sync.SyncService
@@ -51,23 +50,24 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Account screen: the signed-in phone number, the other devices on this account
- *  (each remotely sign-out-able), and sign-out for this device. The header logout
- *  used to live in the gallery/clipboard top bars — it now lives only here. */
+/** Device and account controls for the signed-in user. */
 @Composable
 fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
     if (onBack != null) BackHandler(onBack = onBack)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val myDeviceId = remember { Prefs(ctx).deviceId }
-    var phone by remember { mutableStateOf(com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email ?: FirebaseRepo.phoneNumber) }
+    val prefs = remember(ctx) { Prefs(ctx) }
+    val auth = remember { com.google.firebase.auth.FirebaseAuth.getInstance() }
+    var accountLabel by remember(auth) { mutableStateOf(auth.currentUser?.email ?: FirebaseRepo.phoneNumber) }
+    var googleLinked by remember { mutableStateOf(GoogleAuth.isConnected) }
+    var linkingGoogle by remember { mutableStateOf(false) }
 
     val devicesFlow = remember {
         if (FirebaseRepo.signedIn) FirebaseRepo.deviceSnapshots()
         else flowOf(emptyList<DeviceDoc>())
     }
     val devices by devicesFlow.collectAsState(initial = emptyList())
-    val others = remember(devices) { devices.filter { it.id != myDeviceId } }
+    val others = remember(devices) { devices.filter { it.id != prefs.deviceId } }
 
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmRevoke by remember { mutableStateOf<DeviceDoc?>(null) }
@@ -140,40 +140,6 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                Card(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(painterResource(R.drawable.symbol_account_circle), null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.size(14.dp))
-                        Column {
-                            Text("Signed in as", style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                phone ?: "This account",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-            }
-
-            item { com.app.syncshot.ui.theme.AppearanceControl(Modifier.fillMaxWidth().padding(8.dp)) }
-            item {
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        try {
-                            com.app.syncshot.data.GoogleAuth.signIn(ctx)
-                            phone = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email
-                            Toast.makeText(ctx, "Google account connected", Toast.LENGTH_SHORT).show()
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (error: Exception) { Toast.makeText(ctx, error.message ?: "Could not connect Google", Toast.LENGTH_LONG).show() }
-                    }
-                }) { Text("Connect Google account") }
-            }
-            item {
                 Text(
                     "This device",
                     style = MaterialTheme.typography.labelLarge,
@@ -183,15 +149,37 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
             }
             item {
                 DeviceRow(
-                    name = "${Prefs(ctx).deviceName} (this device)",
-                    subtitle = phone ?: "Active now",
+                    name = prefs.deviceName,
+                    subtitle = accountLabel ?: "Active now",
                     icon = painterResource(R.drawable.symbol_smartphone),
                     actionLabel = "Sign out",
                     onAction = { confirmSignOut = true },
                 )
             }
 
-            item { com.app.syncshot.update.CheckForUpdates((ctx.applicationContext as com.app.syncshot.SsxApp).updates) }
+            if (FirebaseRepo.signedIn && !googleLinked) {
+                item {
+                    OutlinedButton(
+                        enabled = !linkingGoogle,
+                        onClick = {
+                            linkingGoogle = true
+                            scope.launch {
+                                try {
+                                    GoogleAuth.signIn(ctx)
+                                    googleLinked = GoogleAuth.isConnected
+                                    accountLabel = auth.currentUser?.email ?: FirebaseRepo.phoneNumber
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    Toast.makeText(ctx, error.message ?: "Could not connect Google", Toast.LENGTH_LONG).show()
+                                } finally {
+                                    linkingGoogle = false
+                                }
+                            }
+                        },
+                    ) { Text("Connect Google account") }
+                }
+            }
 
             if (others.isNotEmpty()) {
                 item {
@@ -225,6 +213,12 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                         )
                     }
                 }
+            }
+            item {
+                com.app.syncshot.update.CheckForUpdates(
+                    (ctx.applicationContext as com.app.syncshot.SsxApp).updates,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
             }
         }
     }

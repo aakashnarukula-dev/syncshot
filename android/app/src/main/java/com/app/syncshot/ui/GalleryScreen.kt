@@ -58,6 +58,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -69,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -105,6 +107,7 @@ import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.data.db.ScreenshotEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -122,30 +125,40 @@ private fun screenshotLabel(ctx: Context, item: ScreenshotEntity): String {
 private fun localFile(ctx: Context, sha: String, mime: String): File? =
     ImageFiles.findReceivedFile(ctx, sha, mime) ?: ImageFiles.findSharedFile(ctx, sha, mime)
 
-/** Grid never fetches originals. Viewer upgrades the displayed thumbnail in place. */
-private fun imageModel(
+@Composable
+private fun screenshotFile(ctx: Context, item: ScreenshotEntity) = produceState<File?>(null, item.sha256, item.mime, item.status) {
+    suspend fun resolve() = withContext(Dispatchers.IO) { localFile(ctx, item.sha256, item.mime) }
+    ImageFiles.receivedChanges.onSubscription { value = resolve() }.collect { sha ->
+        if (sha == item.sha256) value = resolve()
+    }
+}
+
+/** Grid decodes small thumbnails. A missing thumbnail can recover from a finished original. */
+private fun imageModels(
     ctx: Context,
     item: ScreenshotEntity,
     local: File?,
     preferFull: Boolean,
-): ImageRequest? {
-    val full = item.fullPath.takeIf { item.status == "full" }
-    val path = if (preferFull) full ?: item.thumbPath else item.thumbPath
+    retry: Int = 0,
+): List<ImageRequest> {
+    val full = item.fullPath?.takeIf { item.status == "full" && it.isNotBlank() }
+    val thumb = item.thumbPath?.takeIf { it.isNotBlank() }
     val cacheKey = "${item.deviceUid}:${item.sha256}"
-    val builder = ImageRequest.Builder(ctx)
-    if (preferFull) {
-        builder.crossfade(140).placeholderMemoryCacheKey("$cacheKey:thumb")
-    } else {
-        builder.size(384).crossfade(false)
+    fun request(source: Any, key: String, original: Boolean = false): ImageRequest {
+        val builder = ImageRequest.Builder(ctx).data(source)
+            .memoryCacheKey(key).diskCacheKey(key).setParameter("retry", retry, null)
+        if (preferFull) {
+            builder.crossfade(140)
+            if (original) builder.placeholderMemoryCacheKey("$cacheKey:thumb")
+        } else builder.size(384).crossfade(false)
+        return builder.build()
     }
-    if (local != null) {
-        return builder.data(local).memoryCacheKey(
-            if (preferFull) "$cacheKey:local-full" else "$cacheKey:thumb"
-        ).build()
+    return buildList {
+        if (local != null) add(request(local, if (preferFull) "$cacheKey:local-full" else "$cacheKey:thumb", original = preferFull))
+        if (preferFull && full != null) add(request(FirebaseRepo.storageRef(full), "$cacheKey:full", original = true))
+        if (thumb != null) add(request(FirebaseRepo.storageRef(thumb), "$cacheKey:thumb"))
+        if (!preferFull && full != null) add(request(FirebaseRepo.storageRef(full), "$cacheKey:thumb"))
     }
-    if (path.isNullOrBlank()) return null
-    val key = if (preferFull && full != null) "$cacheKey:full" else "$cacheKey:thumb"
-    return builder.data(FirebaseRepo.storageRef(path)).memoryCacheKey(key).diskCacheKey(key).build()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
@@ -278,21 +291,28 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
 
 @Composable
 private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifier, onClick: () -> Unit) {
-    val local by produceState<File?>(null, item.sha256, item.mime, item.status) {
-        value = withContext(Dispatchers.IO) { localFile(ctx, item.sha256, item.mime) }
-    }
-    val model = remember(item, local) { imageModel(ctx, item, local, preferFull = false) }
+    val local by screenshotFile(ctx, item)
+    val models = remember(item, local) { imageModels(ctx, item, local, preferFull = false) }
+    var attempt by remember(models) { mutableIntStateOf(0) }
     val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
-    AsyncImage(
-        model = model,
-        contentDescription = description,
-        contentScale = ContentScale.Crop,
-        modifier = transition
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(10.dp))
+    Box(
+        transition.aspectRatio(1f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(role = Role.Button, onClick = onClick),
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        if (attempt < models.size) {
+            AsyncImage(
+                model = models[attempt],
+                contentDescription = description,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onError = { if (attempt < models.size) attempt++ },
+            )
+        } else {
+            Icon(painterResource(R.drawable.symbol_photo_library), description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -402,15 +422,17 @@ private fun FullScreenViewer(
             val panAnim = remember(item.id) { Animatable(Offset.Zero, Offset.VectorConverter) }
             val pageScope = rememberCoroutineScope()
             val isCurrent = page == pagerState.currentPage
-            val local by produceState<File?>(null, item.sha256, item.mime, item.status) {
-                value = withContext(Dispatchers.IO) { localFile(ctx, item.sha256, item.mime) }
-            }
-            val model = remember(item, local) { imageModel(ctx, item, local, preferFull = true) }
+            val local by screenshotFile(ctx, item)
+            var retry by remember(item.id) { mutableIntStateOf(0) }
+            val models = remember(item, local, retry) { imageModels(ctx, item, local, preferFull = true, retry = retry) }
+            var attempt by remember(models) { mutableIntStateOf(0) }
             val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
-            AsyncImage(
-                model = model,
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AsyncImage(
+                model = models.getOrNull(attempt),
                 contentDescription = description,
                 contentScale = ContentScale.Fit,
+                onError = { if (attempt < models.size) attempt++ },
                 modifier = imageTransition(item)
                     .fillMaxSize()
                     .pointerInput(item.id) {
@@ -579,7 +601,14 @@ private fun FullScreenViewer(
                         translationX = panAnim.value.x
                         translationY = panAnim.value.y + progress * size.height
                     },
-            )
+                )
+                if (attempt >= models.size) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Image unavailable", color = Color.White)
+                        Button(onClick = { retry++ }) { Text("Try again") }
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(visible = controlsVisible, modifier = Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {

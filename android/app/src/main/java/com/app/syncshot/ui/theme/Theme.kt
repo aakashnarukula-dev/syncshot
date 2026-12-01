@@ -62,8 +62,8 @@ private val Dark = darkColorScheme(
 )
 
 enum class Appearance { System, Light, Dark }
-internal data class ThemeChoice(val mode: Appearance, val select: (Appearance, Offset) -> Unit)
-internal val LocalThemeChoice = staticCompositionLocalOf { ThemeChoice(Appearance.System) { _, _ -> } }
+internal data class ThemeChoice(val mode: Appearance, val dark: Boolean, val select: (Appearance, Offset) -> Unit)
+internal val LocalThemeChoice = staticCompositionLocalOf { ThemeChoice(Appearance.System, false) { _, _ -> } }
 
 // Only the old pixels are overlaid. The live screen keeps its composition, focus and input.
 private tailrec fun Context.activity(): Activity? = when (this) {
@@ -153,7 +153,7 @@ fun SsxTheme(content: @Composable () -> Unit) {
         }
     }
     val choice = remember(mode, systemDark, reveal) {
-        ThemeChoice(mode) { next, origin ->
+        ThemeChoice(mode, dark) { next, origin ->
             reveal.change(origin, isDark(next) != isDark(mode)) {
                 mode = next
                 prefs.edit().putString("mode", next.name).apply()

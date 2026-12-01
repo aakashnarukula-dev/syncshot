@@ -7,6 +7,9 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /**
  * Canonical names for full-resolution image cache files.
@@ -18,6 +21,23 @@ import java.util.Locale
  */
 object ImageFiles {
     const val MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+    private val receivedWrites = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val receivedChanges = receivedWrites.asSharedFlow()
+
+    fun cacheReceived(ctx: Context, sha: String, mime: String, bytes: ByteArray): File {
+        val target = receivedFile(ctx, sha, mime)
+        if (target.length() > 0) return target
+        val staging = File.createTempFile("syncshot-", ".download", target.parentFile)
+        try {
+            staging.writeBytes(bytes)
+            check(staging.renameTo(target)) { "Could not publish local screenshot" }
+        } finally {
+            staging.delete()
+        }
+        receivedWrites.tryEmit(sha)
+        return target
+    }
 
     fun readUpload(ctx: Context, uri: Uri): ByteArray =
         ctx.contentResolver.openInputStream(uri)?.use { readUpload(it) }

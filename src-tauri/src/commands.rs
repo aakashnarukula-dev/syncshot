@@ -1036,6 +1036,7 @@ pub fn build_editor_window(
         WebviewUrl::App("?editor=__pending__".into()),
     )
     .inner_size(900.0, 700.0)
+    .min_inner_size(260.0, 220.0)
     .decorations(true)
     .title_bar_style(TitleBarStyle::Overlay)
     .hidden_title(true)
@@ -1442,6 +1443,50 @@ pub async fn read_image_bytes(path: String) -> Result<tauri::ipc::Response, Stri
     })
     .await
     .map_err(|e| format!("Read task failed: {}", e))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Read a dropped image without changing the original on disk.
+#[tauri::command]
+pub async fn read_dropped_image(path: String) -> Result<tauri::ipc::Response, String> {
+    use crate::image::{detect_image_kind, screenshot_thumbnail_bytes, ImageKind};
+    use std::io::Read;
+
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        const LIMIT: u64 = 25 * 1024 * 1024;
+        let metadata = fs::metadata(&path).map_err(|_| "Could not open dropped image")?;
+        if !metadata.is_file() {
+            return Err("Drop an image file".to_string());
+        }
+        if metadata.len() > LIMIT {
+            return Err("Image must be 25 MB or smaller".to_string());
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&path)
+            .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+            .map_err(|_| "Could not read dropped image")?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Image must be 25 MB or smaller".to_string());
+        }
+        match detect_image_kind(&bytes) {
+            Some(ImageKind::Png | ImageKind::Jpeg | ImageKind::Gif | ImageKind::Webp) => Ok(bytes),
+            kind => {
+                let extension = Path::new(&path).extension().and_then(|ext| ext.to_str())
+                    .unwrap_or_default().to_ascii_lowercase();
+                if kind != Some(ImageKind::Heic) && !matches!(extension.as_str(), "avif" | "heic" | "heif" | "tif" | "tiff" | "bmp") {
+                    return Err("Drop a PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, or BMP image".to_string());
+                }
+                let normalized = screenshot_thumbnail_bytes(&path, 6144)
+                    .map_err(|_| "Could not decode dropped image")?;
+                if normalized.len() as u64 > LIMIT {
+                    return Err("Image must be 25 MB or smaller after conversion".to_string());
+                }
+                Ok(normalized)
+            }
+        }
+    })
+    .await
+    .map_err(|_| "Could not read dropped image")??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
