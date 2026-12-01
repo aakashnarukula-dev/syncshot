@@ -15,4 +15,12 @@ class GalleryGestureTest {
         assertFalse(completedGestureIsTap(maxPointers = 1, maxTravel = 9f, touchSlop = 8f))
         assertFalse(completedGestureIsTap(maxPointers = 2, maxTravel = 0f, touchSlop = 8f))
     }
+    @Test
+    fun verticalViewerDragLeavesHorizontalSwipesToPager() {
+        assertFalse(startsVerticalDrag(30f, 10f, 8f))
+        assertFalse(startsVerticalDrag(8f, 9f, 8f))
+        assertFalse(startsVerticalDrag(1f, 6f, 8f))
+        assertTrue(startsVerticalDrag(10f, 20f, 8f))
+        assertTrue(startsVerticalDrag(10f, -20f, 8f))
+    }
 }

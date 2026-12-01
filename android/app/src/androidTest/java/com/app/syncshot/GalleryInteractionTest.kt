@@ -41,6 +41,9 @@ class GalleryInteractionTest {
             val tile = hasContentDescription("Test phone", substring = true)
             ui.waitUntil(15000) { ui.onAllNodes(tile).fetchSemanticsNodes().isNotEmpty() }
             ui.onNode(tile).performClick()
+            ui.onNodeWithContentDescription("Screenshot details").performClick()
+            ui.onNodeWithText("16 × 16 pixels").assertIsDisplayed()
+            ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
             ui.onNodeWithText("Save").performClick()
             ui.waitUntil(15000) {
                 ctx.contentResolver.query(collection, arrayOf(MediaStore.Images.Media._ID), nameQuery, arrayOf(file.name), null)?.use { it.moveToFirst() } == true
@@ -54,7 +57,7 @@ class GalleryInteractionTest {
             ui.onNodeWithContentDescription("Upload screenshot").assertIsDisplayed()
         } finally {
             ctx.contentResolver.delete(collection, nameQuery, arrayOf(file.name))
-            runBlocking { dao.deleteById(id) }
+            runBlocking { dao.deleteImage(owner, id, id) }
             file.delete()
         }
     }

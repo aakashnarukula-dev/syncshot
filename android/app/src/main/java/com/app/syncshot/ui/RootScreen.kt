@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -27,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -49,10 +47,7 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
     val screenState = rememberSaveableStateHolder()
     var tab by rememberSaveable(owner) { mutableStateOf(0) }
     var showProfile by rememberSaveable(owner) { mutableStateOf(false) }
-    // GalleryScreen raises this when an image is opened; chrome hides while true.
-    var viewerOpen by remember { mutableStateOf(false) }
-
-    BackHandler(!showProfile && !viewerOpen && tab == 1) { tab = 0 }
+    BackHandler(!showProfile && tab == 1) { tab = 0 }
 
     // The header's upload action: import an image and publish it as a screenshot
     // (same behavior the old gallery "+" had — only the glyph changed).
@@ -87,29 +82,30 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
         }
     }
 
+    val header: @Composable () -> Unit = {
+        AppHeader(
+            onUpload = {
+                pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onProfile = { showProfile = true },
+        )
+    }
+    val navigation: @Composable () -> Unit = { LibraryNavigation(tab) { tab = it } }
     Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
             if (showProfile) {
                 ProfileScreen(onSignedOut = onSignedOut, onBack = { showProfile = false })
             } else {
-                Column(Modifier.fillMaxSize()) {
-                    if (!viewerOpen) {
-                        AppHeader(
-                            onUpload = {
-                                pickMedia.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            onProfile = { showProfile = true },
-                        )
-                    }
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
-                        screenState.SaveableStateProvider(tab) {
-                            if (tab == 0) GalleryScreen(owner, onViewerOpenChange = { viewerOpen = it })
-                            else ClipboardScreen(embedded = true)
+                screenState.SaveableStateProvider(tab) {
+                    if (tab == 0) {
+                        GalleryScreen(owner, header, navigation)
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            header()
+                            Box(Modifier.weight(1f)) { ClipboardScreen(embedded = true) }
+                            navigation()
                         }
                     }
-                    if (!viewerOpen) LibraryNavigation(tab) { tab = it }
                 }
             }
         }

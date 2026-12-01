@@ -53,7 +53,7 @@ export default function Home() {
             <a href="/download/android" className="inline-flex items-center justify-center gap-2 rounded-full border border-neutral-600 bg-card px-6 py-3"><Download className="size-4"/>Android · APK</a>
           </div>
         </div>
-        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.37 for Apple Silicon · Android 2.0.16 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
+        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.37 for Apple Silicon · Android 2.0.17 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
         <p className="mt-2 text-sm leading-6 text-neutral-400">Using Android 2.0.14 or earlier? Open the Android download once and install over your current copy to keep your library. Future updates appear in SyncShot.</p>
       </section>
       <section id="faq" className="mx-auto max-w-3xl px-6 py-24"><h2 className="mb-10 text-balance text-center text-4xl font-semibold">A few things to know.</h2>{[

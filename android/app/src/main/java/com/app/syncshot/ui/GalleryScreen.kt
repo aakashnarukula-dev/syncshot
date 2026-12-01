@@ -5,13 +5,18 @@ import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
 import androidx.paging.LoadState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,13 +37,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,12 +57,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +78,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +100,6 @@ import androidx.paging.PagingConfig
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import coil.compose.AsyncImage
-import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import android.content.Context
 import android.content.Intent
@@ -102,9 +108,7 @@ import com.app.syncshot.data.ImageFiles
 import com.app.syncshot.data.ScreenshotPaging
 import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.data.db.ScreenshotEntity
-import com.app.syncshot.sync.SyncService
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,58 +127,35 @@ private fun screenshotLabel(ctx: Context, item: ScreenshotEntity): String {
 private fun localFile(ctx: Context, sha: String, mime: String): File? =
     ImageFiles.findReceivedFile(ctx, sha, mime) ?: ImageFiles.findSharedFile(ctx, sha, mime)
 
-/** Best available source for a tile/viewer: local file first, then the Storage
- *  thumb, then the full. Returns null only while the upload still lags (no thumb,
- *  no full, no local) — the tile shows a spinner and re-binds when the doc flips
- *  to status "thumb"/"full" (Room upsert → Paging invalidation → recompose). */
+/** Grid never fetches originals. Viewer upgrades the displayed thumbnail in place. */
 private fun imageModel(
     ctx: Context,
     item: ScreenshotEntity,
     local: File?,
     preferFull: Boolean,
-    thumbOnly: Boolean = false,
-    targetSizePx: Int? = null,
 ): ImageRequest? {
-    val b = ImageRequest.Builder(ctx).crossfade(true)
-    // Grid cells are tiny; cap the decode so Coil never builds a full-res bitmap
-    // for a thumbnail (saves memory + decode time). Viewer leaves this null for
-    // full resolution so pinch-zoom stays sharp.
-    if (targetSizePx != null) b.size(targetSizePx)
+    val full = item.fullPath.takeIf { item.status == "full" }
+    val path = if (preferFull) full ?: item.thumbPath else item.thumbPath
+    val cacheKey = "${item.deviceUid}:${item.sha256}"
+    val builder = ImageRequest.Builder(ctx)
+    if (preferFull) {
+        builder.crossfade(140).placeholderMemoryCacheKey("$cacheKey:thumb")
+    } else {
+        builder.size(384)
+    }
     if (local != null) {
-        return b.data(local).memoryCacheKey("${item.sha256}:l").diskCacheKey("${item.sha256}:l").build()
+        return builder.data(local).memoryCacheKey(
+            if (preferFull) "$cacheKey:local-full" else "$cacheKey:thumb"
+        ).build()
     }
-    val availableFull = item.fullPath.takeIf { item.status == "full" }
-    val first = if (preferFull) availableFull else item.thumbPath
-    val second = if (preferFull) item.thumbPath else availableFull
-    val suffix = if (preferFull) ":f" else ":t"
-    if (!first.isNullOrBlank()) {
-        val rb = b.data(FirebaseRepo.storageRef(first)).memoryCacheKey("${item.sha256}$suffix")
-            .diskCacheKey("${item.sha256}$suffix")
-        // Viewer (preferFull) requests the full image, which isn't cached yet when
-        // there's no local file → it would download over a black screen. Point it at
-        // the thumb the grid tile already cached so it paints instantly (upscaled for
-        // a split second) and crossfades to full. Falls back to the ":any" key the
-        // grid uses when a shot only has a full (no thumb) blob.
-        if (preferFull) {
-            val ph = if (!item.thumbPath.isNullOrBlank()) "${item.sha256}:t" else "${item.sha256}:any"
-            rb.placeholderMemoryCacheKey(ph)
-        }
-        return rb.build()
-    }
-    // Grid tiles must NEVER download the full image (up to 64MB) into a small cell.
-    // If there's no thumb (and no local file) yet, return null so the tile stays a
-    // placeholder and re-binds once the thumb blob lands (doc flips → Paging
-    // invalidation → recompose), instead of pulling the full PNG over the network.
-    if (thumbOnly) return null
-    if (!second.isNullOrBlank())
-        return b.data(FirebaseRepo.storageRef(second)).memoryCacheKey("${item.sha256}:any")
-            .diskCacheKey("${item.sha256}:any").build()
-    return null
+    if (path.isNullOrBlank()) return null
+    val key = if (preferFull && full != null) "$cacheKey:full" else "$cacheKey:thumb"
+    return builder.data(FirebaseRepo.storageRef(path)).memoryCacheKey(key).diskCacheKey(key).build()
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
-fun GalleryScreen(owner: String, onViewerOpenChange: (Boolean) -> Unit) {
+fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Composable () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val pager = remember(owner) {
@@ -183,18 +164,12 @@ fun GalleryScreen(owner: String, onViewerOpenChange: (Boolean) -> Unit) {
         }
     }
     val shots = pager.flow.collectAsLazyPagingItems()
+    var viewing by rememberSaveable(owner) { mutableStateOf(false) }
+    // Keep the last page identifiable throughout the return animation.
     var selected by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     var refreshing by remember { mutableStateOf(false) }
-    // Extra bottom space so the last row can scroll clear of the gesture inset.
-    val bottomClearance = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    // Keep the host (RootScreen) in sync so it can hide the bottom nav while the
-    // image viewer is open.
-    LaunchedEffect(selected) { onViewerOpenChange(selected != null) }
-
-    // Lazy-load: each time the user scrolls into the last rows, pull the next
-    // Firestore page (SyncService grows the listener; Room/Paging picks it up).
     LaunchedEffect(gridState) {
         snapshotFlow {
             val info = gridState.layoutInfo
@@ -204,162 +179,175 @@ fun GalleryScreen(owner: String, onViewerOpenChange: (Boolean) -> Unit) {
         }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) ScreenshotPaging.loadMore() }
     }
 
-    AnimatedContent(
-        targetState = selected != null,
-        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) },
-        label = "viewer",
-    ) { viewing ->
-        if (!viewing) {
-                PullToRefreshBox(
-                    isRefreshing = refreshing,
-                    onRefresh = {
-                        refreshing = true
-                        ScreenshotPaging.reset()
-                        scope.launch {
-                            try {
-                                com.app.syncshot.data.PreviewRepair.removeMissing(ctx)
-                                shots.refresh()
-                            } finally { refreshing = false }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Adaptive(110.dp),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp + bottomClearance,
-                        ),
+    SharedTransitionLayout(Modifier.fillMaxSize()) {
+        val shared = this
+        AnimatedContent(
+            targetState = viewing,
+            transitionSpec = {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(160))
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "screenshot preview",
+        ) { showViewer ->
+            val visibility = this
+            if (!showViewer) {
+                Column(Modifier.fillMaxSize()) {
+                    header()
+                    PullToRefreshBox(
+                        isRefreshing = refreshing,
+                        onRefresh = {
+                            refreshing = true
+                            ScreenshotPaging.reset()
+                            scope.launch {
+                                try {
+                                    com.app.syncshot.data.PreviewRepair.removeMissing(ctx)
+                                    shots.refresh()
+                                } finally { refreshing = false }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
                     ) {
-                        if (shots.itemCount == 0 && shots.loadState.refresh is LoadState.Loading) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                            }
-                        } else if (shots.loadState.refresh is LoadState.Error) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                TextButton(onClick = { shots.retry() }) { Text("Could not load screenshots. Try again") }
-                            }
-                        } else if (shots.itemCount == 0) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    Modifier.fillMaxWidth().padding(top = 80.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "No screenshots yet.\nTake one on this phone or your Mac.",
-                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Adaptive(112.dp),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (shots.itemCount == 0) {
+                                item(span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
+                                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                        when (shots.loadState.refresh) {
+                                            is LoadState.Loading -> CircularProgressIndicator()
+                                            is LoadState.Error -> TextButton(onClick = shots::retry) {
+                                                Text("Could not load screenshots. Try again")
+                                            }
+                                            else -> Text(
+                                                "No screenshots yet.\nTake one on this phone or your Mac.",
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        } else {
-                            items(count = shots.itemCount, key = shots.itemKey { it.id }) { index ->
+                            items(count = shots.itemCount, key = shots.itemKey { it.id }, contentType = { "screenshot" }) { index ->
                                 val item = shots[index] ?: return@items
-                                GalleryTile(ctx = ctx, item = item, onClick = { selected = item.id })
+                                val transition = with(shared) {
+                                    Modifier.sharedBounds(rememberSharedContentState(item.id), visibility)
+                                }
+                                GalleryTile(ctx, item, transition) {
+                                    selected = item.id
+                                    viewing = true
+                                }
                             }
                         }
                     }
+                    navigation()
                 }
-        } else {
-            val id = selected ?: return@AnimatedContent
-            val loaded = shots.itemSnapshotList.items
-            val index = loaded.indexOfFirst { it.id == id }
-            if (index >= 0) {
-                FullScreenViewer(loaded, index, onPage = { selected = it }, onClose = { selected = null })
             } else {
-                // Rotation or paging eviction can remove the selected page from memory.
-                // Resolve the same row before allowing actions on another image.
-                var entry by remember(owner, id) { mutableStateOf<ScreenshotEntity?>(null) }
-                LaunchedEffect(owner, id) {
-                    entry = AppDb.get(ctx).screenshots().byId(owner, id)
-                    if (entry == null) selected = null
+                val id = selected ?: return@AnimatedContent
+                val loaded = shots.itemSnapshotList.items
+                val index = loaded.indexOfFirst { it.id == id }
+                var restored by remember(owner, id) { mutableStateOf<ScreenshotEntity?>(null) }
+                if (index < 0) {
+                    LaunchedEffect(owner, id) {
+                        restored = AppDb.get(ctx).screenshots().byId(owner, id)
+                        if (restored == null) viewing = false
+                    }
                 }
-                entry?.let { FullScreenViewer(listOf(it), 0, onPage = {}, onClose = { selected = null }) }
+                val displayed = if (index >= 0) loaded else listOfNotNull(restored)
+                FullScreenViewer(
+                    items = displayed,
+                    startIndex = index.coerceAtLeast(0),
+                    selectedId = id,
+                    onPage = { selected = it },
+                    onClose = { viewing = false },
+                    onNearEnd = {
+                        if (shots.itemCount > 0) shots[shots.itemCount - 1]
+                        ScreenshotPaging.loadMore()
+                    },
+                    imageTransition = { item ->
+                        if (item.id == selected) with(shared) {
+                            Modifier.sharedBounds(rememberSharedContentState(item.id), visibility)
+                        } else Modifier
+                    },
+                )
             }
         }
     }
 }
 
-/** One grid tile. Shows a brief loading spinner over the surface until the image
- *  resolves, so a just-captured shot never sits as a dead grey placeholder. */
 @Composable
-private fun GalleryTile(ctx: Context, item: ScreenshotEntity, onClick: () -> Unit) {
-    // Prefer the local file. If it isn't there yet (a synced shot still downloading,
-    // or a just-captured one mid-write), keep checking briefly so the tile switches
-    // to the local image rather than staying stuck on a slow/missing network thumb.
-    val local by produceState<File?>(
-        localFile(ctx, item.sha256, item.mime), item.id, item.mime, item.thumbPath, item.fullPath,
-    ) {
-        if (value == null) repeat(12) {
-            delay(500)
-            localFile(ctx, item.sha256, item.mime)?.let { value = it; return@produceState }
-        }
+private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifier, onClick: () -> Unit) {
+    val local by produceState<File?>(null, item.sha256, item.mime, item.status) {
+        value = withContext(Dispatchers.IO) { localFile(ctx, item.sha256, item.mime) }
     }
-    val model = remember(item.id, item.thumbPath, item.fullPath, local) {
-        // Grid: thumb (or local) only — never the full image — decoded small.
-        imageModel(ctx, item, local, preferFull = false, thumbOnly = true, targetSizePx = 384)
-    }
-    // Spinner only for a short cold start. A fresh phone screenshot already has
-    // a local cached file behind this tile; keeping the progress ring up until
-    // every cloud/thumb state settles makes the image feel stuck even though the
-    // bitmap is visible. Hide quickly for local/optimistic rows and never spin
-    // forever on slow Storage refs.
-    var loading by remember(item.id, item.thumbPath, item.fullPath, local) { mutableStateOf(model != null) }
-    LaunchedEffect(item.id, item.status, local, model) {
-        val maxSpinnerMs = if (local != null || item.status == "local") 250L else 900L
-        delay(maxSpinnerMs)
-        loading = false
-    }
-    Box(
-        Modifier
-            .padding(4.dp)
+    val model = remember(item, local) { imageModel(ctx, item, local, preferFull = false) }
+    val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
+    AsyncImage(
+        model = model,
+        contentDescription = description,
+        contentScale = ContentScale.Crop,
+        modifier = transition
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(role = Role.Button, onClick = onClick),
-    ) {
-        AsyncImage(
-            model = model,
-            contentDescription = screenshotLabel(ctx, item),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-            onState = { state ->
-                loading = state is AsyncImagePainter.State.Loading ||
-                    state is AsyncImagePainter.State.Empty && model != null
-            },
-        )
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.align(Alignment.Center).size(22.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullScreenViewer(
     items: List<ScreenshotEntity>,
     startIndex: Int,
+    selectedId: String,
     onPage: (String) -> Unit,
     onClose: () -> Unit,
+    onNearEnd: () -> Unit,
+    imageTransition: @Composable (ScreenshotEntity) -> Modifier,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     if (items.isEmpty()) return
     val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, items.size - 1)) { items.size }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
-    var dismissY by remember { mutableFloatStateOf(0f) }
-    val bgAlpha = (1f - (abs(dismissY) / 1200f)).coerceIn(0f, 1f)
-    val current = items.getOrNull(pagerState.currentPage)
-    LaunchedEffect(pagerState.settledPage, items) {
-        items.getOrNull(pagerState.settledPage)?.let { onPage(it.id) }
+    var dismissProgress by remember { mutableFloatStateOf(0f) }
+    val bgAlpha = 1f - dismissProgress.coerceIn(0f, 0.8f)
+    var controlsVisible by remember { mutableStateOf(true) }
+    var showDetails by remember { mutableStateOf(false) }
+    val current = items.getOrNull(pagerState.settledPage)?.takeIf { it.id == selectedId }
+        ?: items.firstOrNull { it.id == selectedId }
+    val latestItems by rememberUpdatedState(items)
+    val currentClose by rememberUpdatedState(onClose)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            latestItems.getOrNull(page)?.let { onPage(it.id) }
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, items.size) {
+        if (pagerState.settledPage >= items.lastIndex - 4) onNearEnd()
     }
     var confirmDelete by remember { mutableStateOf<ScreenshotEntity?>(null) }
 
-    BackHandler { onClose() }
+    BackHandler {
+        if (showDetails) showDetails = false else onClose()
+    }
+
+    if (showDetails && current != null) {
+        ModalBottomSheet(onDismissRequest = { showDetails = false }) {
+            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Screenshot details", style = MaterialTheme.typography.titleLarge)
+                Text(screenshotLabel(ctx, current), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (current.width > 0 && current.height > 0) {
+                    Text("${current.width} × ${current.height} pixels")
+                }
+                if (current.bytes > 0) Text(android.text.format.Formatter.formatFileSize(ctx, current.bytes.toLong()))
+            }
+        }
+    }
 
     confirmDelete?.let { deleting -> AlertDialog(
         onDismissRequest = { confirmDelete = null },
@@ -373,6 +361,7 @@ private fun FullScreenViewer(
                     val ok = withContext(Dispatchers.IO) {
                         runCatching { ImageActions.deleteEverywhere(ctx, item) }.isSuccess
                     }
+                    if (ok) onClose()
                     Toast.makeText(
                         ctx,
                         if (ok) "Deleted" else "Delete failed",
@@ -406,7 +395,8 @@ private fun FullScreenViewer(
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = bgAlpha))) {
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = pagerScrollEnabled,
+            userScrollEnabled = pagerScrollEnabled && dismissProgress == 0f,
+            beyondViewportPageCount = 0,
             key = { items[it].id },
             modifier = Modifier.fillMaxSize(),
         ) { page ->
@@ -414,24 +404,18 @@ private fun FullScreenViewer(
             val scaleAnim = remember(item.id) { Animatable(1f) }
             val panAnim = remember(item.id) { Animatable(Offset.Zero, Offset.VectorConverter) }
             val pageScope = rememberCoroutineScope()
-            val scale = scaleAnim.value
-            val pan = panAnim.value
             val isCurrent = page == pagerState.currentPage
-            val model = remember(item.id, item.thumbPath, item.fullPath, item.status) {
-                imageModel(ctx, item, localFile(ctx, item.sha256, item.mime), preferFull = true)
+            val local by produceState<File?>(null, item.sha256, item.mime, item.status) {
+                value = withContext(Dispatchers.IO) { localFile(ctx, item.sha256, item.mime) }
             }
+            val model = remember(item, local) { imageModel(ctx, item, local, preferFull = true) }
+            val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
             AsyncImage(
                 model = model,
-                contentDescription = screenshotLabel(ctx, item),
+                contentDescription = description,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
+                modifier = imageTransition(item)
                     .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = pan.x
-                        translationY = pan.y + (if (isCurrent) dismissY else 0f)
-                    }
                     .pointerInput(item.id) {
                         // ONE unified pointer pipeline so a double-tap is detected
                         // reliably regardless of current zoom level. The previous design
@@ -442,6 +426,19 @@ private fun FullScreenViewer(
                         // swipe-dismiss AND tap-counting all live in the same loop.
                         val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
                         val slop = viewConfiguration.touchSlop
+
+                        fun clampPan(value: Offset, scale: Float): Offset {
+                            val fitted = ContentScale.Fit.computeScaleFactor(
+                                androidx.compose.ui.geometry.Size(item.width.coerceAtLeast(1).toFloat(), item.height.coerceAtLeast(1).toFloat()),
+                                androidx.compose.ui.geometry.Size(size.width.toFloat(), size.height.toFloat()),
+                            ).scaleX
+                            val maxX = ((item.width * fitted * scale - size.width) / 2f).coerceAtLeast(0f)
+                            val maxY = ((item.height * fitted * scale - size.height) / 2f).coerceAtLeast(0f)
+                            return Offset(
+                                value.x.coerceIn(-maxX, maxX),
+                                value.y.coerceIn(-maxY, maxY),
+                            )
+                        }
 
                         // Animate a double-tap toward the tapped point (zoom in) or back
                         // to fit (zoom out), depending on current scale.
@@ -459,36 +456,24 @@ private fun FullScreenViewer(
                                 val cy = size.height / 2f
                                 val rawX = (1f - target) * (tapOffset.x - cx)
                                 val rawY = (1f - target) * (tapOffset.y - cy)
-                                val maxX = (size.width * (target - 1f)) / 2f
-                                val maxY = (size.height * (target - 1f)) / 2f
-                                val target2 = Offset(
-                                    rawX.coerceIn(-maxX, maxX),
-                                    rawY.coerceIn(-maxY, maxY),
-                                )
+                                val target2 = clampPan(Offset(rawX, rawY), target)
                                 pagerScrollEnabled = false
                                 pageScope.launch { scaleAnim.animateTo(target, tween(220)) }
                                 pageScope.launch { panAnim.animateTo(target2, tween(220)) }
                             }
                         }
 
-                        fun clampPan(value: Offset, scale: Float): Offset {
-                            if (scale <= 1f) return Offset.Zero
-                            val maxX = (size.width * (scale - 1f)) / 2f
-                            val maxY = (size.height * (scale - 1f)) / 2f
-                            return Offset(
-                                value.x.coerceIn(-maxX, maxX),
-                                value.y.coerceIn(-maxY, maxY),
-                            )
-                        }
-
                         var lastTapUptime = 0L
                         var lastTapPos = Offset.Zero
-                        val zoomPanGain = 3.25f
+                        val dismissalThreshold = 96.dp.toPx()
+                        var dismissDistance = 0f
+                        var tapJob: kotlinx.coroutines.Job? = null
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var maxPointers = 1
                             var moved = false
                             var maxTravel = 0f
+                            var verticalDrag = false
                             var event: PointerEvent
                             do {
                                 event = awaitPointerEvent()
@@ -510,7 +495,11 @@ private fun FullScreenViewer(
                                 if (zoom != 1f) {
                                     val oldScale = scaleAnim.value
                                     val next = (oldScale * zoom).coerceIn(1f, 4f)
-                                    val centeredPan = if (oldScale > 0f) panAnim.value * (next / oldScale) else panAnim.value
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    val anchor = centroid - Offset(size.width / 2f, size.height / 2f)
+                                    val centeredPan = anchor + (panAnim.value - anchor) * (next / oldScale)
+                                    dismissDistance = 0f
+                                    dismissProgress = 0f
                                     pageScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                         scaleAnim.snapTo(next)
                                     }
@@ -521,13 +510,19 @@ private fun FullScreenViewer(
                                     moved = true
                                 }
                                 if (scaleAnim.value > 1f) {
-                                    val next = clampPan(panAnim.value + panChange * zoomPanGain, scaleAnim.value)
+                                    val next = clampPan(panAnim.value + panChange, scaleAnim.value)
                                     pageScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                         panAnim.snapTo(next)
                                     }
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                } else if (abs(panChange.y) > abs(panChange.x)) {
-                                    dismissY += panChange.y
+                                } else if (maxPointers == 1 && primary != null && (verticalDrag || !primary.isConsumed)) {
+                                    val total = primary.position - down.position
+                                    verticalDrag = verticalDrag || startsVerticalDrag(total.x, total.y, slop)
+                                    if (verticalDrag) {
+                                        dismissDistance = total.y
+                                        dismissProgress = (total.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
                                 }
                             } while (event.changes.any { it.pressed })
 
@@ -536,11 +531,20 @@ private fun FullScreenViewer(
                                     panAnim.snapTo(Offset.Zero)
                                 }
                                 pagerScrollEnabled = true
-                                if (dismissY > 300f) {
-                                    onClose()
+                                val distance = dismissDistance
+                                dismissDistance = 0f
+                                if (verticalDrag && distance > dismissalThreshold) {
+                                    currentClose()
                                     return@awaitEachGesture
-                                } else {
-                                    dismissY = 0f
+                                }
+                                if (dismissProgress > 0f) pageScope.launch {
+                                    animate(dismissProgress, 0f, animationSpec = tween(160)) { value, _ ->
+                                        dismissProgress = value
+                                    }
+                                }
+                                if (verticalDrag && distance < -dismissalThreshold) {
+                                    showDetails = true
+                                    return@awaitEachGesture
                                 }
                             }
 
@@ -550,74 +554,96 @@ private fun FullScreenViewer(
                                 val up = event.changes.firstOrNull() ?: down
                                 val now = up.uptimeMillis
                                 val pos = up.position
-                                if (now - lastTapUptime <= doubleTapTimeout &&
+                                if (lastTapUptime != 0L && now - lastTapUptime <= doubleTapTimeout &&
                                     (pos - lastTapPos).getDistance() <= slop * 4
                                 ) {
+                                    tapJob?.cancel()
                                     toggleZoom(pos)
                                     lastTapUptime = 0L
                                 } else {
                                     lastTapUptime = now
                                     lastTapPos = pos
+                                    tapJob?.cancel()
+                                    tapJob = pageScope.launch {
+                                        kotlinx.coroutines.delay(doubleTapTimeout)
+                                        controlsVisible = !controlsVisible
+                                    }
                                 }
                             } else {
+                                tapJob?.cancel()
                                 lastTapUptime = 0L
                             }
                         }
+                    }
+                    .graphicsLayer {
+                        val progress = if (isCurrent) dismissProgress else 0f
+                        scaleX = scaleAnim.value * (1f - progress * 0.25f)
+                        scaleY = scaleX
+                        translationX = panAnim.value.x
+                        translationY = panAnim.value.y + progress * size.height
                     },
             )
         }
 
-        Row(
-            Modifier.fillMaxWidth().align(Alignment.TopStart).statusBarsPadding().padding(8.dp),
-        ) {
-            PressIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClose)
+        AnimatedVisibility(visible = controlsVisible, modifier = Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)
+                    .graphicsLayer { alpha = bgAlpha },
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                PressIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClose)
+                PressIcon(Icons.Rounded.Info, "Screenshot details") { showDetails = true }
+            }
         }
 
-        // Google-Photos-style bottom action bar; fades out with the
-        // swipe-to-dismiss backdrop.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .graphicsLayer { alpha = bgAlpha }
-                .navigationBarsPadding()
-                .padding(bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            BottomAction(Icons.Rounded.ContentCopy, "Copy") {
-                val item = current ?: return@BottomAction
-                scope.launch {
-                    val result = runCatching {
-                        val file = withContext(Dispatchers.IO) {
-                            ImageActions.ensureFile(ctx, item.sha256, item.fullPath.takeIf { item.status == "full" }, item.mime)
+        AnimatedVisibility(visible = controlsVisible, modifier = Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Surface(
+                    modifier = Modifier.widthIn(max = 420.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().graphicsLayer { alpha = bgAlpha }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        BottomAction(Icons.Rounded.ContentCopy, "Copy") {
+                            val item = current ?: return@BottomAction
+                            scope.launch {
+                                val result = runCatching {
+                                    val file = withContext(Dispatchers.IO) {
+                                        ImageActions.ensureFile(ctx, item.sha256, item.fullPath.takeIf { item.status == "full" }, item.mime)
+                                    }
+                                    check(FirebaseRepo.uid == item.deviceUid) { "Account changed" }
+                                    ImageActions.copy(ctx, file)
+                                }
+                                Toast.makeText(ctx, result.fold({ "Copied to clipboard" }, { it.message ?: "Copy failed" }), Toast.LENGTH_SHORT).show()
+                            }
                         }
-                        check(FirebaseRepo.uid == item.deviceUid) { "Account changed" }
-                        ImageActions.copy(ctx, file)
+                        BottomAction(Icons.Rounded.Share, "Share") {
+                            val item = current ?: return@BottomAction
+                            val path = item.fullPath.takeIf { item.status == "full" }
+                            scope.launch(Dispatchers.Main.immediate) {
+                                val f = withContext(Dispatchers.IO) {
+                                    runCatching { ImageActions.ensureFile(ctx, item.sha256, path, item.mime) }.getOrNull()
+                                }
+                                if (f != null) ImageActions.share(ctx, f)
+                                else Toast.makeText(ctx, if (path == null) "Original is still uploading. Try again shortly." else "Couldn't load image", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        BottomAction(Icons.Rounded.Download, "Save") {
+                            val item = current ?: return@BottomAction
+                            if (android.os.Build.VERSION.SDK_INT <= 28 && ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                pendingSave = item.id
+                                writePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            } else save(item)
+                        }
+                        BottomAction(Icons.Outlined.Delete, "Delete") {
+                            confirmDelete = current
+                        }
                     }
-                    Toast.makeText(ctx, result.fold({ "Copied to clipboard" }, { it.message ?: "Copy failed" }), Toast.LENGTH_SHORT).show()
                 }
-            }
-            BottomAction(Icons.Rounded.Share, "Share") {
-                val item = current ?: return@BottomAction
-                val path = item.fullPath.takeIf { item.status == "full" }
-                scope.launch(Dispatchers.Main.immediate) {
-                    val f = withContext(Dispatchers.IO) {
-                        runCatching { ImageActions.ensureFile(ctx, item.sha256, path, item.mime) }.getOrNull()
-                    }
-                    if (f != null) ImageActions.share(ctx, f)
-                    else Toast.makeText(ctx, if (path == null) "Original is still uploading. Try again shortly." else "Couldn't load image", Toast.LENGTH_SHORT).show()
-                }
-            }
-            BottomAction(Icons.Rounded.Download, "Save") {
-                val item = current ?: return@BottomAction
-                if (android.os.Build.VERSION.SDK_INT <= 28 && ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    pendingSave = item.id
-                    writePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                } else save(item)
-            }
-            BottomAction(Icons.Outlined.Delete, "Delete") {
-                confirmDelete = current
             }
         }
     }
@@ -628,6 +654,9 @@ internal fun completedGestureIsTap(
     maxTravel: Float,
     touchSlop: Float,
 ): Boolean = maxPointers == 1 && maxTravel <= touchSlop
+
+internal fun startsVerticalDrag(x: Float, y: Float, touchSlop: Float): Boolean =
+    abs(y) > touchSlop && abs(y) > abs(x) * 1.25f
 
 @Composable
 private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) {
