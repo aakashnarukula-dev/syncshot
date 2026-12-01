@@ -6,36 +6,71 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 internal fun UpdateBanner(updates: AppUpdates, activity: Activity) {
     val state by updates.state.collectAsStateWithLifecycle()
-    val message = when (val current = state) {
-        is UpdateState.Downloading -> "Downloading SyncShot ${current.name}" + if (current.percent >= 0) " · ${current.percent}%" else "…"
-        is UpdateState.Ready -> "SyncShot ${current.release.name} is ready to install."
-        is UpdateState.Installing -> "Installing SyncShot ${current.release.name}…"
-        is UpdateState.Error -> current.message
+    UpdateBannerContent(
+        state = state,
+        onInstall = { updates.install(activity) },
+        onConfirm = { updates.confirmInstall(activity) },
+        onCheck = updates::check,
+    )
+}
+
+@Composable
+internal fun UpdateBannerContent(
+    state: UpdateState,
+    onInstall: () -> Unit,
+    onConfirm: () -> Unit,
+    onCheck: () -> Unit,
+) {
+    val (title, detail) = when (state) {
+        is UpdateState.Available -> "Update available" to "SyncShot ${state.release.name}"
+        is UpdateState.Downloading -> "Preparing update" to "SyncShot ${state.release.name}"
+        is UpdateState.Installing -> "Installing update" to "SyncShot ${state.release.name}"
+        is UpdateState.Confirming -> "Confirm update" to "Continue in Android’s installer."
+        is UpdateState.Error -> "Update couldn’t finish" to state.message
         else -> return
     }
     val colors = MaterialTheme.colorScheme
-    Surface(color = if (state is UpdateState.Error) colors.errorContainer else colors.secondaryContainer) {
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                when (state) {
-                    is UpdateState.Ready -> FilledTonalButton(onClick = { updates.install(activity) }) { Text("Install") }
-                    is UpdateState.Error -> TextButton(onClick = updates::check) { Text("Retry") }
-                    else -> Unit
-                }
+    val failed = state is UpdateState.Error
+    Surface(
+        modifier = Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.large,
+        color = if (failed) colors.errorContainer else colors.primaryContainer,
+        contentColor = if (failed) colors.onErrorContainer else colors.onPrimaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
+                Text(detail, style = MaterialTheme.typography.bodyMedium)
             }
-            val current = state
-            if (current is UpdateState.Downloading || current is UpdateState.Installing) {
-                Spacer(Modifier.height(6.dp))
-                if (current is UpdateState.Downloading && current.percent >= 0) {
-                    LinearProgressIndicator(progress = { current.percent.coerceIn(0, 100) / 100f }, modifier = Modifier.fillMaxWidth())
-                } else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            when (state) {
+                is UpdateState.Available -> Button(onClick = onInstall) { Text("Install") }
+                is UpdateState.Confirming -> Button(onClick = onConfirm) { Text("Continue") }
+                is UpdateState.Error -> Button(onClick = if (state.release == null) onCheck else onInstall) { Text("Retry") }
+                is UpdateState.Downloading -> {
+                    val size = Modifier.size(24.dp)
+                    if (state.percent >= 0) {
+                        CircularProgressIndicator(progress = { state.percent / 100f }, modifier = size, strokeWidth = 3.dp)
+                    } else {
+                        CircularProgressIndicator(modifier = size, strokeWidth = 3.dp)
+                    }
+                }
+                is UpdateState.Installing -> CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+                else -> Unit
             }
         }
     }
@@ -47,7 +82,8 @@ internal fun CheckForUpdates(updates: AppUpdates, modifier: Modifier = Modifier)
     OutlinedButton(
         onClick = updates::check,
         modifier = modifier,
-        enabled = state !is UpdateState.Checking && state !is UpdateState.Installing && state !is UpdateState.Downloading,
+        enabled = state !is UpdateState.Checking && state !is UpdateState.Installing &&
+            state !is UpdateState.Downloading && state !is UpdateState.Confirming,
     ) {
         Text(when (state) {
             UpdateState.Checking -> "Checking for updates…"

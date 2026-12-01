@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.*
 import com.app.syncshot.BuildConfig
+import com.app.syncshot.R
 import com.app.syncshot.SsxApp
 import com.app.syncshot.MainActivity
 import kotlinx.coroutines.*
@@ -29,10 +30,18 @@ internal sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
     data object Current : UpdateState
-    data class Downloading(val name: String, val percent: Int) : UpdateState
-    data class Ready(val release: UpdateRelease) : UpdateState
+    data class Available(val release: UpdateRelease) : UpdateState
+    data class Downloading(val release: UpdateRelease, val percent: Int) : UpdateState
     data class Installing(val release: UpdateRelease) : UpdateState
-    data class Error(val message: String) : UpdateState
+    data class Confirming(val release: UpdateRelease) : UpdateState
+    data class Error(val message: String, val release: UpdateRelease? = null) : UpdateState
+}
+
+internal fun installResult(release: UpdateRelease, status: Int): UpdateState = when (status) {
+    PackageInstaller.STATUS_SUCCESS -> UpdateState.Idle
+    PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateState.Error("Installation cancelled.", release)
+    PackageInstaller.STATUS_FAILURE_STORAGE -> UpdateState.Error("Free some storage, then retry the update.", release)
+    else -> UpdateState.Error("Android couldn’t complete the update.", release)
 }
 
 internal class AppUpdates(private val app: Context) {
@@ -44,7 +53,7 @@ internal class AppUpdates(private val app: Context) {
     val state = ui.asStateFlow()
     private val installer get() = app.packageManager.packageInstaller
     private var foregroundChecks: Job? = null
-    private var waitingForPermission = false
+    private var permissionRelease: UpdateRelease? = null
     private var lastCheck = 0L
     private var restored = false
 
@@ -61,11 +70,12 @@ internal class AppUpdates(private val app: Context) {
         if (id >= 0) runCatching { installer.abandonSession(id) }
         prefs.edit().remove("session").apply()
         directory.listFiles()?.filter { release == null || it.name != "${release.sha256}.apk" }?.forEach { it.delete() }
-        if (release != null && File(directory, "${release.sha256}.apk").isFile) ui.value = UpdateState.Ready(release)
+        if (release != null) ui.value = UpdateState.Available(release)
     }
 
     private var activityRef = java.lang.ref.WeakReference<Activity>(null)
     private var pendingConfirmation: Intent? = null
+    private var confirmationPresented = false
 
     fun pause(activity: Activity) {
         if (activityRef.get() === activity) {
@@ -83,14 +93,13 @@ internal class AppUpdates(private val app: Context) {
                 refresh()
             }
         }
-        pendingConfirmation?.let {
-            pendingConfirmation = null
-            activity.startActivity(it)
-            return
-        }
-        if (waitingForPermission) {
-            waitingForPermission = false
-            if (app.packageManager.canRequestPackageInstalls()) { install(activity); return }
+        if (pendingConfirmation != null && !confirmationPresented) { confirmInstall(activity); return }
+        permissionRelease?.let { release ->
+            permissionRelease = null
+            if (savedRelease() == release && app.packageManager.canRequestPackageInstalls()) {
+                install(activity)
+                return
+            }
         }
         scope.launch { refresh() }
     }
@@ -100,27 +109,23 @@ internal class AppUpdates(private val app: Context) {
     suspend fun refresh(manual: Boolean = false): Boolean = lock.withLock {
         withContext(Dispatchers.IO) {
             restore()
-            if (ui.value is UpdateState.Installing) return@withContext true
+            if (ui.value is UpdateState.Installing || ui.value is UpdateState.Confirming) return@withContext true
             val now = android.os.SystemClock.elapsedRealtime()
             if (!manual && lastCheck != 0L && now - lastCheck < 60_000) return@withContext true
             lastCheck = now
             val previous = ui.value
-            if (manual && previous !is UpdateState.Ready) ui.value = UpdateState.Checking
-            var newer: UpdateRelease? = null
+            if (manual && previous !is UpdateState.Available) ui.value = UpdateState.Checking
             try {
                 val json = readReleaseAsset(FEED) { input, _ -> readManifestText(input) }
                 val release = UpdateRelease.parse(json)
                 if (release.code <= BuildConfig.VERSION_CODE) {
+                    prefs.edit().remove("manifest").apply()
                     ui.value = if (manual) UpdateState.Current else UpdateState.Idle
                 } else {
-                    // Keep a ready Install button stable while polling the same release.
-                    if (previous is UpdateState.Ready && previous.release == release &&
-                        File(directory, "${release.sha256}.apk").isFile) return@withContext true
-                    newer = release
-                    ui.value = UpdateState.Downloading(release.name, -1)
-                    downloadRelease(release, directory) { ui.value = UpdateState.Downloading(release.name, it) }
                     prefs.edit().putString("manifest", json).apply()
-                    ui.value = UpdateState.Ready(release)
+                    ui.value = if (!manual && previous is UpdateState.Error && previous.release == release) {
+                        previous
+                    } else UpdateState.Available(release)
                     withContext(Dispatchers.Main.immediate) { notifyIfBackground(release) }
                 }
                 true
@@ -128,9 +133,9 @@ internal class AppUpdates(private val app: Context) {
                 ui.value = previous
                 throw cancelled
             } catch (_: Exception) {
+                lastCheck = 0L
                 ui.value = when {
-                    previous is UpdateState.Ready -> previous
-                    newer != null -> UpdateState.Error("Update download failed. Check connection or storage and retry.")
+                    previous is UpdateState.Available || previous is UpdateState.Error -> previous
                     manual -> UpdateState.Error("Couldn’t check for updates. Try again.")
                     else -> previous
                 }
@@ -149,37 +154,65 @@ internal class AppUpdates(private val app: Context) {
         val open = PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val notice = NotificationCompat.Builder(app, channel)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("SyncShot ${release.name} is ready")
+            .setSmallIcon(R.drawable.ic_stat_frame)
+            .setContentTitle("SyncShot ${release.name} is available")
             .setContentText("Open SyncShot to install the update.").setAutoCancel(true).setContentIntent(open).build()
         manager.notify(32014, notice)
         prefs.edit().putLong("notified", release.code).apply()
     }
 
     fun install(activity: Activity) {
-        val ready = ui.value as? UpdateState.Ready ?: return
+        val offered = ui.value
+        val release = when (offered) {
+            is UpdateState.Available -> offered.release
+            is UpdateState.Error -> offered.release ?: return
+            else -> return
+        }
+        if (permissionRelease != null) return
         if (!app.packageManager.canRequestPackageInstalls()) {
-            waitingForPermission = true
+            permissionRelease = release
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}")))
-            } catch (_: android.content.ActivityNotFoundException) {
-                waitingForPermission = false
-                ui.value = UpdateState.Error("Enable Install unknown apps for SyncShot in Android Settings, then retry.")
+            } catch (_: Exception) {
+                permissionRelease = null
+                ui.value = UpdateState.Error("Allow SyncShot to install updates in Android Settings, then retry.", release)
             }
             return
         }
         scope.launch {
             lock.withLock {
-                if (ui.value != ready) return@withLock
-                ui.value = UpdateState.Installing(ready.release)
-                try {
+                if (ui.value != offered) return@withLock
+                ui.value = UpdateState.Downloading(release, -1)
+                val file = try {
                     withContext(Dispatchers.IO) {
-                        val file = File(directory, "${ready.release.sha256}.apk")
-                        verifyArchive(app, file, ready.release)
-                        commit(file)
+                        downloadRelease(release, directory) { ui.value = UpdateState.Downloading(release, it) }
                     }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { ui.value = UpdateState.Error("Couldn’t verify or install this update. Retry to check the release again.") }
+                } catch (cancelled: CancellationException) {
+                    ui.value = offered
+                    throw cancelled
+                } catch (_: Exception) {
+                    ui.value = UpdateState.Error("Couldn’t download the update. Check your connection and available storage.", release)
+                    return@withLock
+                }
+                try {
+                    withContext(Dispatchers.IO) { verifyArchive(app, file, release) }
+                } catch (cancelled: CancellationException) {
+                    ui.value = offered
+                    throw cancelled
+                } catch (_: Exception) {
+                    withContext(Dispatchers.IO) { file.delete() }
+                    ui.value = UpdateState.Error("Android couldn’t verify this update. Check for a new release.")
+                    return@withLock
+                }
+                ui.value = UpdateState.Installing(release)
+                try {
+                    withContext(Dispatchers.IO) { commit(file) }
+                } catch (cancelled: CancellationException) {
+                    ui.value = offered
+                    throw cancelled
+                } catch (_: Exception) {
+                    ui.value = UpdateState.Error("Couldn’t start Android’s installer.", release)
+                }
             }
         }
     }
@@ -209,25 +242,40 @@ internal class AppUpdates(private val app: Context) {
         }
     }
 
+    fun confirmInstall(activity: Activity) {
+        val confirm = pendingConfirmation ?: return
+        if (runCatching { activity.startActivity(confirm) }.isSuccess) {
+            confirmationPresented = true
+        } else {
+            val release = (ui.value as? UpdateState.Confirming)?.release ?: return
+            val id = prefs.getInt("session", -1)
+            pendingConfirmation = null
+            prefs.edit().remove("session").apply()
+            if (id >= 0) runCatching { installer.abandonSession(id) }
+            ui.value = UpdateState.Error("Couldn’t open Android’s confirmation dialog.", release)
+        }
+    }
+
     fun status(intent: Intent) {
-        if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2) != prefs.getInt("session", -1)) return
+        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        if (id < 0 || id != prefs.getInt("session", -1)) return
+        val release = savedRelease() ?: return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             @Suppress("DEPRECATION")
             val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
             if (confirm != null) {
-                val activity = activityRef.get()
-                if (activity == null) { pendingConfirmation = confirm; return }
-                if (runCatching { activity.startActivity(confirm) }.isSuccess) return
+                pendingConfirmation = confirm
+                confirmationPresented = false
+                ui.value = UpdateState.Confirming(release)
+                activityRef.get()?.let(::confirmInstall)
+                return
             }
+            runCatching { installer.abandonSession(id) }
         }
+        pendingConfirmation = null
         prefs.edit().remove("session").apply()
-        ui.value = when (status) {
-            PackageInstaller.STATUS_SUCCESS -> UpdateState.Idle
-            PackageInstaller.STATUS_FAILURE_ABORTED -> savedRelease()?.let(UpdateState::Ready) ?: UpdateState.Idle
-            PackageInstaller.STATUS_FAILURE_STORAGE -> UpdateState.Error("Free some storage, then retry the update.")
-            else -> UpdateState.Error("Android couldn’t complete the install. Retry to install again.")
-        }
+        ui.value = installResult(release, status)
     }
 
     fun schedule() {
