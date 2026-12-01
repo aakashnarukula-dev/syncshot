@@ -51,7 +51,7 @@ internal fun CheckForUpdates(updates: AppUpdates, modifier: Modifier = Modifier)
     ) {
         Text(when (state) {
             UpdateState.Checking -> "Checking for updates…"
-            UpdateState.Current -> "Up to date · ${com.app.syncshot.BuildConfig.VERSION_NAME}"
+            UpdateState.Current -> "SyncShot is up to date · ${com.app.syncshot.BuildConfig.VERSION_NAME}"
             else -> "Check for updates · ${com.app.syncshot.BuildConfig.VERSION_NAME}"
         })
     }
