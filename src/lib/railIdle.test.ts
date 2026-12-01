@@ -60,7 +60,7 @@ it("arms on every open and reveal, and gives real activity a fresh three seconds
   await vi.advanceTimersByTimeAsync(2000);
   rerender({ expanded: true, reveal: 1 }); // Another capture arrives.
   await vi.advanceTimersByTimeAsync(2000);
-  act(() => result.current()); // Scroll, then leave the pointer parked.
+  act(() => result.current()); // Scroll or native pointer movement, then leave pointer parked.
   await vi.advanceTimersByTimeAsync(2999);
   expect(close).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);

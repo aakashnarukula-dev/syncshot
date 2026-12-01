@@ -687,9 +687,11 @@ function MainApp() {
     };
     window.addEventListener("syncshot-rail-press", press);
     window.addEventListener("syncshot-rail-release", release);
+    window.addEventListener("syncshot-rail-activity", recordRailActivity);
     return () => {
       window.removeEventListener("syncshot-rail-press", press);
       window.removeEventListener("syncshot-rail-release", release);
+      window.removeEventListener("syncshot-rail-activity", recordRailActivity);
     };
   }, [recordRailActivity]);
   const handleScreenshotDragStateChange = useCallback((active: boolean) => {
