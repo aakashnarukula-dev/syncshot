@@ -134,7 +134,8 @@ export function isRecentScreenshot(
  */
 function captureTsFromName(path: string): number | null {
   const base = path.split(/[\\/]/).pop() ?? "";
-  const m = base.match(/^shot_(\d+)\./);
+  const pattern = path.includes("/CaptureOutbox/") ? /^screenshot_(\d+)\./ : /^shot_(\d+)\./;
+  const m = base.match(pattern);
   if (!m) return null;
   const ms = Number(m[1]);
   return Number.isFinite(ms) && ms > 0 ? ms : null;

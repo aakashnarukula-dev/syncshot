@@ -91,8 +91,13 @@ fun ClipboardScreen(embedded: Boolean = false) {
         }
         scope.launch {
             runCatching { FirebaseRepo.writeClipboard(ctx.applicationContext, text) }
-                .onSuccess { Toast.makeText(ctx, "Saved to SyncShot", Toast.LENGTH_SHORT).show() }
-                .onFailure { Toast.makeText(ctx, "Couldn't save clipboard", Toast.LENGTH_SHORT).show() }
+                .onSuccess { saved ->
+                    Toast.makeText(ctx, if (saved) "Saved to SyncShot" else "Already saved to SyncShot", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { error ->
+                    val message = (error as? IllegalArgumentException)?.message ?: "Couldn't save clipboard"
+                    Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                }
         }
     }
 

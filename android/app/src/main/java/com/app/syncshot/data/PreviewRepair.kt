@@ -14,7 +14,7 @@ object PreviewRepair {
             if (row.thumbPath.isNullOrBlank() && row.fullPath.isNullOrBlank() &&
                 ImageFiles.findReceivedFile(ctx, row.sha256, row.mime) == null &&
                 ImageFiles.findSharedFile(ctx, row.sha256, row.mime) == null) {
-                dao.deleteMissingLocal(row.id)
+                dao.deleteMissingLocal(row.deviceUid, row.id)
             }
         }
     }

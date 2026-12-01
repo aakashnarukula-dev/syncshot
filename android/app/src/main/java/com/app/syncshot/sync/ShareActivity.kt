@@ -1,13 +1,14 @@
 package com.app.syncshot.sync
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import com.app.syncshot.data.FirebaseRepo
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Share target. A "share URL" (or any text) from another app's share sheet lands
@@ -17,7 +18,7 @@ import kotlinx.coroutines.launch
  * sheet; we publish the shared text/URL through the same writeClipboard path used
  * by the clipboard capture, so existing dedup (latest-hash) and the size cap apply.
  */
-class ShareActivity : Activity() {
+class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val text = extractSharedText(intent)
@@ -30,12 +31,23 @@ class ShareActivity : Activity() {
             finish()
             return
         }
-        val app = applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching { FirebaseRepo.writeClipboard(app, text) }
+        lifecycleScope.launch {
+            val message = try {
+                when (withTimeoutOrNull(15_000) { FirebaseRepo.writeClipboard(applicationContext, text) }) {
+                    true -> "Saved to SyncShot"
+                    false -> "Already saved to SyncShot"
+                    null -> "SyncShot could not confirm the save. Check your connection."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (invalid: IllegalArgumentException) {
+                invalid.message ?: "Could not save text"
+            } catch (_: Exception) {
+                "Could not save to SyncShot"
+            }
+            Toast.makeText(this@ShareActivity, message, Toast.LENGTH_SHORT).show()
+            finish()
         }
-        Toast.makeText(this, "Saved to SyncShot", Toast.LENGTH_SHORT).show()
-        finish()
     }
 
     private fun extractSharedText(intent: Intent?): String? {

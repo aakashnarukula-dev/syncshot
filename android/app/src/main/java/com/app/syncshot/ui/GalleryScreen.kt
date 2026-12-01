@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
@@ -271,7 +272,7 @@ fun GalleryScreen(owner: String, onViewerOpenChange: (Boolean) -> Unit) {
                 // Resolve the same row before allowing actions on another image.
                 var entry by remember(owner, id) { mutableStateOf<ScreenshotEntity?>(null) }
                 LaunchedEffect(owner, id) {
-                    entry = AppDb.get(ctx).screenshots().byId(id)?.takeIf { it.deviceUid == owner }
+                    entry = AppDb.get(ctx).screenshots().byId(owner, id)
                     if (entry == null) selected = null
                 }
                 entry?.let { FullScreenViewer(listOf(it), 0, onPage = {}, onClose = { selected = null }) }
@@ -584,6 +585,19 @@ private fun FullScreenViewer(
                 .padding(bottom = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
+            BottomAction(Icons.Rounded.ContentCopy, "Copy") {
+                val item = current ?: return@BottomAction
+                scope.launch {
+                    val result = runCatching {
+                        val file = withContext(Dispatchers.IO) {
+                            ImageActions.ensureFile(ctx, item.sha256, item.fullPath.takeIf { item.status == "full" }, item.mime)
+                        }
+                        check(FirebaseRepo.uid == item.deviceUid) { "Account changed" }
+                        ImageActions.copy(ctx, file)
+                    }
+                    Toast.makeText(ctx, result.fold({ "Copied to clipboard" }, { it.message ?: "Copy failed" }), Toast.LENGTH_SHORT).show()
+                }
+            }
             BottomAction(Icons.Rounded.Share, "Share") {
                 val item = current ?: return@BottomAction
                 val path = item.fullPath.takeIf { item.status == "full" }

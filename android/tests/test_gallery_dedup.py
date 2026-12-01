@@ -7,14 +7,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 DAO = ROOT / 'app/src/main/java/com/app/syncshot/data/db/ScreenshotDao.kt'
 DELETE_IMAGE = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :owner AND \(id = :id OR.*?)"\)', DAO.read_text()).group(1)
-DELETE_MISSING = re.search(r'@Query\("(DELETE FROM screenshots WHERE id = :id AND status.*?)"\)', DAO.read_text()).group(1)
+DELETE_MISSING = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :owner AND id = :id AND status.*?)"\)', DAO.read_text()).group(1)
 QUERY = re.search(r'@Query\("""(.*?)"""\)', DAO.read_text(), re.S).group(1).strip()
+DB = DAO.with_name('AppDb.kt').read_text()
 
 
 class GalleryDedupTest(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
-        self.db.execute('CREATE TABLE screenshots (id TEXT PRIMARY KEY, sha256 TEXT, deviceUid TEXT, createdAt INTEGER, status TEXT, thumbPath TEXT, fullPath TEXT)')
+        self.db.execute('CREATE TABLE screenshots (id TEXT, sha256 TEXT, deviceUid TEXT, createdAt INTEGER, status TEXT, thumbPath TEXT, fullPath TEXT, PRIMARY KEY(deviceUid, id))')
 
     def tearDown(self):
         self.db.close()
@@ -66,23 +67,42 @@ class GalleryDedupTest(unittest.TestCase):
 
     def test_gray_local_placeholder_is_removed(self):
         self.add('empty')
-        self.db.execute(DELETE_MISSING, {'id': 'empty'})
+        self.add('empty', uid='other')
+        self.db.execute(DELETE_MISSING, {'owner': 'user', 'id': 'empty'})
         self.assertEqual([], self.ids())
+        self.assertEqual(['empty'], self.ids(owner='other'))
 
     def test_repair_cannot_delete_row_that_finished_syncing(self):
         self.add('finished', status='full')
         self.add('remote', sha='remote')
         self.db.execute("UPDATE screenshots SET fullPath = 'cloud/image.png' WHERE id = 'remote'")
         for identifier in ('finished', 'remote'):
-            self.db.execute(DELETE_MISSING, {'id': identifier})
+            self.db.execute(DELETE_MISSING, {'owner': 'user', 'id': identifier})
         self.assertEqual({'finished', 'remote'}, set(self.ids()))
 
     def test_accounts_are_not_coalesced(self):
         self.add('a', uid='alice')
-        self.add('b', uid='bob')
+        self.add('a', uid='bob')
         self.assertEqual(['a'], self.ids(owner='alice'))
         self.db.execute(DELETE_IMAGE, {'owner': 'alice', 'id': 'a', 'sha': 'same'})
-        self.assertEqual(['b'], self.ids(owner='bob'))
+        self.assertEqual(['a'], self.ids(owner='bob'))
+
+    def test_upgrade_preserves_v2_rows_and_accepts_identical_ids_for_two_accounts(self):
+        migration = DB.split('private val MIGRATION_2_3', 1)[1].split('@Volatile', 1)[0]
+        schema = re.search(r'db.execSQL\("""(.*?)"""', migration, re.S).group(1)
+        columns = re.search(r'val columns = "(.*?)"', migration).group(1)
+        with sqlite3.connect(':memory:') as existing:
+            existing.execute(schema.replace('screenshots_by_owner', 'screenshots').replace(
+                'PRIMARY KEY(deviceUid, id)', 'PRIMARY KEY(id)'))
+            row = ('same-id', 'same-hash', 100, 'alice', 'Android', 'android', 320, 200, 9,
+                   'image/png', None, None, 'local')
+            existing.execute(f'INSERT INTO screenshots ({columns}) VALUES ({",".join("?" for _ in row)})', row)
+            existing.execute(schema)
+            for statement in re.findall(r'db.execSQL\("(.*?)"\)', migration):
+                existing.execute(statement.replace('$columns', columns))
+            self.assertEqual(row, existing.execute(f'SELECT {columns} FROM screenshots').fetchone())
+            existing.execute("INSERT INTO screenshots SELECT id, sha256, createdAt, 'bob', deviceName, platform, width, height, bytes, mime, thumbPath, fullPath, status FROM screenshots")
+            self.assertEqual(2, existing.execute('SELECT COUNT(*) FROM screenshots').fetchone()[0])
 
 
 if __name__ == '__main__':

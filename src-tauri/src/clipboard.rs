@@ -19,14 +19,14 @@ struct ClipboardChanged {
 #[cfg(target_os = "macos")]
 pub fn copy_image_to_clipboard(image_path: &str) -> AppResult<()> {
     let bytes = std::fs::read(image_path).map_err(|e| format!("read image: {}", e))?;
-    write_image_to_clipboard(&bytes)
+    write_image_to_clipboard(&bytes, None).map(|_| ())
 }
 
 /// Copy image bytes without creating a local file. Cloud screenshots use this
 /// path so Firebase remains the only persistent screenshot store on the Mac.
 #[cfg(target_os = "macos")]
 pub fn copy_image_bytes_to_clipboard(bytes: &[u8]) -> AppResult<()> {
-    write_image_to_clipboard(bytes)
+    write_image_to_clipboard(bytes, None).map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
@@ -50,7 +50,10 @@ fn png_clipboard_fallback(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn write_image_to_clipboard(bytes: &[u8]) -> AppResult<()> {
+pub(crate) fn write_image_to_clipboard(
+    bytes: &[u8],
+    expected_revision: Option<i64>,
+) -> AppResult<bool> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use std::ffi::CString;
@@ -102,6 +105,12 @@ fn write_image_to_clipboard(bytes: &[u8]) -> AppResult<()> {
         // Clear once, then atomically (under our process lock) add every
         // self-contained representation. Check Cocoa's BOOL results so the UI
         // never displays a false "Copied" success.
+        if let Some(expected) = expected_revision {
+            let actual: i64 = msg_send![pasteboard, changeCount];
+            if actual != expected {
+                return Ok(false);
+            }
+        }
         let _: i64 = msg_send![pasteboard, clearContents];
         let original_written: bool = msg_send![pasteboard, setData: data, forType: image_type];
         if !original_written {
@@ -123,7 +132,7 @@ fn write_image_to_clipboard(bytes: &[u8]) -> AppResult<()> {
                 return Err("Failed to write PNG clipboard fallback".to_string());
             }
         }
-        Ok(())
+        Ok(true)
     })
 }
 
@@ -168,7 +177,7 @@ const UTF8_PLAIN_TEXT: &str = "public.utf8-plain-text";
 /// Read `NSPasteboard.changeCount` (monotonically increasing per change).
 /// Returns -1 if the pasteboard can't be reached.
 #[cfg(target_os = "macos")]
-fn pasteboard_change_count() -> i64 {
+pub(crate) fn pasteboard_change_count() -> i64 {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     unsafe {

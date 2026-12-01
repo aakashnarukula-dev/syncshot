@@ -979,19 +979,26 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       try {
         const file = prepareDrag().then(source => ({ kind: "file" as const, source }));
         let promiseTimer: ReturnType<typeof setTimeout> | undefined;
-        const alternatives: Array<Promise<{ kind: "file"; source: ScreenshotDragSource } | { kind: "promise"; url: string; name: string }>> = [file];
+        let alternative: Promise<{ kind: "promise"; url: string; name: string }> | undefined;
         if (cloudId) {
           // AppKit starts tracking immediately. File URL and image receivers
           // request the original from the native pasteboard when needed.
-          alternatives.push(new Promise(resolve => {
+          alternative = new Promise((resolve, reject) => {
             promiseTimer = setTimeout(() => {
               void import("@/lib/sync/screenshots").then(m => m.promisedScreenshot(path))
-                .then(info => { if (info) resolve({ kind: "promise", ...info }); }).catch(() => {});
+                .then(info => {
+                  if (!info) throw new Error("Screenshot original is still syncing");
+                  resolve({ kind: "promise", ...info });
+                }).catch(reject);
             }, 60);
-          }));
+          });
         }
         let prepared;
-        try { prepared = await Promise.race(alternatives); }
+        try {
+          prepared = alternative
+            ? await Promise.race([file.catch(() => alternative!), alternative.catch(() => file)])
+            : await file;
+        }
         finally { clearTimeout(promiseTimer); }
         const waited = Math.round(performance.now() - dragStartedAt);
         // Native drag must begin while mouse button is still held. Delayed

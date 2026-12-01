@@ -307,7 +307,10 @@ async function publishForHash(
   useSyncStore.getState().mapLocalCapture(path, id);
 
   const thumbRef = ref(storage, `users/${uid}/screenshots/${id}/thumb.webp`);
-  await uploadBytes(thumbRef, thumb, { contentType: "image/webp" });
+  const thumbnailUpload = uploadBytes(thumbRef, thumb, { contentType: "image/webp" });
+  const originalUpload = uploadFullImage(uid, id, blob, mime);
+  void originalUpload.catch(() => {});
+  await thumbnailUpload;
   const thumbUrl = await getDownloadURL(thumbRef);
 
   const cloudPath = cloudScreenshotPath(id, sha256);
@@ -333,7 +336,7 @@ async function publishForHash(
   // document or reset its original timestamp when both devices publish.
   // Imported bytes exist only in memory. Publish their gallery entry once both
   // objects exist, so a failed import can be retried without a broken tile.
-  const imported = isImportScreenshotPath(path) ? await uploadFullImage(uid, id, blob, mime) : null;
+  const imported = isImportScreenshotPath(path) ? await originalUpload : null;
   const created = await runTransaction(db, async (transaction) => {
     const snapshot = await transaction.get(docRef);
     if (snapshot.exists()) {
@@ -349,7 +352,7 @@ async function publishForHash(
   // cloud path absent from the snapshot and briefly remove it (or show both).
   if (!adoptAfterFull) finalPath = await adoptCloudIdentity(path, id, sha256);
 
-  const full = imported ?? await uploadFullImage(uid, id, blob, mime);
+  const full = imported ?? await originalUpload;
   if (!imported) await updateDoc(docRef, full);
   if (adoptAfterFull) finalPath = await adoptCloudIdentity(path, id, sha256);
   return { published: created, docId: id, sha256, finalPath, fullUrl: full.fullUrl, fullPath: full.fullPath };
@@ -746,19 +749,19 @@ export function clearPreloadedScreenshotImages(): void {
 
 /** Copy full-resolution screenshot bytes to NSPasteboard without persisting a
  * Mac cache file. Local staging captures still use the existing file command. */
-export async function copyScreenshotToClipboard(path: string): Promise<void> {
+export async function copyScreenshotToClipboard(path: string, expectedRevision?: number): Promise<boolean> {
   const item = findDocForCachePath(path);
   if (item?.fullPath) {
     const url = await resolveScreenshotFullImageUrl(item);
     if (!url) throw new Error("Screenshot is still uploading");
-    await invoke("copy_remote_image_to_clipboard", { url });
-    return;
+    return invoke<boolean>("copy_remote_image_to_clipboard", { url, expectedRevision });
   }
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");
   }
   try {
     await invoke("copy_to_clipboard", { path });
+    return true;
   } catch (localError) {
     // A local capture/editor export is only staging. If its Firebase publisher
     // removed it between tile click and native fs::read, retry from the cloud
@@ -767,7 +770,7 @@ export async function copyScreenshotToClipboard(path: string): Promise<void> {
     if (!replacement?.fullPath) throw localError;
     const url = await resolveScreenshotFullImageUrl(replacement);
     if (!url) throw localError;
-    await invoke("copy_remote_image_to_clipboard", { url });
+    return invoke<boolean>("copy_remote_image_to_clipboard", { url, expectedRevision });
   }
 }
 

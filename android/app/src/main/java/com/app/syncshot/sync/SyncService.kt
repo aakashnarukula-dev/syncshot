@@ -11,9 +11,11 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
+import androidx.room.withTransaction
 import com.app.syncshot.data.FirebaseRepo
 import com.app.syncshot.data.Prefs
 import com.app.syncshot.data.ScreenshotPaging
+import com.app.syncshot.data.ScreenshotDoc
 import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.data.db.ScreenshotEntity
 import kotlinx.coroutines.CancellationException
@@ -21,10 +23,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import java.util.Collections
+import com.google.firebase.auth.FirebaseAuth
 
 /** One foreground service does both directions:
  *  - observes new phone screenshots -> enqueues UploadWorker (publish to Firebase)
@@ -36,11 +42,17 @@ class SyncService : Service() {
     private var lastSeenId: Long = 0
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val uploadsInFlight = Collections.synchronizedSet(mutableSetOf<Long>())
+    private var serviceOwner: String? = null
+    private val authListener = FirebaseAuth.AuthStateListener { auth ->
+        if (auth.currentUser?.uid != serviceOwner) stopSelf()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        serviceOwner = FirebaseRepo.uid
+        FirebaseAuth.getInstance().addAuthStateListener(authListener)
         Notifications.ensureChannels(this)
         val notif = Notifications.serviceNotification(this)
         if (Build.VERSION.SDK_INT >= 29) {
@@ -50,7 +62,7 @@ class SyncService : Service() {
         }
         scope.launch {
             accessGranted = runCatching { com.app.syncshot.data.AccountAccess.check() }.getOrDefault(false)
-            if (!accessGranted) { stopSelf(); return@launch }
+            if (!accessGranted || FirebaseRepo.uid != serviceOwner) { stopSelf(); return@launch }
             startScreenshotObserverIfPermitted()
             startMirror()
         }
@@ -60,9 +72,10 @@ class SyncService : Service() {
         scope.launch {
             if (!FirebaseRepo.signedIn) { stopSelf(); return@launch }
             Fcm.registerToken(this@SyncService)
-            watchOwnRevocation()
-            val dao = AppDb.get(this@SyncService).screenshots()
-            val owner = FirebaseRepo.uid ?: return@launch
+            val owner = serviceOwner ?: return@launch
+            watchOwnRevocation(owner)
+            val db = AppDb.get(this@SyncService)
+            val dao = db.screenshots()
             // Keep the last gallery during reconnect. Page results below reconcile
             // only this owner's rows after an authoritative server response.
             com.app.syncshot.data.PreviewRepair.removeMissing(this@SyncService)
@@ -76,16 +89,34 @@ class SyncService : Service() {
             // every screenshot created while the app was away is replayed as a
             // "new" notification. This marker deliberately lives only for this
             // service session; later snapshots are the live-notification stream.
-            var notificationBaselineReady = false
-            var notificationHighWater = Long.MIN_VALUE
+            val notificationPages = Channel<List<ScreenshotDoc>>(Channel.CONFLATED)
+            var notificationBaseline: Long? = null
+            var baselineIds = emptySet<String>()
+            launch {
+                val delivered = mutableSetOf<String>()
+                for (docs in notificationPages) {
+                    if (FirebaseRepo.uid != owner) break
+                    for (doc in docs) {
+                        if (doc.id !in delivered && Receiver.receive(this@SyncService, doc, owner)) {
+                            delivered.add(doc.id)
+                        }
+                    }
+                    delivered.retainAll(docs.mapTo(mutableSetOf()) { it.id })
+                }
+            }
             // The grid grows ScreenshotPaging.limit as the user scrolls; each new
             // value re-subscribes the listener at the larger page size (collectLatest
             // cancels the prior listener). The newest `limit` docs are always
             // included, so live captures still arrive at the top.
             ScreenshotPaging.limit.collectLatest { limit ->
-                FirebaseRepo.screenshotSnapshots(limit).collectLatest { page ->
+                FirebaseRepo.screenshotSnapshots(owner, limit).retryWhen { _, _ ->
+                    delay(5_000)
+                    FirebaseRepo.uid == owner
+                }.collect { page ->
+                    if (FirebaseRepo.uid != owner) return@collect
                     val docs = page.docs
-                    dao.upsertAll(docs.map { ScreenshotEntity.of(it) })
+                    db.withTransaction {
+                    dao.upsertAll(docs.map { ScreenshotEntity.of(it).copy(deviceUid = owner) })
                     // A synced original supersedes older optimistic retry IDs.
                     docs.filter { it.status == "full" }.forEach {
                         dao.removeLocalDuplicates(owner, it.sha256, it.id)
@@ -107,40 +138,20 @@ class SyncService : Service() {
                             dao.pruneWithinWindow(owner, docs.map { it.id }, docs.minOf { it.createdAt })
                         }
                     }
-                    // Notify only genuinely-new shots from another device, never
-                    // a force-stop/relaunch backlog. The first authoritative
-                    // snapshot establishes this SERVICE SESSION'S high-water mark
-                    // and emits no notifications; cache snapshots never establish
-                    // it. Later snapshots handle only "full" docs above that mark.
-                    if (!notificationBaselineReady) {
-                        if (!page.fromCache) {
-                            notificationHighWater = docs.maxOfOrNull { it.createdAt } ?: 0L
-                            // Retain this only as diagnostic/legacy state. The
-                            // in-memory baseline above is authoritative at the
-                            // next service start, so stale values cannot replay a
-                            // whole library after force-stop.
-                            prefs.screenshotHighWater = notificationHighWater
-                            notificationBaselineReady = true
-                        }
-                    } else {
-                        // Process oldest-first so a failed download blocks the
-                        // cursor before newer timestamps can skip past it. The
-                        // next authoritative snapshot retries it; existing local
-                        // files make successful retries a cheap no-op.
-                        val pending = docs
-                            .asSequence()
-                            .filter {
-                                it.deviceId != myDeviceId && it.status == "full" &&
-                                    it.createdAt > notificationHighWater
-                            }
-                            .sortedBy { it.createdAt }
-                            .toList()
-                        for (doc in pending) {
-                            if (!Receiver.receive(this@SyncService, doc)) break
-                            notificationHighWater = doc.createdAt
-                            prefs.screenshotHighWater = notificationHighWater
-                        }
                     }
+                    if (page.fromCache) return@collect
+                    val baseline = notificationBaseline
+                    if (baseline == null) {
+                        notificationBaseline = docs.maxOfOrNull { it.createdAt } ?: 0L
+                        baselineIds = docs.mapTo(mutableSetOf()) { it.id }
+                        return@collect
+                    }
+                    // Full-image fetches must never hold up the realtime gallery.
+                    // Retry incomplete downloads on the next page without skipping
+                    // another image that has the same server timestamp.
+                    notificationPages.trySend(docs.filter {
+                        it.id !in baselineIds && it.deviceId != myDeviceId && it.status == "full" && it.createdAt >= baseline
+                    }.sortedBy { it.createdAt })
                 }
             }
         }
@@ -149,11 +160,11 @@ class SyncService : Service() {
     /** Remote per-device logout: if another device marks this device's doc revoked,
      *  sign out locally and stop syncing. MainActivity's auth listener then routes
      *  back to sign-in. */
-    private fun watchOwnRevocation() {
+    private fun watchOwnRevocation(owner: String) {
         scope.launch {
             val myDeviceId = Prefs(this@SyncService).deviceId
-            FirebaseRepo.deviceRevokedFlow(myDeviceId).collectLatest { revoked ->
-                if (revoked) {
+            FirebaseRepo.deviceRevokedFlow(owner, myDeviceId).collectLatest { revoked ->
+                if (revoked && FirebaseRepo.uid == owner) {
                     runCatching { AppDb.get(this@SyncService).clearAllTables() }
                     runCatching { FirebaseRepo.signOutLocal(this@SyncService) }
                     stopSelf()
@@ -234,8 +245,11 @@ class SyncService : Service() {
      * row. A few short retries cover that race without delaying the normal path.
      */
     private fun uploadImmediately(id: Long, uri: Uri) {
-        val owner = FirebaseRepo.uid ?: return
+        val owner = serviceOwner?.takeIf { FirebaseRepo.uid == it } ?: return
         if (!uploadsInFlight.add(id)) return
+        // Persist the fallback before the foreground attempt, so process death
+        // during the upload cannot leave a screenshot with no retry scheduled.
+        UploadWorker.enqueue(this, uri, owner)
         scope.launch {
             try {
                 var bytes: ByteArray? = null
@@ -247,12 +261,13 @@ class SyncService : Service() {
                 }
                 val image = bytes ?: error("Screenshot is not readable yet")
                 FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
+                UploadWorker.complete(this@SyncService, uri, owner)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IllegalArgumentException) {
-                // Oversized or unsupported images cannot succeed on retry.
+                UploadWorker.complete(this@SyncService, uri, owner)
             } catch (_: Exception) {
-                if (FirebaseRepo.uid == owner) UploadWorker.enqueue(this@SyncService, uri)
+                // WorkManager owns the retry when the fast path fails.
             } finally {
                 uploadsInFlight.remove(id)
             }
@@ -267,6 +282,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        FirebaseAuth.getInstance().removeAuthStateListener(authListener)
         observer?.let { contentResolver.unregisterContentObserver(it) }
         scope.cancel()
         super.onDestroy()

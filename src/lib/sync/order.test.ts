@@ -64,6 +64,11 @@ describe("screenshotCreatedAt", () => {
     setStore([]);
     expect(screenshotCreatedAt("/cache/screenshot_42.png")).toBeNull();
   });
+
+  it("uses a pending capture's original time after restart", () => {
+    setStore([]);
+    expect(screenshotCreatedAt("/app/CaptureOutbox/account/screenshot_1234.png")).toBe(1234);
+  });
 });
 
 describe("orderScreenshotsByCreatedAt", () => {

@@ -1,11 +1,9 @@
 package com.app.syncshot.sync
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.os.Bundle
 import android.widget.Toast
-import androidx.core.content.FileProvider
+import com.app.syncshot.ui.ImageActions
 import java.io.File
 
 /** Transparent activity: a foreground moment that can legally set the clipboard
@@ -16,10 +14,7 @@ class CopyActivity : Activity() {
         val path = intent.getStringExtra("file")
         if (path != null) {
             try {
-                val file = File(path)
-                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                val clip = ClipData.newUri(contentResolver, "Screenshot", uri)
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                ImageActions.copy(this, File(path))
                 Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(this, "Copy failed", Toast.LENGTH_SHORT).show()

@@ -8,7 +8,6 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -42,22 +41,26 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
     }
 
     companion object {
-        fun enqueue(ctx: Context, uri: Uri) {
-            val owner = FirebaseRepo.uid ?: return
+        fun enqueue(ctx: Context, uri: Uri, owner: String) {
             val req = OneTimeWorkRequestBuilder<UploadWorker>()
                 .setInputData(workDataOf("uri" to uri.toString(), "uid" to owner))
                 .setConstraints(
                     Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
                 )
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setInitialDelay(10, TimeUnit.SECONDS)
                 .build()
-            val key = uri.lastPathSegment ?: uri.toString().hashCode().toString()
             WorkManager.getInstance(ctx).enqueueUniqueWork(
-                "syncshot-upload-$owner-$key",
+                name(owner, uri),
                 ExistingWorkPolicy.KEEP,
                 req,
             )
         }
+
+        fun complete(ctx: Context, uri: Uri, owner: String) {
+            WorkManager.getInstance(ctx).cancelUniqueWork(name(owner, uri))
+        }
+
+        private fun name(owner: String, uri: Uri): String = "syncshot-upload-$owner-${uri.lastPathSegment ?: uri}"
     }
 }

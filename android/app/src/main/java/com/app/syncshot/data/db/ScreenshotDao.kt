@@ -2,6 +2,8 @@ package com.app.syncshot.data.db
 
 import androidx.paging.PagingSource
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 
@@ -26,6 +28,9 @@ interface ScreenshotDao {
     @Upsert
     suspend fun upsertAll(items: List<ScreenshotEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertLocalPreview(item: ScreenshotEntity)
+
     @Query("DELETE FROM screenshots WHERE deviceUid = :owner AND sha256 = :sha AND id != :canonicalId AND status = 'local'")
     suspend fun removeLocalDuplicates(owner: String, sha: String, canonicalId: String)
 
@@ -35,14 +40,11 @@ interface ScreenshotDao {
     @Query("DELETE FROM screenshots WHERE deviceUid = :owner AND (id = :id OR (:sha != '' AND sha256 = :sha))")
     suspend fun deleteImage(owner: String, sha: String, id: String)
 
-    @Query("SELECT * FROM screenshots WHERE id = :id")
-    suspend fun byId(id: String): ScreenshotEntity?
+    @Query("SELECT * FROM screenshots WHERE deviceUid = :owner AND id = :id")
+    suspend fun byId(owner: String, id: String): ScreenshotEntity?
 
-    @Query("DELETE FROM screenshots WHERE id = :id AND status = 'local' AND (thumbPath IS NULL OR thumbPath = '') AND (fullPath IS NULL OR fullPath = '')")
-    suspend fun deleteMissingLocal(id: String)
-
-    @Query("DELETE FROM screenshots WHERE id = :id")
-    suspend fun deleteById(id: String)
+    @Query("DELETE FROM screenshots WHERE deviceUid = :owner AND id = :id AND status = 'local' AND (thumbPath IS NULL OR thumbPath = '') AND (fullPath IS NULL OR fullPath = '')")
+    suspend fun deleteMissingLocal(owner: String, id: String)
 
     /** Reconcile a fresh Firestore snapshot into Room: drop any local row that
      *  falls within the snapshot's time window (createdAt >= the oldest doc it

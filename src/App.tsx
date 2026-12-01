@@ -15,6 +15,7 @@ import { flushSync } from "react-dom";
 import { loadLicenseStatus, type LicenseStatus } from "@/lib/license";
 import { nativeListeners } from "@/lib/nativeListeners";
 import { imageSizeError } from "@/lib/sync/types";
+import { sha256Text } from "@/lib/sync/hash";
 import { createShortcutGate } from "@/lib/shortcutGate";
 import { Paywall } from "@/components/Paywall";
 // Light module (zustand + types only — no Firebase): safe in the entry chunk.
@@ -92,8 +93,9 @@ const CLIP_GAP = 8; // gap-2
 /** True only for files owned by SyncShot's current write/cache directory.
  * Legacy Desktop screenshots are deliberately display-only: viewing them in
  * the pill must never upload, copy, rename, or delete the user's originals. */
-function isManagedScreenshotPath(path: string, dir: string): boolean {
+function isManagedScreenshotPath(path: string, dir: string, outbox?: string | null): boolean {
   if (isCloudScreenshotPath(path) || isImportScreenshotPath(path)) return true;
+  if (outbox && path.startsWith(`${outbox}/`)) return true;
   if (
     path.startsWith("/tmp/") ||
     path.startsWith("/private/tmp/") ||
@@ -428,6 +430,8 @@ function MainApp() {
   // still running. Suppress those paths until the operation settles so an
   // optimistic delete/replace cannot visually resurrect the old screenshot.
   const uploadsRef = useRef(new Map<string, Promise<unknown>>());
+  const captureOutboxRef = useRef<string | null>(null);
+  const captureOwner = useSyncStore((s) => s.uid);
   const pendingRemovalPathsRef = useRef<Set<string>>(new Set());
   const editorReplacedPathsRef = useRef<Set<string>>(new Set());
   // Editor crops can arrive faster than Storage/Firestore round-trips. Process
@@ -492,19 +496,26 @@ function MainApp() {
     // it) once a minute for no reason.
     const applyStatus = (status: LicenseStatus) => {
       const prev = licenseStatusRef.current;
+      if (status.state === "unavailable" &&
+          (prev?.state === "licensed" || (prev?.state === "trial" && prev.expiresAt > Date.now()))) return;
       licenseStatusRef.current = status;
       if (!prev || JSON.stringify(prev) !== JSON.stringify(status)) {
         setLicenseStatus(status);
       }
     };
     (async () => {
-      applyStatus(await loadLicenseStatus());
+      const owner = useSyncStore.getState().uid;
+      const status = await loadLicenseStatus();
+      if (owner === useSyncStore.getState().uid) applyStatus(status);
     })();
+    if (!captureOwner) return;
     const interval = setInterval(async () => {
-      applyStatus(await loadLicenseStatus());
+      const owner = useSyncStore.getState().uid;
+      const status = await loadLicenseStatus();
+      if (owner === useSyncStore.getState().uid) applyStatus(status);
     }, 60_000);
     return () => clearInterval(interval);
-  }, []);
+  }, [captureOwner]);
 
   const screenshotDragActiveRef = useRef(false);
   const railPressHeld = useRef(false);
@@ -777,11 +788,13 @@ function MainApp() {
     registerIncomingScreenshotSaved((item, cloudPath) => {
       if (!omitPendingPaths([cloudPath], pendingRemovalPathsRef.current, railIdentity).length) return;
       if (settingsRef.current.copyToClipboard) {
-        import("@/lib/sync/screenshots")
-          .then(({ copyScreenshotToClipboard }) =>
-            copyScreenshotToClipboard(cloudScreenshotPath(item.id, item.sha256)),
-          )
-          .then(() => toast.success("Screenshot copied to clipboard", { duration: 2000 }))
+        const owner = useSyncStore.getState().uid;
+        Promise.all([invoke<number | null>("clipboard_revision"), import("@/lib/sync/screenshots")])
+          .then(([revision, { copyScreenshotToClipboard }]) => {
+            if (revision === null || useSyncStore.getState().uid !== owner || !settingsRef.current.copyToClipboard) return false;
+            return copyScreenshotToClipboard(cloudScreenshotPath(item.id, item.sha256), revision);
+          })
+          .then((copied) => { if (copied) toast.success("Screenshot copied to clipboard", { duration: 2000 }); })
           .catch((err) => console.error("Failed to copy synced screenshot:", err));
       }
     });
@@ -797,6 +810,7 @@ function MainApp() {
   const syncAuthState = useSyncStore((s) => s.authState);
   useEffect(() => useSyncStore.subscribe((current, previous) => {
     if (current.uid === previous.uid) return;
+    captureOutboxRef.current = null;
     licenseStatusRef.current = null;
     setLicenseStatus(null);
     pendingRemovalPathsRef.current.clear();
@@ -1061,6 +1075,55 @@ function MainApp() {
     });
   }, [updateThumbs]);
 
+  // Reopen the current account's unsent captures immediately. Retry one batch
+  // at a time so reconnects, visibility changes and new uploads can overlap.
+  useEffect(() => {
+    if (!captureOwner) return;
+    let stopped = false;
+    let retrying = false;
+    const current = () => !stopped && useSyncStore.getState().uid === captureOwner;
+    const retry = async () => {
+      if (retrying || isCapturingRef.current || !current()) return;
+      retrying = true;
+      try {
+        const dir = captureOutboxRef.current ?? await invoke<string>("get_capture_outbox", {
+          accountHash: await sha256Text(captureOwner),
+        });
+        if (!current()) return;
+        captureOutboxRef.current = dir;
+        const files = await invoke<string[]>("list_screenshots", { dir });
+        if (!current() || isCapturingRef.current || !files.length) return;
+        const visible = files.filter(path => !uploadsRef.current.has(path));
+        mergeThumbPages(visible);
+        const [{ publishScreenshot }, { getDevice }] = await Promise.all([
+          import("@/lib/sync/screenshots"), import("@/lib/sync/engine"),
+        ]);
+        const device = getDevice();
+        const access = licenseStatusRef.current;
+        if (!device || device.uid !== captureOwner ||
+            !(access?.state === "licensed" || (access?.state === "trial" && access.expiresAt > Date.now()))) return;
+        for (const path of files.reverse()) {
+          if (!current()) break;
+          if (uploadsRef.current.has(path) || pendingRemovalPathsRef.current.has(path)) continue;
+          const upload = publishScreenshot(captureOwner, device, path);
+          uploadsRef.current.set(path, upload);
+          try { await upload; }
+          catch (error) { console.warn("Capture retry failed:", error); }
+          finally { uploadsRef.current.delete(path); }
+        }
+      } catch (error) {
+        console.warn("Could not open capture outbox:", error);
+      } finally { retrying = false; }
+    };
+    void retry();
+    const interval = setInterval(() => { void retry(); }, 20_000);
+    window.addEventListener("online", retry);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+      window.removeEventListener("online", retry);
+    };
+  }, [captureOwner, mergeThumbPages]);
 
   const handleCapture = useCallback(async (captureMode: CaptureMode = "region") => {
     if (isCapturingRef.current) return;
@@ -1074,7 +1137,7 @@ function MainApp() {
     const hadThumbsBeforeCapture = thumbsRef.current.length > 0;
 
     // Read current settings from ref to avoid stale closure issues
-    const { copyToClipboard: shouldCopyToClipboard, tempDir: currentTempDir } = settingsRef.current;
+    const { copyToClipboard: shouldCopyToClipboard } = settingsRef.current;
 
     try {
       // macOS owns consent UI. A missing grant must not open a second app
@@ -1096,11 +1159,18 @@ function MainApp() {
       const hasCachedAccess = (cached?.state === "licensed" && cached.key === captureAccount.uid) ||
         (cached?.state === "trial" && cached.expiresAt > Date.now());
       const accessRequest = loadLicenseStatus().then((status) => {
-        licenseStatusRef.current = status;
-        setLicenseStatus(status);
+        if (useSyncStore.getState().uid === captureAccount.uid && (status.state !== "unavailable" || !hasCachedAccess)) {
+          licenseStatusRef.current = status;
+          setLicenseStatus(status);
+        }
         return status;
       });
       const access = hasCachedAccess ? cached : await accessRequest;
+      if (useSyncStore.getState().uid !== captureAccount.uid) return;
+      if (access.state === "unavailable") {
+        toast.error("Could not verify account access. Check your connection and try again.");
+        return;
+      }
       if (access.state !== "licensed" && access.state !== "trial") {
         setShowPaywall(true);
         await showNormalWindow(appWindow, 520, 640, { title: "Activate SyncShot" });
@@ -1125,9 +1195,13 @@ function MainApp() {
         window: "native_capture_window",
       };
 
-      const screenshotPath = await invoke<string>(commandMap[captureMode], {
-        saveDir: currentTempDir,
+      const saveDir = captureOutboxRef.current ?? await invoke<string>("get_capture_outbox", {
+        accountHash: await sha256Text(captureAccount.uid),
       });
+      if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
+      captureOutboxRef.current = saveDir;
+      const screenshotPath = await invoke<string>(commandMap[captureMode], { saveDir });
+      if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
 
       // Get mouse position IMMEDIATELY after screenshot completes
       // This captures where the user finished their selection
@@ -1178,7 +1252,9 @@ function MainApp() {
         return publishScreenshot(uid, device, finalPath);
       }).catch((error) => {
         console.error("capture cloud upload failed:", error);
-        toast.error("Screenshot upload failed", { duration: 5000 });
+        if (useSyncStore.getState().uid === captureAccount.uid) {
+          toast.error("Screenshot saved on this Mac. Sync will retry.", { duration: 5000 });
+        }
       });
       uploadsRef.current.set(finalPath, upload);
       void upload.finally(() => uploadsRef.current.delete(finalPath));
@@ -1512,7 +1588,7 @@ function MainApp() {
     const current = () => openingImage.current === request && ownerUid === useSyncStore.getState().uid;
     const anchor = invoke<[number, number]>("get_mouse_position").catch(() => null);
     try {
-      let readOnly = !isManagedScreenshotPath(path, saveDir);
+      let readOnly = !isManagedScreenshotPath(path, saveDir, captureOutboxRef.current);
       let imageUrl: string | undefined;
       let previewUrl: string | undefined;
       if (!readOnly) {
@@ -1575,7 +1651,7 @@ function MainApp() {
   }, [openPairing, saveDir]);
 
   const handleThumbnailItemRemove = useCallback(async (path: string) => {
-    if (!isManagedScreenshotPath(path, saveDir)) {
+    if (!isManagedScreenshotPath(path, saveDir, captureOutboxRef.current)) {
       toast.info("Desktop screenshots are shown read-only");
       return;
     }
@@ -1627,7 +1703,7 @@ function MainApp() {
   }, [mergeThumbPages, saveDir, updateThumbs]);
 
   const isReadOnlyScreenshot = useCallback(
-    (path: string) => !isManagedScreenshotPath(path, saveDir),
+    (path: string) => !isManagedScreenshotPath(path, saveDir, captureOutboxRef.current),
     [saveDir],
   );
 

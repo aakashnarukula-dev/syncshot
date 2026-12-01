@@ -59,7 +59,7 @@ async function refreshSyncAccess() {
     if (generation !== accessGeneration || store().uid !== uid) return;
     if (access.state === "licensed" || access.state === "trial") {
       if (listeningUid !== uid) startListeners(uid);
-    } else stopListeners();
+    } else if (access.state === "expired") stopListeners();
   } finally { if (checkingGeneration === generation) checkingGeneration = null; }
 }
 let device: DeviceRef | null = null;
@@ -317,6 +317,7 @@ export async function startSyncEngine(): Promise<void> {
   });
 
   accessTimer = setInterval(() => { void refreshSyncAccess(); }, 60_000);
+  window.addEventListener("online", refreshSyncAccess);
   unsubAuth = watchAuth(
     (user) => {
       accessGeneration++;
@@ -349,6 +350,7 @@ export function stopSyncEngine(): void {
   accessGeneration++;
   if (accessTimer) clearInterval(accessTimer);
   accessTimer = null;
+  window.removeEventListener("online", refreshSyncAccess);
   stopListeners();
   unsubAuth?.();
   unsubAuth = null;

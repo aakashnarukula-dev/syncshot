@@ -35,12 +35,12 @@
     "redirects": [
       {
         "source": "/download/android",
-        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.15-008cef3c569ebaacdf5e2a448a1a80a4b6d0ffd8bcbde37ca151ccbcd7ae5e94.apk?alt=media",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.16-ad2930f5dd66c5420cb3aebc655afa7d1792aaa8609c900e90329a5b7f75d3ef.apk?alt=media",
         "type": 302
       },
       {
         "source": "/download/mac",
-        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fmacos%2FSyncShot-macOS-0.2.36-Apple-Silicon.zip?alt=media",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fmacos%2FSyncShot-macOS-0.2.37-Apple-Silicon.zip?alt=media",
         "type": 302
       }
     ]

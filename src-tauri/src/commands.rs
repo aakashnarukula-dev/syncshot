@@ -362,6 +362,7 @@ const MAX_REMOTE_IMAGE_CACHE_ENTRIES: usize = 32;
 struct RemoteImageMemoryCache {
     entries: VecDeque<(String, Vec<u8>)>,
     bytes: usize,
+    generation: u64,
 }
 
 static REMOTE_IMAGE_MEMORY_CACHE: OnceLock<Mutex<RemoteImageMemoryCache>> = OnceLock::new();
@@ -379,13 +380,16 @@ fn cached_remote_image(url: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn cache_remote_image(url: &str, bytes: &[u8]) {
-    if bytes.len() > MAX_REMOTE_IMAGE_CACHE_BYTES {
-        return;
+fn cache_remote_image(url: &str, bytes: &[u8], generation: u64) -> Result<(), String> {
+    let mut cache = remote_image_memory_cache()
+        .lock()
+        .map_err(|_| "Image cache unavailable")?;
+    if generation != cache.generation {
+        return Err("Screenshot account session changed".into());
     }
-    let Ok(mut cache) = remote_image_memory_cache().lock() else {
-        return;
-    };
+    if bytes.len() > MAX_REMOTE_IMAGE_CACHE_BYTES {
+        return Ok(());
+    }
     if let Some(index) = cache.entries.iter().position(|(key, _)| key == url) {
         if let Some((_, old)) = cache.entries.remove(index) {
             cache.bytes = cache.bytes.saturating_sub(old.len());
@@ -402,6 +406,7 @@ fn cache_remote_image(url: &str, bytes: &[u8]) {
             break;
         }
     }
+    Ok(())
 }
 
 fn synced_image_http_client() -> &'static reqwest::Client {
@@ -468,6 +473,10 @@ fn remote_image_download_lock(url: &str) -> std::sync::Arc<tauri::async_runtime:
 
 pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, String> {
     validate_synced_image_url(url)?;
+    let generation = remote_image_memory_cache()
+        .lock()
+        .map_err(|_| "Image cache unavailable")?
+        .generation;
     if let Some(bytes) = cached_remote_image(url) {
         return Ok(bytes);
     }
@@ -499,7 +508,7 @@ pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, Strin
         return Err("Synced image exceeds the 64 MB safety limit".to_string());
     }
     let bytes = bytes.to_vec();
-    cache_remote_image(url, &bytes);
+    cache_remote_image(url, &bytes, generation)?;
     capture_diagnostic(&format!(
         "image-download ms={} kb={}",
         started.elapsed().as_millis(),
@@ -555,17 +564,44 @@ pub fn clear_remote_image_cache() {
     if let Ok(mut cache) = remote_image_memory_cache().lock() {
         cache.entries.clear();
         cache.bytes = 0;
+        cache.generation = cache.generation.wrapping_add(1);
     }
 }
 
 /// Copy a Firebase screenshot straight from memory to NSPasteboard. No cache
 /// file is created, so cross-device auto-copy stays cloud-only.
 #[tauri::command]
-pub async fn copy_remote_image_to_clipboard(url: String) -> Result<(), String> {
+pub async fn copy_remote_image_to_clipboard(
+    url: String,
+    expected_revision: Option<i64>,
+) -> Result<bool, String> {
     let bytes = fetch_synced_image_bytes(&url).await?;
-    tauri::async_runtime::spawn_blocking(move || copy_image_bytes_to_clipboard(&bytes))
-        .await
-        .map_err(|e| format!("Clipboard task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            crate::clipboard::write_image_to_clipboard(&bytes, expected_revision)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = expected_revision;
+            copy_image_bytes_to_clipboard(&bytes).map(|_| true)
+        }
+    })
+    .await
+    .map_err(|e| format!("Clipboard task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn clipboard_revision() -> Option<i64> {
+    #[cfg(target_os = "macos")]
+    {
+        let count = objc2::rc::autoreleasepool(|_| crate::clipboard::pasteboard_change_count());
+        (count >= 0).then_some(count)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 /// Materialize a cloud image only for a native operation that requires a file
@@ -1202,6 +1238,32 @@ pub async fn save_edited_image_bytes(request: tauri::ipc::Request<'_>) -> Result
 #[tauri::command]
 pub async fn get_desktop_directory() -> Result<String, String> {
     Ok(get_syncshot_dir_path())
+}
+
+/// Durable staging for captures whose original has not reached Firebase.
+#[tauri::command]
+pub async fn get_capture_outbox(app: AppHandle, account_hash: String) -> Result<String, String> {
+    use tauri::Manager;
+    if account_hash.len() != 64 || !account_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Invalid capture account".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("CaptureOutbox")
+        .join(account_hash);
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&dir)
+        .map_err(|error| format!("Could not create capture outbox: {error}"))?;
+    Ok(dir.to_string_lossy().into_owned())
 }
 
 /// Remove the legacy screenshot directory after its images have migrated.

@@ -1,6 +1,7 @@
 package com.app.syncshot.ui
 
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,12 @@ import java.io.File
 /** Image side-effects shared by the viewer and notifications. Blocking download;
  *  call ensureFile off the main thread. */
 object ImageActions {
+    fun copy(ctx: Context, file: File) {
+        check(file.isFile && file.length() > 0L) { "Screenshot file is unavailable" }
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        ctx.getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newUri(ctx.contentResolver, "Screenshot", uri))
+    }
 
     /** A real on-disk file for the image: the received copy if present, else the
      *  full-resolution Storage object cached with its true extension. */

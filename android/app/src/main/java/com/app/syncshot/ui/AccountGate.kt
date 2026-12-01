@@ -29,7 +29,7 @@ fun AccountGate(content: @Composable () -> Unit) {
                 error = if (allowed) null else "Your trial has ended. Lifetime access is ₹999 in India or $9 internationally. Checkout is currently a demo and does not activate access."
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
-                allowed = false
+                allowed = AccountAccess.canReadCachedLibrary()
                 error = "Could not verify your account. Check your connection and try again."
             } finally { checking = false }
             if (!allowed) context.stopService(Intent(context, SyncService::class.java))

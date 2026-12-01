@@ -334,6 +334,18 @@ describe("ThumbnailItem", () => {
     view.unmount();
   });
 
+  it("uses the native cloud drag when preparing a local copy fails first", async () => {
+    prepareDragMock.mockRejectedValueOnce(new Error("Staging file disappeared"));
+    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    const image = view.getByAltText("Screenshot preview");
+    fireEvent.pointerDown(image, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(image, { pointerId: 1, buttons: 1, clientX: 40, clientY: 20 });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag",
+      expect.objectContaining({ url: "https://example.test/cold.png" })));
+    expect(startDragMock).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
   it("still deletes after the screenshot was opened", () => {
     vi.useFakeTimers();
     const onEdit = vi.fn();

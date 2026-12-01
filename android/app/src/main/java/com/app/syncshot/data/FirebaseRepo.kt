@@ -116,10 +116,28 @@ object FirebaseRepo {
         check(uid == owner) { "Account changed during upload" }
         require(full.size in 1..ImageFiles.MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
         val type = detectImageType(full)
-        AccountAccess.requireActive()
-        check(requireUid() == uid) { "Account changed during upload" }
         val sha = Hashing.sha256(full)
         val prefs = Prefs(ctx)
+        if (!manual && prefs.isScreenshotDeleted(uid, sha)) return
+        val thumb = kotlinx.coroutines.withContext(Dispatchers.Default) { Thumbs.make(full) }
+            ?: throw IllegalArgumentException("Screenshot is not a complete, readable image")
+        check(requireUid() == uid) { "Account changed during upload" }
+        val dao = AppDb.get(ctx).screenshots()
+        // Show the local original before access checks or Firestore round trips.
+        // Never replace an already-synced row with an optimistic retry.
+        cacheFullLocally(ctx, sha, full, type.mime)
+        screenshotUploads.withImage(uid, sha) {
+            if (manual || !prefs.isScreenshotDeleted(uid, sha)) {
+                dao.insertLocalPreview(ScreenshotEntity(
+                    id = "sha256-$sha", sha256 = sha, createdAt = System.currentTimeMillis(),
+                    deviceUid = uid, deviceName = Build.MODEL ?: "Android", platform = PLATFORM_ANDROID,
+                    width = thumb.width, height = thumb.height, bytes = full.size.toLong(),
+                    mime = type.mime, thumbPath = null, fullPath = null, status = "local",
+                ))
+            }
+        }
+        AccountAccess.requireActive()
+        check(requireUid() == uid) { "Account changed during upload" }
 
         val screenshots = db.collection("users").document(uid).collection("screenshots")
         val id = screenshotUploads.publish(uid, sha, isDeleted = { !manual && prefs.isScreenshotDeleted(uid, sha) }, lookup = {
@@ -128,10 +146,7 @@ object FirebaseRepo {
                 ScreenshotUploads.Existing(it.id, it.getString("status") == "full" && !it.getString("fullPath").isNullOrBlank())
             }
         }, upload = { id -> coroutineScope {
-            cacheFullLocally(ctx, sha, full, type.mime)
             val docRef = screenshots.document(id)
-            val thumb = kotlinx.coroutines.withContext(Dispatchers.Default) { Thumbs.make(full) }
-                ?: error("Screenshot is not a complete, readable image")
             val thumbPath = "users/$uid/screenshots/$id/thumb.webp"
             val fullPath = "users/$uid/screenshots/$id/full.${type.ext}"
             val fullRef = storage.getReference(fullPath)
@@ -143,34 +158,6 @@ object FirebaseRepo {
                 fullRef
                     .putBytes(full, StorageMetadata.Builder().setContentType(type.mime).build())
                     .await()
-            }
-
-            // Optimistic local row: the grid mirrors Room, so writing the row now (with
-            // status "local") makes the just-captured shot appear and render from its
-            // cached local file IMMEDIATELY — instead of only after the thumb finishes
-            // uploading and the Firestore doc is created. The server snapshot later
-            // upserts the same id (flipping status to thumb/full); the delete-reconcile
-            // never prunes status="local" rows, so this can't be wiped before it syncs.
-            runCatching {
-                AppDb.get(ctx).screenshots().upsertAll(
-                    listOf(
-                        ScreenshotEntity(
-                            id = id,
-                            sha256 = sha,
-                            createdAt = System.currentTimeMillis(),
-                            deviceUid = uid,
-                            deviceName = Build.MODEL ?: "Android",
-                            platform = PLATFORM_ANDROID,
-                            width = thumb.width,
-                            height = thumb.height,
-                            bytes = full.size.toLong(),
-                            mime = type.mime,
-                            thumbPath = null,
-                            fullPath = null,
-                            status = "local",
-                        )
-                    )
-                )
             }
 
             val thumbRef = storage.getReference(thumbPath)
@@ -268,11 +255,12 @@ object FirebaseRepo {
      *  instead of pulling the whole history up front. Always includes the newest
      *  `limit` docs, so fresh captures still stream in at the top. Includes
      *  optimistic local writes (pending serverTimestamps estimate to ~now → top). */
-    fun screenshotSnapshots(limit: Long): Flow<ScreenshotPage> = callbackFlow {
-        val reg = col("screenshots")
+    fun screenshotSnapshots(owner: String, limit: Long): Flow<ScreenshotPage> = callbackFlow {
+        val reg = db.collection("users").document(owner).collection("screenshots")
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(limit)
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
+                if (error != null) close(error)
                 if (snap != null) trySend(
                     ScreenshotPage(
                         snap.documents.mapNotNull { ScreenshotDoc.from(it) },
@@ -308,8 +296,8 @@ object FirebaseRepo {
     }
 
     /** Emits true once this device's own doc is marked revoked elsewhere. */
-    fun deviceRevokedFlow(deviceId: String): Flow<Boolean> = callbackFlow {
-        val reg = col("devices").document(deviceId).addSnapshotListener { snap, _ ->
+    fun deviceRevokedFlow(owner: String, deviceId: String): Flow<Boolean> = callbackFlow {
+        val reg = db.collection("users").document(owner).collection("devices").document(deviceId).addSnapshotListener { snap, _ ->
             trySend(snap?.getBoolean("revoked") == true)
         }
         awaitClose { reg.remove() }
@@ -319,26 +307,33 @@ object FirebaseRepo {
 
     /** Write a clipboard entry, dropping it if it duplicates the most-recent hash
      *  or exceeds the 100 KB text cap. */
-    suspend fun writeClipboard(ctx: Context, text: String) {
+    suspend fun writeClipboard(ctx: Context, text: String): Boolean {
+        val owner = requireUid()
+        val textBytes = text.toByteArray(Charsets.UTF_8)
+        require(text.isNotBlank()) { "Nothing to save" }
+        require(textBytes.size <= MAX_CLIP_BYTES) { "Clipboard text exceeds 100 KB" }
         AccountAccess.requireActive()
-        if (text.isBlank()) return
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIP_BYTES) return
-        val hash = Hashing.sha256(text.toByteArray(Charsets.UTF_8))
+        check(requireUid() == owner) { "Account changed while saving clipboard" }
+        val entries = db.collection("users").document(owner).collection("clipboard")
+        val device = deviceMap(ctx)
+        val hash = Hashing.sha256(textBytes)
 
-        val latest = col("clipboard")
+        val latest = entries
             .orderBy("createdAt", Query.Direction.DESCENDING).limit(1).get().await()
-        if (latest.documents.firstOrNull()?.getString("hash") == hash) return
+        if (latest.documents.firstOrNull()?.getString("hash") == hash) return false
+        check(requireUid() == owner) { "Account changed while saving clipboard" }
 
-        col("clipboard").add(
+        entries.add(
             mapOf(
                 "text" to text,
                 "hash" to hash,
                 "createdAt" to FieldValue.serverTimestamp(),
-                "device" to deviceMap(ctx),
+                "device" to device,
                 "pinned" to false,
                 "charCount" to text.length,
             )
         ).await()
+        return true
     }
 
     fun clipboardSnapshots(): Flow<List<ClipItem>> = callbackFlow {
