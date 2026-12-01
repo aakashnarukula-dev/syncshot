@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -56,6 +57,9 @@ internal fun UpdateBannerContent(
             Column(Modifier.weight(1f)) {
                 Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
                 Text(detail, style = MaterialTheme.typography.bodyMedium)
+                if (state is UpdateState.Available && state.release.notes.isNotBlank()) {
+                    Text(state.release.notes, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
             }
             when (state) {
                 is UpdateState.Available -> Button(onClick = onInstall) { Text("Install") }

@@ -110,14 +110,22 @@ xattr -d com.apple.quarantine /Applications/SyncShot.app
 
 Install the [signed Android APK](https://syncshot-app.web.app/download/android) once. Existing installations through 2.0.14 need this same one-time upgrade. Install over the existing copy to keep your gallery and sign-in.
 
-From 2.0.15, SyncShot checks at launch, while open, and periodically in the background. A new stable version downloads automatically. Tap **Install** in SyncShot and follow Android’s prompts. Android may ask you to allow SyncShot to install updates. You can also check from **Profile**.
+SyncShot checks at launch, while open, and periodically in the background. From 2.0.22, a Firebase push also triggers a check when a release goes live. Allow notifications to see update alerts while the app is closed. Tap **Install** in SyncShot to download and verify the update, then follow Android’s prompts. You can also check from **Profile**.
 
 ### Publish installers to Firebase
 
 Build the signed release, then stage it in SyncShot's Storage bucket. Each command verifies the artifact, uploads a versioned object, and downloads it again to compare SHA-256. Android also checks the release signing certificate. Use a Google Cloud account with write access to the release bucket.
 
 ```sh
-python3 scripts/firebase-release.py --android-apk android/app/build/outputs/apk/release/app-release.apk
+python3 scripts/firebase-release.py --android-apk android/app/build/outputs/apk/release/app-release.apk --notes "Release notes"
+python3 scripts/firebase-release.py --promote-android
+```
+
+Promotion deploys Hosting, verifies the live manifest and APK hash, then announces the release through Firebase Cloud Messaging. If only the announcement fails, retry with `--announce-android`. Use `--validate-announcement` to validate the live release and push request without sending an alert. The publisher also needs FCM send permission on the SyncShot project.
+
+For a Mac-only release, stage the installer and deploy Hosting.
+
+```sh
 python3 scripts/firebase-release.py --mac-app src-tauri/target/release/bundle/macos/SyncShot.app
 (cd syncshot-landing && firebase deploy --only hosting:landing --project syncshot-v2)
 ```

@@ -106,18 +106,20 @@ internal class AppUpdates(private val app: Context) {
 
     fun check() { scope.launch { refresh(manual = true) } }
 
-    suspend fun refresh(manual: Boolean = false): Boolean = lock.withLock {
+    suspend fun refresh(manual: Boolean = false, announcedVersion: Long = 0): Boolean = lock.withLock {
         withContext(Dispatchers.IO) {
             restore()
             if (ui.value is UpdateState.Installing || ui.value is UpdateState.Confirming) return@withContext true
             val now = android.os.SystemClock.elapsedRealtime()
-            if (!manual && lastCheck != 0L && now - lastCheck < 60_000) return@withContext true
+            if (!manual && announcedVersion == 0L && lastCheck != 0L && now - lastCheck < 60_000) return@withContext true
             lastCheck = now
             val previous = ui.value
             if (manual && previous !is UpdateState.Available) ui.value = UpdateState.Checking
             try {
                 val json = readReleaseAsset(FEED) { input, _ -> readManifestText(input) }
                 val release = UpdateRelease.parse(json)
+                // A push only wakes the checker. Wait for the matching live feed before showing an offer.
+                if (release.code < announcedVersion) return@withContext false
                 if (release.code <= BuildConfig.VERSION_CODE) {
                     prefs.edit().remove("manifest").apply()
                     ui.value = if (manual) UpdateState.Current else UpdateState.Idle
@@ -146,7 +148,7 @@ internal class AppUpdates(private val app: Context) {
 
     @Suppress("MissingPermission")
     private fun notifyIfBackground(release: UpdateRelease) {
-        if (activityRef.get() != null || prefs.getLong("notified", 0) == release.code) return
+        if (activityRef.get() != null || prefs.getLong("notified", 0) >= release.code) return
         val manager = NotificationManagerCompat.from(app)
         if (!manager.areNotificationsEnabled()) return
         val channel = "app-updates"
@@ -156,8 +158,10 @@ internal class AppUpdates(private val app: Context) {
         val notice = NotificationCompat.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_stat_frame)
             .setContentTitle("SyncShot ${release.name} is available")
-            .setContentText("Open SyncShot to install the update.").setAutoCancel(true).setContentIntent(open).build()
-        manager.notify(32014, notice)
+            .setContentText(release.notes.ifBlank { "Open SyncShot to install the update." })
+            .setAutoCancel(true).setContentIntent(open)
+        if (release.notes.isNotBlank()) notice.setStyle(NotificationCompat.BigTextStyle().bigText(release.notes))
+        manager.notify(32014, notice.build())
         prefs.edit().putLong("notified", release.code).apply()
     }
 
@@ -290,5 +294,10 @@ class UpdateStatusReceiver : BroadcastReceiver() {
 }
 
 class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork() = if ((applicationContext as SsxApp).updates.refresh()) Result.success() else Result.retry()
+    override suspend fun doWork(): Result {
+        val version = inputData.getLong("announcedVersion", 0)
+        if (version in 1..BuildConfig.VERSION_CODE.toLong()) return Result.success()
+        val refreshed = (applicationContext as SsxApp).updates.refresh(announcedVersion = version)
+        return if (refreshed) Result.success() else Result.retry()
+    }
 }

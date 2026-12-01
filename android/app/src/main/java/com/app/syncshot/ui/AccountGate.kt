@@ -14,18 +14,20 @@ import com.app.syncshot.data.AccountAccess
 import com.app.syncshot.sync.SyncService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun AccountGate(content: @Composable () -> Unit) {
     val context = LocalContext.current
-    var allowed by remember { mutableStateOf(false) }
+    var allowed by remember { mutableStateOf(AccountAccess.canReadCachedLibrary()) }
     var checking by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableStateOf(0) }
     LaunchedEffect(retry) {
         do {
             try {
-                allowed = AccountAccess.check()
+                allowed = withTimeoutOrNull(12_000) { AccountAccess.check() }
+                    ?: error("Account access check timed out")
                 error = if (allowed) null else "Your trial has ended. Lifetime access is ₹999 in India or $9 internationally. Checkout is currently a demo and does not activate access."
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
@@ -37,12 +39,12 @@ fun AccountGate(content: @Composable () -> Unit) {
         } while (true)
     }
     if (allowed) content()
+    else if (checking) StartupGallery()
     else Box(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(modifier = Modifier.widthIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Your SyncShot account", style = MaterialTheme.typography.headlineSmall)
-            if (checking) CircularProgressIndicator()
             error?.let { Text(it) }
-            Button(enabled = !checking, onClick = { checking = true; retry++ }) { Text("Check access again") }
+            Button(onClick = { checking = true; retry++ }) { Text("Check access again") }
             com.app.syncshot.ui.theme.AppearanceControl(Modifier.fillMaxWidth())
             TextButton(onClick = { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() }) { Text("Sign out") }
         }

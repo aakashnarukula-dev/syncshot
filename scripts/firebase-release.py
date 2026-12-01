@@ -1,4 +1,4 @@
-"""Stage a signed SyncShot installer in Firebase Storage and update Hosting's release pointers."""
+"""Stage signed installers and publish Android updates through Firebase."""
 import argparse
 import hashlib
 import json
@@ -10,10 +10,14 @@ import subprocess
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "syncshot-landing"
+PROJECT = "syncshot-v2"
+SITE_URL = "https://syncshot-app.web.app"
+ANDROID_FEED = SITE / "public/android-update.json"
+ANDROID_TOPIC = "syncshot_android_releases"
 BUCKET = "syncshot-v2.firebasestorage.app"
 ANDROID_CERT = "17d0136e5ac92045c63a0eaf41a4e05994cb2f5fb5c1e4cf3e665fb8af46feb3"
 
@@ -49,7 +53,7 @@ def publish(file, folder, name, content_type):
     return url, digest
 
 
-def android(file):
+def android(file, notes):
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or
                Path.home() / "Library/Android/sdk")
     builds = [p for p in (sdk / "build-tools").iterdir() if re.fullmatch(r"\d+\.\d+\.\d+", p.name)]
@@ -63,11 +67,10 @@ def android(file):
     if not pkg or "application-debuggable" in info:
         raise SystemExit("Expected a SyncShot release APK.")
     code, version = pkg.groups()
-    manifest = SITE / "public/android-update.json"
-    if manifest.exists() and int(code) < json.loads(manifest.read_text())["versionCode"]:
+    if ANDROID_FEED.exists() and int(code) < json.loads(ANDROID_FEED.read_text())["versionCode"]:
         raise SystemExit("Refusing to downgrade Android feed.")
     try:
-        with urlopen("https://syncshot-app.web.app/android-update.json", timeout=30) as response:
+        with urlopen(f"{SITE_URL}/android-update.json", timeout=30) as response:
             live = json.load(response)
     except HTTPError as error:
         if error.code != 404:
@@ -78,8 +81,39 @@ def android(file):
         if int(code) < live["versionCode"] or (int(code) == live["versionCode"] and digest != live["sha256"]):
             raise SystemExit("Android versionCode must increase for a changed live binary.")
     url, digest = publish(file, "android", f"SyncShot-Android-{version}.apk", "application/vnd.android.package-archive")
-    write_json(manifest, dict(versionCode=int(code), versionName=version, url=url, sha256=digest))
+    write_json(ANDROID_FEED, dict(versionCode=int(code), versionName=version, url=url, sha256=digest, notes=notes))
     return url
+
+
+def announce_android(validate_only=False):
+    expected = json.loads(ANDROID_FEED.read_text())
+    with urlopen(Request(f"{SITE_URL}/android-update.json", headers={"Cache-Control": "no-cache"}), timeout=30) as response:
+        live = json.load(response)
+    if live != expected:
+        raise SystemExit("Live Android update feed does not match the staged release.")
+    with urlopen(f"{SITE_URL}/download/android", timeout=45) as response:
+        if response.url != live["url"] or checksum(response) != live["sha256"]:
+            raise SystemExit("Live Android installer does not match the staged release.")
+    message = {
+        "topic": ANDROID_TOPIC,
+        "data": {
+            "type": "app_update",
+            "versionCode": str(live["versionCode"]),
+            "versionName": live["versionName"],
+            "notes": live.get("notes", ""),
+        },
+        "android": {"priority": "HIGH", "collapse_key": "syncshot-app-update", "ttl": "604800s"},
+    }
+    token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+    request = Request(
+        f"https://fcm.googleapis.com/v1/projects/{PROJECT}/messages:send",
+        data=json.dumps({"message": message, "validate_only": validate_only}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=30) as response:
+        name = json.load(response)["name"]
+    verb = "Validated" if validate_only else "Announced"
+    print(f"{verb} Android {live['versionName']} through FCM ({name}).")
 
 
 def macos(bundle):
@@ -108,9 +142,21 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--android-apk", type=Path)
     group.add_argument("--mac-app", type=Path)
+    group.add_argument("--promote-android", action="store_true", help="Deploy Hosting, verify the live APK, and send its update push.")
+    group.add_argument("--announce-android", action="store_true", help="Retry announcing an already-live Android release.")
+    group.add_argument("--validate-announcement", action="store_true", help="Validate the live release and FCM request without sending it.")
+    parser.add_argument("--notes", default="", help="Release notes to show in Android. Use with --android-apk.")
     args = parser.parse_args()
+    if args.notes and (not args.android_apk or len(args.notes.encode()) > 1000):
+        parser.error("--notes requires --android-apk and must be 1000 bytes or fewer")
+    if args.promote_android or args.announce_android or args.validate_announcement:
+        if args.promote_android:
+            subprocess.run(["firebase", "deploy", "--only", "hosting:landing", "--project", PROJECT, "--non-interactive"],
+                           cwd=SITE, check=True)
+        announce_android(validate_only=args.validate_announcement)
+        return
     if args.android_apk:
-        source, url = "/download/android", android(args.android_apk)
+        source, url = "/download/android", android(args.android_apk, args.notes.strip())
     else:
         source, url = "/download/mac", macos(args.mac_app)
     config = SITE / "firebase.json"
@@ -120,7 +166,11 @@ def main():
     redirects.append({"source": source, "destination": url, "type": 302})
     redirects.sort(key=lambda entry: entry["source"])
     write_json(config, data)
-    print(f"Verified {url}. Deploy hosting:landing to promote {source}.")
+    print(f"Verified {url}.")
+    if args.android_apk:
+        print("Run scripts/firebase-release.py --promote-android to publish and announce the release.")
+    else:
+        print(f"Deploy hosting:landing to promote {source}.")
 
 
 if __name__ == "__main__":

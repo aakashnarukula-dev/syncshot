@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.app.syncshot.R
 
 @Composable
-internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -> Unit) {
+internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -> Unit, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     Box(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -47,6 +47,7 @@ internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -
                 ) {
                     NavigationBarItem(
                         selected = tab == 0,
+                        enabled = enabled,
                         onClick = { onSelect(0) },
                         icon = {
                             val icon = if (tab == 0) R.drawable.symbol_photo_library_fill1 else R.drawable.symbol_photo_library
@@ -57,6 +58,7 @@ internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -
                     Spacer(Modifier.width(64.dp))
                     NavigationBarItem(
                         selected = tab == 1,
+                        enabled = enabled,
                         onClick = { onSelect(1) },
                         icon = {
                             val icon = if (tab == 1) R.drawable.symbol_assignment_fill1 else R.drawable.symbol_assignment
@@ -70,14 +72,21 @@ internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -
                 modifier = Modifier.align(Alignment.TopCenter)
                     .background(colors.surface, CircleShape).padding(4.dp),
             ) {
-                FloatingActionButton(
-                    onClick = onUpload,
-                    modifier = Modifier.size(56.dp),
-                    shape = CircleShape,
-                    containerColor = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
-                ) {
-                    Icon(painterResource(R.drawable.symbol_cloud_upload), contentDescription = "Upload screenshot")
+                if (enabled) {
+                    FloatingActionButton(
+                        onClick = onUpload,
+                        modifier = Modifier.size(56.dp),
+                        shape = CircleShape,
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                    ) {
+                        Icon(painterResource(R.drawable.symbol_cloud_upload), contentDescription = "Upload screenshot")
+                    }
+                } else {
+                    Box(Modifier.size(56.dp).background(colors.surfaceContainerHighest, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.symbol_cloud_upload), contentDescription = null,
+                            tint = colors.onSurface.copy(alpha = 0.38f))
+                    }
                 }
             }
         }

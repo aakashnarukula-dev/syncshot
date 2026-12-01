@@ -55,7 +55,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
@@ -217,7 +216,9 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        LazyVerticalGrid(
+                        if (shots.itemCount == 0 && shots.loadState.refresh is LoadState.Loading) {
+                            GalleryShimmer()
+                        } else LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Adaptive(112.dp),
                             modifier = Modifier.fillMaxSize(),
@@ -229,7 +230,6 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
                                 item(span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                         when (shots.loadState.refresh) {
-                                            is LoadState.Loading -> CircularProgressIndicator()
                                             is LoadState.Error -> TextButton(onClick = shots::retry) {
                                                 Text("Could not load screenshots. Try again")
                                             }

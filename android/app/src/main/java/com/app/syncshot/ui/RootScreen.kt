@@ -139,7 +139,7 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AppHeader(onProfile: () -> Unit) {
+internal fun AppHeader(onProfile: (() -> Unit)? = null) {
     val titleStyle = MaterialTheme.typography.titleLarge
     val logoSize = with(LocalDensity.current) { titleStyle.fontSize.toDp() }
     TopAppBar(
@@ -154,7 +154,9 @@ private fun AppHeader(onProfile: () -> Unit) {
         },
         actions = {
             AppearanceButton()
-            IconButton(onClick = onProfile) { Icon(painterResource(R.drawable.symbol_account_circle), "Profile") }
+            IconButton(enabled = onProfile != null, onClick = { onProfile?.invoke() }) {
+                Icon(painterResource(R.drawable.symbol_account_circle), "Profile")
+            }
         },
     )
 }
