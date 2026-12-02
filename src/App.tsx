@@ -107,16 +107,10 @@ function isManagedScreenshotPath(path: string, dir: string, outbox?: string | nu
   return path.startsWith(root);
 }
 
-function computeThumbWindowHeight(count: number): number {
-  if (count <= 0) return THUMB_MIN_HEIGHT + COL_TOGGLE_HEIGHT;
-  const raw = count * THUMB_ITEM_HEIGHT + Math.max(0, count - 1) * THUMB_GAP + THUMB_VERT_PAD;
-  return Math.max(THUMB_MIN_HEIGHT, Math.min(raw, THUMB_MAX_HEIGHT)) + COL_TOGGLE_HEIGHT;
-}
-
-// Clipboard view height: fit the card count, clamped to the same max as the
-// screenshot list (internal scroll past that). Empty state gets one-card height.
-function computeClipWindowHeight(count: number): number {
-  if (count <= 0) return THUMB_MIN_HEIGHT + COL_TOGGLE_HEIGHT;
+// Both tabs use the Text list's preferred height. Measure once on expansion
+// so switching tabs or changing the screenshot list can't resize the rail.
+function expandedRailHeight(): number {
+  const count = useSyncStore.getState().clipboard.length;
   const raw = count * CLIP_ITEM_HEIGHT + Math.max(0, count - 1) * CLIP_GAP + THUMB_VERT_PAD;
   return Math.max(THUMB_MIN_HEIGHT, Math.min(raw, THUMB_MAX_HEIGHT)) + COL_TOGGLE_HEIGHT;
 }
@@ -181,77 +175,17 @@ const DEFAULT_SHORTCUTS: KeyboardShortcut[] = [
   { id: "window", action: "Capture Window", shortcut: "CommandOrControl+Shift+D", enabled: false },
 ];
 
-type DisplayRect = { left: number; top: number; width: number; height: number };
-
-// Cache the display's true AppKit visibleFrame. It is already the usable work
-// area (menu bar and Dock excluded) in Tauri's logical-position coordinate
-// space, so the compact launcher and full-height rail can share one centre.
-let cachedWorkArea: DisplayRect | null = null;
-function cacheRect(rect: DisplayRect) {
-  cachedWorkArea = rect;
+// AppKit places and centers the rail in the same coordinate space it uses
+// when the pointer moves displays or the Dock changes the usable bounds.
+async function setRailFrame(width: number, height: number, x?: number, y?: number) {
+  await invoke<void>("set_rail_frame", { width, height, x, y });
 }
 
-function centeredPillY(workArea: DisplayRect): number {
-  return Math.round(
-    workArea.top + Math.max(0, (workArea.height - COLLAPSED_HEIGHT) / 2),
-  );
-}
-
-// Resolve the usable rect of the physical display under a point (or the cursor
-// when no point is given) via CoreGraphics hit-testing + NSScreen.visibleFrame.
-// winit's availableMonitors() reports positions in a single global PHYSICAL
-// space, so dividing each monitor by its OWN scaleFactor mismatched the cursor's
-// display across mixed-DPI setups (retina built-in + scale-1 externals). The
-// rect is already in global top-left-origin POINTS = LogicalPosition space.
-async function cursorDisplayRect(
-  mouseX?: number,
-  mouseY?: number,
-): Promise<DisplayRect | null> {
-  try {
-    const r = await invoke<[number, number, number, number] | null>("cursor_display_bounds", {
-      x: mouseX,
-      y: mouseY,
-    });
-    return r ? { left: r[0], top: r[1], width: r[2], height: r[3] } : null;
-  } catch {
-    return null;
-  }
-}
-
-function expandedColumnGeometry(
-  view: ColumnView,
-  workArea: DisplayRect,
-): { height: number; y: number } {
-  if (view === "screenshots") {
-    return { height: workArea.height, y: workArea.top };
-  }
-  const height = Math.min(
-    computeClipWindowHeight(useSyncStore.getState().clipboard.length),
-    workArea.height,
-  );
-  return {
-    height,
-    y: workArea.top + Math.max(0, (workArea.height - height) / 2),
-  };
-}
-
-function setRailFrame(x: number, y: number, width: number, height: number, preferredHeight = 0) {
-  return invoke<void>("set_rail_frame", { x, y, width, height, preferredHeight });
-}
-
-async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: number) {
+async function showThumbnailWindow(mouseX?: number, mouseY?: number) {
   const appWindow = getCurrentWindow();
-  const fallbackHeight = computeThumbWindowHeight(count);
+  // Restore overlay behavior whenever the shared window returns from settings.
+  await tweak(() => invoke("set_pill_all_spaces", { enable: true }));
 
-  // Restore overlay behavior whenever this shared window returns to the pill.
-  // Without this, opening Preferences once left future rails confined to the
-  // current Space instead of following the user across desktops/fullscreen apps.
-  try { await invoke("set_pill_all_spaces", { enable: true }); } catch (e) { console.error("set pill Space behavior failed:", e); }
-
-  // Kick off the display query immediately and run the geometry-independent
-  // window flags concurrently, instead of awaiting ~6 IPC calls one-by-one.
-  // Passing undefined coords lets Rust fall back to the current cursor.
-  const rectPromise = cursorDisplayRect(mouseX, mouseY);
   const flags = Promise.all([
     appWindow.setDecorations(false).catch(() => {}),
     appWindow.setResizable(false).catch(() => {}),
@@ -263,23 +197,7 @@ async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: numb
       radius: RAIL_RADIUS,
     }).catch(() => {}),
   ]);
-
-  let placed = false;
-  try {
-    const rect = await rectPromise;
-    if (rect) {
-      const x = rect.left; // flush to the left screen edge (pill touches edge)
-      cacheRect(rect);
-      await setRailFrame(x, rect.top, THUMB_WIDTH, rect.height);
-      placed = true;
-    }
-  } catch {}
-
-  if (!placed) {
-    await appWindow.setSize(new LogicalSize(THUMB_WIDTH, fallbackHeight));
-    await appWindow.center();
-  }
-
+  await setRailFrame(THUMB_WIDTH, expandedRailHeight(), mouseX, mouseY);
   await flags;
   // Showing an already visible Tauri window makes it key and interrupts editing.
   if (!(await appWindow.isVisible())) await appWindow.show();
@@ -287,73 +205,26 @@ async function showThumbnailWindow(count: number, mouseX?: number, mouseY?: numb
 
 async function showCollapsedThumbnail() {
   const appWindow = getCurrentWindow();
-  try { await invoke("set_pill_all_spaces", { enable: true }); } catch (e) { console.error("set pill Space behavior failed:", e); }
-  try { await appWindow.setDecorations(false); } catch {}
-  try { await appWindow.setResizable(false); } catch {}
-  // Native NSVisualEffectView always owns the window's full rectangular layer.
-  // Even with a corner radius it left a faint glass square visible outside the
-  // CSS capsule. The small launcher uses its own clipped translucent surface;
-  // native Sidebar vibrancy is restored only when the full rail expands.
-  try { await appWindow.clearEffects(); } catch {}
-  const rect = await cursorDisplayRect() ?? cachedWorkArea;
-  if (rect) {
-    cacheRect(rect);
-    await setRailFrame(rect.left, centeredPillY(rect), COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
-  } else {
-    await appWindow.setSize(new LogicalSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT));
-  }
-  try { await appWindow.setAlwaysOnTop(true); } catch {}
-  try { await appWindow.setContentProtected(false); } catch {}
-  // Showing an already visible Tauri window makes it key and interrupts editing.
+  await tweak(() => invoke("set_pill_all_spaces", { enable: true }));
+  await tweak(() => appWindow.setDecorations(false));
+  await tweak(() => appWindow.setResizable(false));
+  // Native vibrancy covers the whole rectangular window. The small launcher
+  // instead uses its own clipped translucent capsule.
+  await tweak(() => appWindow.clearEffects());
+  await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
+  await tweak(() => appWindow.setAlwaysOnTop(true));
+  await tweak(() => appWindow.setContentProtected(false));
   if (!(await appWindow.isVisible())) await appWindow.show();
 }
 
-// Expand from the collapsed pill. The window is ALREADY visible with its flags
-// set, so we skip the decoration/alwaysOnTop/show IPC (pure latency on expand)
-// and only change geometry. Caller resizes while the column is still transparent
-// (opacity 0, pre-reveal) so the grow/move is invisible — no jump.
-async function expandThumbWindow(view: ColumnView, thumbCount: number) {
+async function expandThumbWindow() {
   const appWindow = getCurrentWindow();
-  const workArea = await cursorDisplayRect() ?? cachedWorkArea;
-  try {
-    await appWindow.setEffects({
-      effects: [Effect.Sidebar],
-      state: EffectState.Active,
-      radius: RAIL_RADIUS,
-    }).catch(() => {});
-    if (workArea) {
-      cacheRect(workArea);
-      const x = workArea.left;
-      const { height, y } = expandedColumnGeometry(view, workArea);
-      await setRailFrame(x, y, THUMB_WIDTH, height, view === "clipboard" ? computeClipWindowHeight(useSyncStore.getState().clipboard.length) : 0);
-    } else {
-      const height = view === "screenshots"
-        ? computeThumbWindowHeight(thumbCount)
-        : computeClipWindowHeight(useSyncStore.getState().clipboard.length);
-      await appWindow.setSize(new LogicalSize(THUMB_WIDTH, height));
-    }
-  } catch {}
-}
-
-async function resizeThumbWindowKeepingBottom(count: number) {
-  const appWindow = getCurrentWindow();
-  try {
-    const workArea = await cursorDisplayRect() ?? cachedWorkArea;
-    let placed = false;
-    if (workArea) {
-      cacheRect(workArea);
-      const x = workArea.left;
-      const newH = workArea.height;
-      const y = workArea.top;
-      await setRailFrame(x, y, THUMB_WIDTH, newH);
-      placed = true;
-    }
-    if (!placed) {
-      await appWindow.setSize(new LogicalSize(THUMB_WIDTH, computeThumbWindowHeight(count)));
-    }
-  } catch (e) {
-    console.error("resize thumb window failed:", e);
-  }
+  await tweak(() => appWindow.setEffects({
+    effects: [Effect.Sidebar],
+    state: EffectState.Active,
+    radius: RAIL_RADIUS,
+  }));
+  await setRailFrame(THUMB_WIDTH, expandedRailHeight());
 }
 
 function getEditorPathFromHash(): string | null {
@@ -665,9 +536,9 @@ function MainApp() {
   // Show the column, then trigger its open animation (now that it's visible).
   // Fresh reveals (capture / synced-in shot / dock click) always land on the
   // screenshots view so the new shot is what the user sees.
-  const openThumbnailWindow = useCallback(async (count: number, mouseX?: number, mouseY?: number) => {
+  const openThumbnailWindow = useCallback(async (mouseX?: number, mouseY?: number) => {
     setColumnViewBoth("screenshots");
-    await showThumbnailWindow(count, mouseX, mouseY);
+    await showThumbnailWindow(mouseX, mouseY);
     // Wait for the freshly-shown window (already at final geometry, content
     // opacity:0) to paint before running the genie-in — a single rAF can fire
     // before the compositor shows it, which reads as a flash.
@@ -717,16 +588,11 @@ function MainApp() {
     recordRailActivity();
   }, [recordRailActivity]);
 
-  // Toggle Screenshots/Text while expanded: swap the view instantly (both
-  // lists stay mounted), let the new content paint at the current size, then
-  // resize the window to fit the active view. Content-stable-then-resize —
-  // same anti-flash ordering as expand — so there's no jump.
-  const handleColumnViewChange = useCallback(async (view: ColumnView) => {
+  // Both lists stay mounted inside the same native window.
+  const handleColumnViewChange = useCallback((view: ColumnView) => {
     if (columnViewRef.current === view) return;
     setColumnViewBoth(view);
     recordRailActivity();
-    await waitForRailPaint();
-    await expandThumbWindow(view, thumbsRef.current.length);
   }, [setColumnViewBoth, recordRailActivity]);
   const [shortcuts, setShortcuts] = useState<KeyboardShortcut[]>(DEFAULT_SHORTCUTS);
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -759,7 +625,7 @@ function MainApp() {
   useEffect(() => {
     registerIncomingScreenshotPreview((_item, cloudPath) => {
       if (!omitPendingPaths([cloudPath], pendingRemovalPathsRef.current, railIdentity).length) return;
-      const next = mergeThumbPages([cloudPath]);
+      mergeThumbPages([cloudPath]);
 
       if (modeRef.current !== "thumbnail" || isCapturingRef.current) return;
       setMode("thumbnail");
@@ -770,7 +636,6 @@ function MainApp() {
           const visible = await getCurrentWindow().isVisible();
           if (!isCollapsedRef.current && visible) {
             recordRailActivity();
-            await resizeThumbWindowKeepingBottom(next.length);
             return;
           }
         } catch {}
@@ -778,7 +643,7 @@ function MainApp() {
         if (incomingRevealRef.current) return;
         isCollapsedRef.current = false;
         setIsCollapsed(false);
-        const reveal = openThumbnailWindow(next.length)
+        const reveal = openThumbnailWindow()
           .finally(() => {
             if (incomingRevealRef.current === reveal) incomingRevealRef.current = null;
           });
@@ -1236,7 +1101,7 @@ function MainApp() {
       // the session order matches what a quit/reopen will render. Its name is
       // `shot_{now}.png`, so its capture epoch ranks it on top — and it stays on
       // top after reopen (its createdAt/shot_{ts} outranks every existing shot).
-      const next = updateThumbs((prev) => [
+      updateThumbs((prev) => [
         finalPath,
         ...prev.filter((path) => path !== finalPath),
       ]);
@@ -1268,7 +1133,7 @@ function MainApp() {
         isCollapsedRef.current = false;
         setIsCollapsed(false);
       });
-      await openThumbnailWindow(next.length, mouseX, mouseY);
+      await openThumbnailWindow(mouseX, mouseY);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const normalizedError = errorMessage.toLowerCase();
@@ -1291,7 +1156,7 @@ function MainApp() {
           isCollapsedRef.current = false;
           setIsCollapsed(false);
         });
-        await openThumbnailWindow(thumbsRef.current.length);
+        await openThumbnailWindow();
       }
 
       if (normalizedError.includes("permission") || normalizedError.includes("denied") || normalizedError.includes("not authorized")) {
@@ -1488,12 +1353,11 @@ function MainApp() {
         try {
           [mx, my] = await invoke<[number, number]>("get_mouse_position");
         } catch {}
-        cachedWorkArea = null;
         setMode("thumbnail");
         if (thumbsRef.current.length > 0) {
           isCollapsedRef.current = false;
           setIsCollapsed(false);
-          await openThumbnailWindow(thumbsRef.current.length, mx, my);
+          await openThumbnailWindow(mx, my);
         } else {
           isCollapsedRef.current = true;
           setIsCollapsed(true);
@@ -1588,7 +1452,7 @@ function MainApp() {
       await openPairing();
       return;
     }
-    await handleColumnViewChange("screenshots").catch(console.error);
+    handleColumnViewChange("screenshots");
     for (const path of paths) {
       if (useSyncStore.getState().uid !== owner) break;
       try {
@@ -1749,8 +1613,6 @@ function MainApp() {
       setMode("thumbnail");
       await waitForRailPaint();
       try { await showCollapsedThumbnail(); } catch {}
-    } else if (!isCollapsedRef.current) {
-      await resizeThumbWindowKeepingBottom(remaining.length);
     }
   }, [mergeThumbPages, saveDir, updateThumbs]);
 
@@ -1771,7 +1633,7 @@ function MainApp() {
       try {
         if (collapsed) await showCollapsedThumbnail();
         else {
-          await expandThumbWindow(columnViewRef.current, thumbsRef.current.length);
+          await expandThumbWindow();
           if (generation === transition.generation) {
             setOpenSignal(n => n + 1);
           }

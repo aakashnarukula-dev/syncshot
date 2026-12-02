@@ -1751,57 +1751,42 @@ pub async fn request_capture_permission(app: AppHandle) -> Result<bool, String> 
     .map_err(|e| format!("Permission task failed: {e}"))?
 }
 
-/// Move both edges of the rail in one AppKit update. Separate size and position
-/// calls briefly place the pill at the top of the screen between clicks.
+/// Place and size the rail together so its midpoint stays fixed during expansion.
 #[tauri::command]
 pub async fn set_rail_frame(
     window: tauri::WebviewWindow,
-    x: f64,
-    y: f64,
     width: f64,
     height: f64,
-    preferred_height: Option<f64>,
+    x: Option<f64>,
+    y: Option<f64>,
 ) -> Result<(), String> {
-    if window.label() != "main"
-        || ![x, y, width, height].iter().all(|n| n.is_finite())
-        || width <= 0.0
-        || height <= 0.0
-    {
+    if window.label() != "main" || ![width, height].iter().all(|n| n.is_finite() && *n > 0.0) {
         return Err("Invalid rail frame".into());
     }
     #[cfg(target_os = "macos")]
     {
-        use objc2_app_kit::{NSScreen, NSView};
-        use objc2_foundation::{NSPoint, NSRect, NSSize};
-        use objc2_modern::MainThreadMarker;
+        extern "C" {
+            fn syncshot_place_rail(
+                view: *mut std::ffi::c_void,
+                width: f64,
+                height: f64,
+                x: f64,
+                y: f64,
+            ) -> bool;
+        }
+
         let (tx, mut rx) = tauri::async_runtime::channel(1);
         window
             .with_webview(move |webview| {
-                let frame_applied = MainThreadMarker::new()
-                    .and_then(|mtm| {
-                        let view = unsafe { &*webview.inner().cast::<NSView>() };
-                        let window = view.window()?;
-                        // AppKit's primary screen defines the origin for all displays.
-                        let primary = NSScreen::screens(mtm).firstObject()?;
-                        let bottom = primary.frame().size.height - y - height;
-                        let frame =
-                            NSRect::new(NSPoint::new(x, bottom), NSSize::new(width, height));
-                        extern "C" {
-                            fn syncshot_set_rail_preferred_height(
-                                view: *mut std::ffi::c_void,
-                                height: f64,
-                            );
-                        }
-                        unsafe {
-                            syncshot_set_rail_preferred_height(
-                                webview.inner().cast(),
-                                preferred_height.unwrap_or(0.0),
-                            )
-                        };
-                        window.setFrame_display(frame, true);
-                        Some(())
-                    })
-                    .is_some();
+                let frame_applied = unsafe {
+                    syncshot_place_rail(
+                        webview.inner().cast(),
+                        width,
+                        height,
+                        x.unwrap_or(f64::NAN),
+                        y.unwrap_or(f64::NAN),
+                    )
+                };
                 let _ = tx.try_send(frame_applied);
             })
             .map_err(|e| e.to_string())?;
@@ -1814,9 +1799,13 @@ pub async fn set_rail_frame(
         window
             .set_size(tauri::LogicalSize::new(width, height))
             .map_err(|e| e.to_string())?;
-        window
-            .set_position(tauri::LogicalPosition::new(x, y))
-            .map_err(|e| e.to_string())?;
+        if let (Some(x), Some(y)) = (x, y) {
+            window
+                .set_position(tauri::LogicalPosition::new(x, y))
+                .map_err(|e| e.to_string())?;
+        } else {
+            window.center().map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -2032,12 +2021,6 @@ mod cg_cursor {
         fn CFRelease(cf: *const c_void);
     }
 
-    /// Convenience constructor so callers (e.g. Tauri commands) can build a
-    /// `CGPoint` without naming the framework struct's repr details.
-    pub fn point(x: f64, y: f64) -> CGPoint {
-        CGPoint { x, y }
-    }
-
     /// Returns the integer (x, y, width, height) rect — in the global,
     /// top-left-origin display coordinate space, in POINTS — of the display
     /// whose bounds contain `point`. `None` if no display contains the point.
@@ -2062,68 +2045,6 @@ mod cg_cursor {
                 w,
                 h,
             ))
-        }
-    }
-
-    /// Returns AppKit's usable display rectangle (the NSScreen visibleFrame)
-    /// in the same global, top-left-origin POINT coordinate space as
-    /// `CGDisplayBounds`. Unlike Tauri 2.9's macOS `Monitor.workArea`, this
-    /// retains the vertical origin, so menu-bar and Dock insets stay distinct.
-    pub fn visible_display_rect_for_point(point: CGPoint) -> Option<(i64, i64, i64, i64)> {
-        use objc2_app_kit::NSScreen;
-        use objc2_modern::MainThreadMarker;
-
-        let mtm = MainThreadMarker::new()?;
-        let screens = NSScreen::screens(mtm);
-        // AppKit's global display space is bottom-left-origin, while
-        // CoreGraphics/Tauri window positions are top-left-origin. The Y-axis
-        // conversion must always use the PRIMARY display (frame origin 0,0) as
-        // its baseline. `NSScreen::mainScreen` is the screen containing the key
-        // window and changes as focus moves between monitors; using its height
-        // shifted the pill vertically whenever that monitor had a different
-        // height from the primary display.
-        let coordinate_base_height = screens.iter().find_map(|screen| {
-            let frame = screen.frame();
-            (frame.origin.x.abs() < 0.5 && frame.origin.y.abs() < 0.5).then_some(frame.size.height)
-        })?;
-
-        for screen in screens.iter() {
-            let frame = screen.frame();
-            let left = frame.origin.x;
-            let top = coordinate_base_height - frame.origin.y - frame.size.height;
-            let right = left + frame.size.width;
-            let bottom = top + frame.size.height;
-            if point.x < left || point.x >= right || point.y < top || point.y >= bottom {
-                continue;
-            }
-
-            let visible = screen.visibleFrame();
-            let visible_top = coordinate_base_height - visible.origin.y - visible.size.height;
-            let width = visible.size.width.round() as i64;
-            let height = visible.size.height.round() as i64;
-            if width <= 0 || height <= 0 {
-                return None;
-            }
-            return Some((
-                visible.origin.x.round() as i64,
-                visible_top.round() as i64,
-                width,
-                height,
-            ));
-        }
-        None
-    }
-
-    /// AppKit visibleFrame for the display currently under the cursor.
-    pub fn cursor_visible_display_rect() -> Option<(i64, i64, i64, i64)> {
-        unsafe {
-            let event = CGEventCreate(std::ptr::null_mut());
-            if event.is_null() {
-                return None;
-            }
-            let point = CGEventGetLocation(event);
-            CFRelease(event as *const c_void);
-            visible_display_rect_for_point(point)
         }
     }
 
@@ -2297,32 +2218,6 @@ pub fn primary_mouse_button_down() -> bool {
         }
     }
     false
-}
-
-/// Returns the usable (x, y, width, height) rect — in the GLOBAL,
-/// top-left-origin display coordinate space, in POINTS (logical) — of the
-/// display containing the given point, or the display under the cursor when no
-/// point is supplied. On macOS this is NSScreen.visibleFrame: below the menu bar
-/// and above/alongside the Dock.
-/// This is the same coordinate space Tauri's `LogicalPosition`/`LogicalSize`
-/// use, so the frontend can place windows on the correct physical display
-/// regardless of mixed per-display scale factors.
-#[tauri::command]
-pub fn cursor_display_bounds(x: Option<f64>, y: Option<f64>) -> Option<(i64, i64, i64, i64)> {
-    #[cfg(target_os = "macos")]
-    {
-        match (x, y) {
-            (Some(px), Some(py)) => {
-                cg_cursor::visible_display_rect_for_point(cg_cursor::point(px, py))
-            }
-            _ => cg_cursor::cursor_visible_display_rect(),
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (x, y);
-        None
-    }
 }
 
 /// Capture specific window using macOS native screencapture

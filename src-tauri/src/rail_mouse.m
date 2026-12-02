@@ -2,6 +2,26 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
+static NSScreen *railScreenAtPoint(NSPoint point) {
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSPointInRect(point, screen.frame)) return screen;
+    }
+    return nil;
+}
+
+static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGFloat height) {
+    CGFloat center = NSMidY(screen);
+    // Leave equal room on both sides of the display midpoint, even when the
+    // Dock takes up more space than the menu bar.
+    CGFloat room = MIN(center - NSMinY(usable), NSMaxY(usable) - center);
+    if (room <= 0) {
+        center = NSMidY(usable);
+        room = NSHeight(usable) / 2;
+    }
+    height = MIN(height, 2 * room);
+    return NSMakeRect(NSMinX(usable), center - height / 2, MIN(width, NSWidth(usable)), height);
+}
+
 // WebKit can consume a mouse-down to end scrolling or a previous native drag.
 // Observe events delivered to this rail window only. The webview still owns
 // hit testing and actions for each thumbnail, including its corner buttons.
@@ -10,7 +30,8 @@
 @property(strong) id token;
 @property(strong) NSTimer *followTimer;
 @property(strong) NSTrackingArea *cursorArea;
-// Zero fills the work area. A positive height fits the pill or clipboard list.
+// Retain the requested size so it can be restored on a larger display.
+@property CGFloat preferredWidth;
 @property CGFloat preferredHeight;
 @property BOOL tracking;
 @property BOOL pill;
@@ -110,19 +131,15 @@
     NSPoint pointer = NSEvent.mouseLocation;
     [self isHoveredAt:pointer];
     [self refreshCursor];
-    if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons) return;
+    if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons ||
+        self.preferredHeight <= 0) return;
     NSRect frame = window.frame;
-    if ((fabs(NSWidth(frame) - 24) > 1 && fabs(NSWidth(frame) - 240) > 1) ||
-        NSPointInRect(pointer, frame)) return;
-    for (NSScreen *screen in NSScreen.screens) {
-        if (!NSPointInRect(pointer, screen.frame)) continue;
-        NSRect work = screen.visibleFrame;
-        CGFloat height = NSWidth(frame) < 40 ? 72 :
-            (self.preferredHeight > 0 ? MIN(self.preferredHeight, NSHeight(work)) : NSHeight(work));
-        NSRect target = NSMakeRect(NSMinX(work), round(NSMidY(work) - height / 2), NSWidth(frame), height);
-        if (!NSEqualRects(frame, target)) [window setFrame:target display:YES];
-        break;
-    }
+    NSScreen *screen = NSPointInRect(pointer, frame) ? window.screen : railScreenAtPoint(pointer);
+    screen = screen ?: window.screen;
+    if (!screen) return;
+    NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame,
+                                     self.preferredWidth, self.preferredHeight);
+    if (!NSEqualRects(frame, target)) [window setFrame:target display:YES];
 }
 - (NSEvent *)handle:(NSEvent *)event {
     WKWebView *view = self.view;
@@ -182,9 +199,21 @@ bool syncshot_rail_hover_blocks_close(void *rawView, double idleSeconds) {
         (mouse.lastHover > 0 && NSProcessInfo.processInfo.systemUptime - mouse.lastHover < idleSeconds);
 }
 
-void syncshot_set_rail_preferred_height(void *rawView, double height) {
-    SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
+bool syncshot_place_rail(void *rawView, double width, double height, double x, double y) {
+    WKWebView *view = (__bridge WKWebView *)rawView;
+    NSWindow *window = view.window;
+    if (!window) return false;
+    NSPoint anchor = isfinite(x) && isfinite(y)
+        ? NSMakePoint(x, NSMaxY(NSScreen.screens.firstObject.frame) - y) : NSEvent.mouseLocation;
+    NSScreen *screen = railScreenAtPoint(anchor) ?: window.screen ?: NSScreen.mainScreen;
+    if (!screen) return false;
+
+    SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
+    mouse.preferredWidth = width;
     mouse.preferredHeight = height;
+    NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame, width, height);
+    if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES];
+    return true;
 }
 
 void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
