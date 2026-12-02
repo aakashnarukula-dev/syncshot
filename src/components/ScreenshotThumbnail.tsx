@@ -25,12 +25,6 @@ const RAIL_CLOSED_TRANSFORM = "translateX(-16%) scaleX(0.55) scaleY(0.82)";
 const RAIL_OPEN_TRANSFORM = "translateX(0%) scaleX(1) scaleY(1)";
 const RAIL_ANIMATION_MS = 180;
 
-function animateRailGlass(expanded: boolean, duration: number) {
-  if ("__TAURI_INTERNALS__" in window) {
-    void invoke("set_rail_glass", { expanded, duration }).catch(console.error);
-  }
-}
-
 interface ScreenshotThumbnailProps {
   paths: string[];
   isCollapsed: boolean;
@@ -149,12 +143,10 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     if (!el) return;
     animRef.current?.stop();
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      animateRailGlass(true, 0);
       el.style.removeProperty("opacity");
       el.style.removeProperty("transform");
       return;
     }
-    animateRailGlass(true, RAIL_ANIMATION_MS / 1000);
     animRef.current = animate(el, {
       opacity: [0, 1],
       transform: [RAIL_CLOSED_TRANSFORM, RAIL_OPEN_TRANSFORM],
@@ -191,12 +183,10 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     };
     const el = colRef.current;
     if (!el || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      animateRailGlass(false, 0);
       void complete();
       return;
     }
     animRef.current?.stop();
-    animateRailGlass(false, RAIL_ANIMATION_MS / 1000);
     const anim = animate(el, { opacity: 0, transform: RAIL_CLOSED_TRANSFORM }, {
       duration: RAIL_ANIMATION_MS / 1000,
       ease: [0.7, 0, 0.84, 0], // time reversal of the opening curve
@@ -555,7 +545,7 @@ function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove,
   if (paths.length === 0) {
     return (
       <div className={`flex-1 min-w-0 items-center justify-center px-5 text-center ${revealed ? "flex" : "hidden"}`}>
-        <div className="flex flex-col items-center gap-2 text-muted-foreground">
+        <div className="flex flex-col items-center gap-2 rounded-lg bg-card px-3 py-2 text-muted-foreground">
           <ImageOff className="size-5" aria-hidden="true" />
           <p className="text-xs font-medium text-foreground">No screenshots yet</p>
           <p className="text-[11px] leading-4">Recent screenshots will appear here.</p>

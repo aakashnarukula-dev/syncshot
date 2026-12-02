@@ -20,7 +20,8 @@
   --border: #c2c7d1;
   --input: #727884;
   --sidebar: #ebeff7;
-  --rail-glass-tint: rgb(255 255 255 / 28%);
+  --rail-glass-tint: rgb(255 255 255 / 32%);
+  --rail-glass-edge: rgb(255 255 255 / 52%);
   --radius: 0.875rem;
   --card-foreground: var(--foreground);
   --popover-foreground: var(--foreground);
@@ -48,7 +49,8 @@
   --border: #424853;
   --input: #8c929d;
   --sidebar: #1d2128;
-  --rail-glass-tint: rgb(12 12 12 / 34%);
+  --rail-glass-tint: rgb(12 12 12 / 36%);
+  --rail-glass-edge: rgb(255 255 255 / 22%);
 }
 
 @theme inline {
@@ -121,8 +123,16 @@ html.bs-transparent body {
 }
 
 .bs-glass-rail {
+  /* Composite over the transparent window to keep the desktop in focus. */
   background: var(--rail-glass-tint);
   border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+  box-shadow: inset -1px 1px var(--rail-glass-edge);
+}
+
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .bs-glass-rail {
+    background: var(--background);
+  }
 }
 
 .bs-edge-pill {

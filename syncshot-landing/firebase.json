@@ -40,7 +40,7 @@
       },
       {
         "source": "/download/mac",
-        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fmacos%2FSyncShot-macOS-0.2.42-Apple-Silicon.zip?alt=media",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fmacos%2FSyncShot-macOS-0.2.43-Apple-Silicon.zip?alt=media",
         "type": 302
       }
     ]

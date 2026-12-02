@@ -1,5 +1,4 @@
 #import <AppKit/AppKit.h>
-#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
@@ -23,27 +22,6 @@ static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGF
     return NSMakeRect(NSMinX(usable), center - height / 2, MIN(width, NSWidth(usable)), height);
 }
 
-static NSRect glassFrame(NSRect bounds, BOOL expanded) {
-    if (expanded) return bounds;
-    // Match the web panel's translateX(-16%) scaleX(0.55) scaleY(0.82).
-    return NSMakeRect(NSMinX(bounds) - NSWidth(bounds) * 0.16,
-                      NSMidY(bounds) - NSHeight(bounds) * 0.41,
-                      NSWidth(bounds) * 0.55, NSHeight(bounds) * 0.82);
-}
-
-static NSImage *railGlassMask(void) {
-    const CGFloat radius = 20;
-    NSImage *mask = [NSImage imageWithSize:NSMakeSize(41, 41) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        [NSColor.blackColor setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] fill];
-        NSRectFill(NSMakeRect(NSMinX(rect), NSMinY(rect), radius, NSHeight(rect)));
-        return YES;
-    }];
-    mask.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
-    mask.resizingMode = NSImageResizingModeStretch;
-    return mask;
-}
-
 // WebKit can consume a mouse-down to end scrolling or a previous native drag.
 // Observe events delivered to this rail window only. The webview still owns
 // hit testing and actions for each thumbnail, including its corner buttons.
@@ -55,9 +33,6 @@ static NSImage *railGlassMask(void) {
 // Retain the requested size so it can be restored on a larger display.
 @property CGFloat preferredWidth;
 @property CGFloat preferredHeight;
-@property(strong) NSVisualEffectView *glass;
-@property BOOL glassExpanded;
-@property BOOL glassAnimating;
 @property BOOL tracking;
 @property BOOL pill;
 @property NSPoint origin;
@@ -69,59 +44,6 @@ static NSImage *railGlassMask(void) {
 @end
 
 @implementation SyncShotRailMouse
-- (void)removeGlass {
-    [self.glass removeFromSuperview];
-    self.glass = nil;
-    self.glassExpanded = NO;
-    self.glassAnimating = NO;
-}
-- (void)layoutGlass {
-    if (!self.glassAnimating && self.glassExpanded) {
-        self.glass.frame = self.glass.superview.bounds;
-    }
-}
-- (void)showGlass:(BOOL)expanded duration:(double)duration {
-    NSView *container = self.view.window.contentView;
-    if (!container || self.preferredWidth <= 24 || (!expanded && !self.glass)) return;
-
-    NSVisualEffectView *glass = self.glass;
-    if (!glass) {
-        glass = [[NSVisualEffectView alloc] initWithFrame:glassFrame(container.bounds, NO)];
-        glass.material = NSVisualEffectMaterialPopover;
-        glass.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        glass.state = NSVisualEffectStateActive;
-        glass.maskImage = railGlassMask();
-        glass.alphaValue = 0;
-        [container addSubview:glass positioned:NSWindowBelow relativeTo:nil];
-        self.glass = glass;
-    }
-    self.glassExpanded = expanded;
-    NSRect target = glassFrame(container.bounds, expanded);
-    CGFloat opacity = expanded ? 1 : 0;
-    if (duration <= 0) {
-        self.glassAnimating = NO;
-        glass.frame = target;
-        glass.alphaValue = opacity;
-        return;
-    }
-
-    self.glassAnimating = YES;
-    __weak SyncShotRailMouse *weakMouse = self;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = duration;
-        context.timingFunction = expanded
-            ? [CAMediaTimingFunction functionWithControlPoints:0.16 :1 :0.3 :1]
-            : [CAMediaTimingFunction functionWithControlPoints:0.7 :0 :0.84 :0];
-        [glass.animator setFrame:target];
-        [glass.animator setAlphaValue:opacity];
-    } completionHandler:^{
-        SyncShotRailMouse *mouse = weakMouse;
-        if (mouse.glass != glass || mouse.glassExpanded != expanded) return;
-        mouse.glassAnimating = NO;
-        [mouse layoutGlass];
-    }];
-}
-
 - (BOOL)isPillPoint:(NSPoint)point {
     NSRect bounds = self.view.bounds;
     return NSPointInRect(point, bounds) && point.x < 24 && fabs(point.y - NSMidY(bounds)) <= 36;
@@ -217,10 +139,7 @@ static NSImage *railGlassMask(void) {
     if (!screen) return;
     NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame,
                                      self.preferredWidth, self.preferredHeight);
-    if (!NSEqualRects(frame, target)) {
-        [window setFrame:target display:YES];
-        [self layoutGlass];
-    }
+    if (!NSEqualRects(frame, target)) [window setFrame:target display:YES];
 }
 - (NSEvent *)handle:(NSEvent *)event {
     WKWebView *view = self.view;
@@ -273,11 +192,6 @@ static NSImage *railGlassMask(void) {
 
 static char key;
 
-void syncshot_set_rail_glass(void *rawView, bool expanded, double duration) {
-    SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
-    [mouse showGlass:expanded duration:duration];
-}
-
 bool syncshot_rail_hover_blocks_close(void *rawView, double idleSeconds) {
     SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
     // Sample again on the actual close path, including re-entry between ticks.
@@ -297,10 +211,8 @@ bool syncshot_place_rail(void *rawView, double width, double height, double x, d
     SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
     mouse.preferredWidth = width;
     mouse.preferredHeight = height;
-    if (width <= 24) [mouse removeGlass];
     NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame, width, height);
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES];
-    [mouse layoutGlass];
     return true;
 }
 
@@ -309,7 +221,6 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     SyncShotRailMouse *existing = objc_getAssociatedObject(view, &key);
     if (!enabled) {
         [existing setPointingCursor:NO];
-        [existing removeGlass];
         if (existing.cursorArea) [view removeTrackingArea:existing.cursorArea];
         objc_setAssociatedObject(view, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;

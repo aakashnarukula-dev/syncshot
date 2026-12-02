@@ -29,13 +29,15 @@ export function ClipboardColumnList() {
 
   if (entries.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-1 px-4 text-center">
-        <p className="text-sm text-foreground">No copied text yet</p>
-        <p className="text-xs text-muted-foreground">
-          {uid
-            ? "Text you copy on paired devices shows up here."
-            : "Pair a device to sync your clipboard."}
-        </p>
+      <div className="flex-1 flex items-center justify-center px-4 text-center">
+        <div className="flex flex-col gap-1 rounded-lg bg-card px-3 py-2">
+          <p className="text-sm text-foreground">No copied text yet</p>
+          <p className="text-xs text-muted-foreground">
+            {uid
+              ? "Text you copy on paired devices shows up here."
+              : "Pair a device to sync your clipboard."}
+          </p>
+        </div>
       </div>
     );
   }

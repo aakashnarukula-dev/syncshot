@@ -1810,34 +1810,6 @@ pub async fn set_rail_frame(
     Ok(())
 }
 
-/// Animate the native glass behind the web panel without moving the window.
-#[tauri::command]
-pub fn set_rail_glass(
-    window: tauri::WebviewWindow,
-    expanded: bool,
-    duration: f64,
-) -> Result<(), String> {
-    if window.label() != "main" || !(0.0..=0.2).contains(&duration) {
-        return Err("Invalid rail glass transition".into());
-    }
-    #[cfg(target_os = "macos")]
-    window
-        .with_webview(move |webview| {
-            extern "C" {
-                fn syncshot_set_rail_glass(
-                    view: *mut std::ffi::c_void,
-                    expanded: bool,
-                    duration: f64,
-                );
-            }
-            unsafe { syncshot_set_rail_glass(webview.inner().cast(), expanded, duration) };
-        })
-        .map_err(|error| error.to_string())?;
-    #[cfg(not(target_os = "macos"))]
-    let _ = expanded;
-    Ok(())
-}
-
 /// Rail drag lifecycle stages from the webview, logged beside capture stages.
 /// Only short fixed-vocabulary tokens are accepted, never paths or content.
 #[tauri::command]
