@@ -1,7 +1,7 @@
 import { MaterialSymbol } from "@/components/ui/material-symbol";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { animate } from "motion";
+import { animate } from "motion/react";
 import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { Check, Copy, Download, ImageOff, Link2, Loader2, Trash2 } from "lucide-react";
@@ -20,25 +20,16 @@ const loadClipboardColumnList = () =>
   import("./ClipboardX/ClipboardColumnList").then((m) => ({ default: m.ClipboardColumnList }));
 const ClipboardColumnList = lazy(loadClipboardColumnList);
 
-// Genie-style open/close for the column, driven by motion's imperative animate()
-// on a STABLE element (no remount → thumbnails don't reload, no flash). The
-// transform-origin is anchored at the left edge (the pill) so it reads as the
-// column emanating from / curling back into the pill rather than the center.
-// Open: eased scale + slight vertical stretch + horizontal unfurl + fade-in.
-const COL_IN_KEYFRAMES = {
-  opacity: [0, 1],
-  x: ["-16%", "0%"],
-  scaleX: [0.55, 1],
-  scaleY: [0.82, 1],
-};
-const COL_OUT_KEYFRAMES = {
-  opacity: [1, 0],
-  x: ["0%", "-38%"],
-  scaleX: [1, 0.3],
-  scaleY: [1, 0.1],
-};
-const COL_IN_MS = 180;
-const COL_OUT_MS = 160;
+// The whole panel moves around its left-center anchor. The pill stays fixed.
+const RAIL_CLOSED_TRANSFORM = "translateX(-16%) scaleX(0.55) scaleY(0.82)";
+const RAIL_OPEN_TRANSFORM = "translateX(0%) scaleX(1) scaleY(1)";
+const RAIL_ANIMATION_MS = 180;
+
+function animateRailGlass(expanded: boolean, duration: number) {
+  if ("__TAURI_INTERNALS__" in window) {
+    void invoke("set_rail_glass", { expanded, duration }).catch(console.error);
+  }
+}
 
 interface ScreenshotThumbnailProps {
   paths: string[];
@@ -86,7 +77,6 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   onLoadMore,
   onDragStateChange,
 }: ScreenshotThumbnailProps) {
-  const [animatingOut, setAnimatingOut] = useState(false);
   // Fetch the (Firebase-heavy) clipboard chunk only after the first switch to
   // the Text view, then keep it mounted so toggling back and forth is instant.
   const [clipboardLoaded, setClipboardLoaded] = useState(false);
@@ -117,26 +107,34 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
 
   const colRef = useRef<HTMLDivElement>(null);
   const animRef = useRef<ReturnType<typeof animate> | null>(null);
-  const collapsePendingRef = useRef(false);
+  const collapsePendingRef = useRef<"manual" | "automatic" | null>(null);
   const collapseGenerationRef = useRef(0);
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevOpenRef = useRef(openSignal);
   const prevAutoCollapseRef = useRef(autoCollapseSignal);
 
-  useLayoutEffect(() => {
+  const cancelCollapse = useCallback(() => {
     collapseGenerationRef.current++;
-    setAnimatingOut(false);
-    collapsePendingRef.current = false;
-    if (collapseTimerRef.current) {
-      clearTimeout(collapseTimerRef.current);
-      collapseTimerRef.current = null;
-    }
-  }, [isCollapsed]);
-
-  useEffect(() => () => {
-    animRef.current?.stop();
+    collapsePendingRef.current = null;
     if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
+    collapseTimerRef.current = null;
   }, []);
+
+  useLayoutEffect(() => {
+    if (!isCollapsed) return;
+    cancelCollapse();
+    animRef.current?.stop();
+    animRef.current = null;
+    if (colRef.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      // Hide the panel until the expanded native frame is ready to animate.
+      colRef.current.style.opacity = "0";
+    }
+  }, [isCollapsed, cancelCollapse]);
+
+  useLayoutEffect(() => () => {
+    cancelCollapse();
+    animRef.current?.stop();
+  }, [cancelCollapse]);
 
   // Play the open animation only once the window is actually visible (the parent
   // bumps openSignal after showing it). Skips the initial mount, which happens
@@ -144,55 +142,76 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   // The window geometry is already correct (parent resized it transparent,
   // pre-reveal) so only the GPU transform/opacity animates — no resize flicker.
   useLayoutEffect(() => {
-    if (prevOpenRef.current === openSignal) return;
+    if (prevOpenRef.current === openSignal || isCollapsed) return;
     prevOpenRef.current = openSignal;
-    collapseGenerationRef.current++;
-    collapsePendingRef.current = false;
-    setAnimatingOut(false);
-    if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
+    cancelCollapse();
     const el = colRef.current;
-    if (!el || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (!el) return;
     animRef.current?.stop();
-    animRef.current = animate(el, COL_IN_KEYFRAMES, {
-      duration: COL_IN_MS / 1000,
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      animateRailGlass(true, 0);
+      el.style.removeProperty("opacity");
+      el.style.removeProperty("transform");
+      return;
+    }
+    animateRailGlass(true, RAIL_ANIMATION_MS / 1000);
+    animRef.current = animate(el, {
+      opacity: [0, 1],
+      transform: [RAIL_CLOSED_TRANSFORM, RAIL_OPEN_TRANSFORM],
+    }, {
+      duration: RAIL_ANIMATION_MS / 1000,
       ease: [0.16, 1, 0.3, 1], // ease-out genie unfurl
     });
-  }, [openSignal]);
+  }, [isCollapsed, openSignal, cancelCollapse]);
 
   const triggerCollapse = useCallback((automatic = false) => {
-    // Motion's `finished` promise rejects when WebKit interrupts an animation
-    // (for example while the borderless window is being resized). Previously
-    // that rejection was swallowed, leaving the rail permanently expanded.
-    // Mark the request synchronously and always finish on a short fallback timer
-    // so pill-control and Escape dismissals have a guaranteed close path.
-    if (animatingOut || collapsePendingRef.current || isCollapsed) return;
-    collapsePendingRef.current = true;
+    if (isCollapsed) return;
+    if (collapsePendingRef.current) {
+      if (!automatic) collapsePendingRef.current = "manual";
+      return;
+    }
+    collapsePendingRef.current = automatic ? "automatic" : "manual";
     const generation = ++collapseGenerationRef.current;
-    setAnimatingOut(true);
+    let finishing = false;
     const complete = async () => {
-      if (!collapsePendingRef.current || generation !== collapseGenerationRef.current) return;
-      collapsePendingRef.current = false;
-      if (collapseTimerRef.current) {
-        clearTimeout(collapseTimerRef.current);
-        collapseTimerRef.current = null;
+      if (finishing || generation !== collapseGenerationRef.current) return;
+      finishing = true;
+      if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
+      if (collapsePendingRef.current === "automatic" && confirmIdleCollapse) {
+        const stillIdle = await confirmIdleCollapse();
+        if (generation !== collapseGenerationRef.current) return;
+        if (!stillIdle && collapsePendingRef.current === "automatic") {
+          collapsePendingRef.current = null;
+          return;
+        }
       }
-      if (automatic && confirmIdleCollapse && !(await confirmIdleCollapse())) return;
-      if (generation === collapseGenerationRef.current) onToggleCollapsed();
+      collapsePendingRef.current = null;
+      onToggleCollapsed();
     };
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { complete(); return; }
-    collapseTimerRef.current = setTimeout(complete, COL_OUT_MS + 100);
     const el = colRef.current;
-    if (!el) {
+    if (!el || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      animateRailGlass(false, 0);
+      void complete();
       return;
     }
     animRef.current?.stop();
-    const anim = animate(el, COL_OUT_KEYFRAMES, {
-      duration: COL_OUT_MS / 1000,
-      ease: [0.5, 0, 0.75, 0], // ease-in genie curl-back
+    animateRailGlass(false, RAIL_ANIMATION_MS / 1000);
+    const anim = animate(el, { opacity: 0, transform: RAIL_CLOSED_TRANSFORM }, {
+      duration: RAIL_ANIMATION_MS / 1000,
+      ease: [0.7, 0, 0.84, 0], // time reversal of the opening curve
     });
     animRef.current = anim;
-    void anim.finished.then(complete, complete);
-  }, [animatingOut, isCollapsed, onToggleCollapsed, confirmIdleCollapse]);
+    // If WebKit interrupts or suspends the animation, keep the window open for
+    // the motion's duration and then finish through the timer.
+    collapseTimerRef.current = setTimeout(complete, RAIL_ANIMATION_MS + 100);
+    void anim.finished.then(complete, () => {});
+  }, [isCollapsed, onToggleCollapsed, confirmIdleCollapse]);
+
+  const handlePillPress = useCallback(() => {
+    if (isCollapsed) onToggleCollapsed();
+    else triggerCollapse();
+  }, [isCollapsed, onToggleCollapsed, triggerCollapse]);
 
   useEffect(() => {
     if (prevAutoCollapseRef.current === autoCollapseSignal) return;
@@ -231,17 +250,17 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         target.dispatchEvent(new Event("syncshot-image-click"));
       }
     };
-    window.addEventListener("syncshot-rail-pill", onToggleCollapsed);
+    window.addEventListener("syncshot-rail-pill", handlePillPress);
     window.addEventListener("syncshot-rail-press", press);
     window.addEventListener("syncshot-rail-drag", drag);
     window.addEventListener("syncshot-rail-release", release);
     return () => {
-      window.removeEventListener("syncshot-rail-pill", onToggleCollapsed);
+      window.removeEventListener("syncshot-rail-pill", handlePillPress);
       window.removeEventListener("syncshot-rail-press", press);
       window.removeEventListener("syncshot-rail-drag", drag);
       window.removeEventListener("syncshot-rail-release", release);
     };
-  }, [onToggleCollapsed]);
+  }, [handlePillPress]);
 
   // The column stays MOUNTED while collapsed (display:none), so re-expanding is
   // pure CSS + the genie-in: no remount, no thumbnail IPC/decode replay.
@@ -249,14 +268,16 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     <>
       <button
         type="button"
-        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); onToggleCollapsed(); } }}
-        onClick={event => { if (event.detail === 0) onToggleCollapsed(); }}
+        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); handlePillPress(); } }}
+        onClick={event => { if (event.detail === 0) handlePillPress(); }}
         aria-label={isCollapsed ? "Show screenshots" : "Hide screenshots"}
         className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-border cursor-pointer transition-[background,box-shadow] ${isCollapsed ? "bs-pill-in" : ""}`}
       >
         {isCollapsed ? <MaterialSymbol name="photo_library" className="size-3.5" aria-hidden="true" /> : <MaterialSymbol name="keyboard_arrow_left" className="size-3.5" aria-hidden="true" />}
       </button>
       <div
+        ref={colRef}
+        style={{ transformOrigin: "left center" }}
         className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-border ${isCollapsed ? "hidden" : "flex"}`}
         onPointerMove={event => {
           if (event.movementX || event.movementY) onActivity?.();
@@ -265,7 +286,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         onKeyDownCapture={onActivity}
         onWheelCapture={onActivity}
       >
-        <div ref={colRef} style={{ transformOrigin: "left center" }} className="flex-1 min-w-0 flex flex-col pl-[24px]">
+        <div className="flex-1 min-w-0 flex flex-col pl-[24px]">
           {/* Screenshots / Text segmented toggle, pinned above the active list. */}
           <div className="shrink-0 pt-3 pb-1.5 pr-3 pl-1">
             <input

@@ -118,14 +118,35 @@ describe("ScreenshotThumbnail add image", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("handles a native pill press and keeps the same control mounted across its resize", () => {
-    const toggle = vi.fn();
-    const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
-    const pill = view.getByRole("button", { name: "Show screenshots" });
-    act(() => window.dispatchEvent(new Event("syncshot-rail-pill")));
-    expect(toggle).toHaveBeenCalledTimes(1);
-    view.rerender(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
-    expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
+  it("opens on the native pill press and waits for motion before closing", () => {
+    vi.useFakeTimers();
+    try {
+      const toggle = vi.fn();
+      const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
+      const pill = view.getByRole("button", { name: "Show screenshots" });
+      const pressPill = () => act(() => window.dispatchEvent(new Event("syncshot-rail-pill")));
+      pressPill();
+      expect(toggle).toHaveBeenCalledTimes(1);
+
+      view.rerender(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
+      expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
+      pressPill();
+      pressPill();
+      act(() => vi.advanceTimersByTime(120));
+      expect(toggle).toHaveBeenCalledTimes(1);
+      act(() => vi.advanceTimersByTime(200));
+      expect(toggle).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("closes on keyboard activation without delay when Reduce Motion is enabled", () => {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
+    try {
+      const toggle = vi.fn();
+      const view = render(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
+      fireEvent.click(view.getByRole("button", { name: "Hide screenshots" }), { detail: 0 });
+      expect(toggle).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("reports real rail input without treating a parked pointer as activity", () => {

@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/promised_drag.m");
         println!("cargo:rerun-if-changed=src/rail_mouse.m");
         println!("cargo:rerun-if-changed=src/onyx_capture.m");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
     }
     tauri_build::build()
 }

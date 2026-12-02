@@ -20,6 +20,7 @@
   --border: #c2c7d1;
   --input: #727884;
   --sidebar: #ebeff7;
+  --rail-glass-tint: rgb(255 255 255 / 28%);
   --radius: 0.875rem;
   --card-foreground: var(--foreground);
   --popover-foreground: var(--foreground);
@@ -47,6 +48,7 @@
   --border: #424853;
   --input: #8c929d;
   --sidebar: #1d2128;
+  --rail-glass-tint: rgb(12 12 12 / 34%);
 }
 
 @theme inline {
@@ -109,47 +111,6 @@ html.bs-transparent body {
   }
 }
 
-/* Screenshot column open/close — genie-style: collapses toward the left-edge
-   pill (the collapsed handle sits at the left edge, vertically centered). */
-@keyframes bs-col-in {
-  0% {
-    opacity: 0;
-    transform: translateX(-26%) scaleX(0.6) scaleY(0.5);
-  }
-  55% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0) scaleX(1) scaleY(1);
-  }
-}
-
-@keyframes bs-col-out {
-  0% {
-    opacity: 1;
-    transform: translateX(0) scaleX(1) scaleY(1);
-  }
-  55% {
-    opacity: 0.9;
-  }
-  100% {
-    opacity: 0;
-    transform: translateX(-38%) scaleX(0.3) scaleY(0.1);
-  }
-}
-
-.bs-col-in {
-  transform-origin: left center;
-  animation: bs-col-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.bs-col-out {
-  transform-origin: left center;
-  animation: bs-col-out 280ms cubic-bezier(0.5, 0, 0.75, 0) both;
-  pointer-events: none;
-}
-
 @keyframes bs-pill-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -160,8 +121,8 @@ html.bs-transparent body {
 }
 
 .bs-glass-rail {
-  background: color-mix(in srgb, var(--sidebar) 95%, transparent);
-  box-shadow: inset -1px 0 var(--border);
+  background: var(--rail-glass-tint);
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
 }
 
 .bs-edge-pill {

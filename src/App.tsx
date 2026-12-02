@@ -1,11 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  Effect,
-  EffectState,
-  getCurrentWindow,
-  LogicalSize,
-} from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { Store } from "@tauri-apps/plugin-store";
 import type { KeyboardShortcut } from "./components/preferences/KeyboardShortcutManager";
@@ -69,7 +64,6 @@ const THUMB_WIDTH = 240;
 // from the remaining content width.
 const COLLAPSED_WIDTH = 24;
 const COLLAPSED_HEIGHT = 72;
-const RAIL_RADIUS = 20;
 const THUMB_INNER_PAD_X = COLLAPSED_WIDTH + 16; // launcher + list px-1/pr-3
 const THUMB_ITEM_HEIGHT = Math.round((THUMB_WIDTH - THUMB_INNER_PAD_X) * 3 / 4); // 4:3 aspect
 const THUMB_GAP = 20; // gap-5
@@ -140,9 +134,6 @@ async function showNormalWindow(
   // wrong: restore normal macOS Space management before showing the decorated
   // view. The native command is a no-op on other platforms.
   try { await invoke("set_pill_all_spaces", { enable: false }); } catch (e) { console.error("restore normal Space behavior failed:", e); }
-  // Native vibrancy belongs only to the edge pill/rail. Normal app surfaces
-  // provide their own opaque backgrounds.
-  await tweak(() => w.clearEffects());
   if (opts.alwaysOnTop !== undefined) await tweak(() => w.setAlwaysOnTop(opts.alwaysOnTop!));
   await tweak(() => w.setContentProtected(false));
   if (opts.resizable !== undefined) await tweak(() => w.setResizable(opts.resizable!));
@@ -191,11 +182,6 @@ async function showThumbnailWindow(mouseX?: number, mouseY?: number) {
     appWindow.setResizable(false).catch(() => {}),
     appWindow.setAlwaysOnTop(true).catch(() => {}),
     appWindow.setContentProtected(false).catch(() => {}),
-    appWindow.setEffects({
-      effects: [Effect.Sidebar],
-      state: EffectState.Active,
-      radius: RAIL_RADIUS,
-    }).catch(() => {}),
   ]);
   await setRailFrame(THUMB_WIDTH, expandedRailHeight(), mouseX, mouseY);
   await flags;
@@ -208,23 +194,10 @@ async function showCollapsedThumbnail() {
   await tweak(() => invoke("set_pill_all_spaces", { enable: true }));
   await tweak(() => appWindow.setDecorations(false));
   await tweak(() => appWindow.setResizable(false));
-  // Native vibrancy covers the whole rectangular window. The small launcher
-  // instead uses its own clipped translucent capsule.
-  await tweak(() => appWindow.clearEffects());
   await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
   await tweak(() => appWindow.setAlwaysOnTop(true));
   await tweak(() => appWindow.setContentProtected(false));
   if (!(await appWindow.isVisible())) await appWindow.show();
-}
-
-async function expandThumbWindow() {
-  const appWindow = getCurrentWindow();
-  await tweak(() => appWindow.setEffects({
-    effects: [Effect.Sidebar],
-    state: EffectState.Active,
-    radius: RAIL_RADIUS,
-  }));
-  await setRailFrame(THUMB_WIDTH, expandedRailHeight());
 }
 
 function getEditorPathFromHash(): string | null {
@@ -1632,14 +1605,14 @@ function MainApp() {
       if (generation !== transition.generation) return;
       try {
         if (collapsed) await showCollapsedThumbnail();
-        else {
-          await expandThumbWindow();
-          if (generation === transition.generation) {
-            setOpenSignal(n => n + 1);
-          }
-        }
+        else await setRailFrame(THUMB_WIDTH, expandedRailHeight());
       } catch (error) { console.error("Could not resize screenshot rail", error); }
-      finally { if (generation === transition.generation) transition.moving = false; }
+      finally {
+        if (generation === transition.generation) {
+          transition.moving = false;
+          if (!collapsed) setOpenSignal(n => n + 1);
+        }
+      }
     });
   }, []);
 

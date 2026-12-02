@@ -482,6 +482,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             promised_drag::start_promised_drag,
             commands::set_rail_frame,
+            commands::set_rail_glass,
             commands::drag_diagnostic,
             commands::primary_mouse_button_down,
             commands::rail_hover_blocks_close,
