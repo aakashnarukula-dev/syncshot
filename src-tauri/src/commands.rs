@@ -18,6 +18,8 @@ use crate::screenshot::{
 use crate::utils::{generate_filename, get_desktop_path, get_syncshot_dir_path};
 use std::fs;
 
+// Serializes SyncShot's own captures. macOS also uses screencapture for
+// recordings and its Screenshot toolbar, which can stay open independently.
 static SCREENCAPTURE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Newest-first index for the rail's cache directory. The rail polls for new
@@ -1544,19 +1546,6 @@ pub async fn stat_file(path: String) -> Result<FileStat, String> {
     .map_err(|e| format!("Stat task failed: {}", e))?
 }
 
-/// Check if screencapture is already running
-fn is_screencapture_running() -> bool {
-    let output = Command::new("pgrep")
-        .arg("-x")
-        .arg("screencapture")
-        .output();
-
-    match output {
-        Ok(o) => o.status.success(),
-        Err(_) => false,
-    }
-}
-
 /// Permission is revocable while this process is alive. Never cache a grant:
 /// removing SyncShot from Screen Recording must cause the next capture to ask
 /// macOS again, without requiring the user to quit the app first.
@@ -1902,10 +1891,6 @@ fn native_capture_blocking(save_dir: &str, mode_flags: &[&str]) -> Result<String
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
-
     let permission = PermissionCheck::start()?;
 
     let filename = generate_filename("screenshot", "png")?;
@@ -2101,10 +2086,6 @@ fn native_capture_fullscreen_blocking(save_dir: &str) -> Result<String, String> 
     let _lock = SCREENCAPTURE_LOCK
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
-
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
 
     let permission = PermissionCheck::start()?;
 
