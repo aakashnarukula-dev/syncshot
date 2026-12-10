@@ -30,8 +30,6 @@ export default defineConfig(async () => ({
             "@radix-ui/react-tooltip",
             "lucide-react",
           ],
-          // Animation library
-          "vendor-motion": ["motion"],
           // State management
           "vendor-state": ["zustand", "immer"],
           // OCR engine (heavy, loaded on demand)

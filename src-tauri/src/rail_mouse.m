@@ -128,11 +128,10 @@ static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGF
 }
 - (void)followPointer {
     NSWindow *window = self.view.window;
+    if (!window.isVisible) return;
     NSPoint pointer = NSEvent.mouseLocation;
     [self isHoveredAt:pointer];
-    [self refreshCursor];
-    if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons ||
-        self.preferredHeight <= 0) return;
+    if (window.attachedSheet || NSEvent.pressedMouseButtons || self.preferredHeight <= 0) return;
     NSRect frame = window.frame;
     NSScreen *screen = NSPointInRect(pointer, frame) ? window.screen : railScreenAtPoint(pointer);
     screen = screen ?: window.screen;
@@ -199,13 +198,11 @@ bool syncshot_rail_hover_blocks_close(void *rawView, double idleSeconds) {
         (mouse.lastHover > 0 && NSProcessInfo.processInfo.systemUptime - mouse.lastHover < idleSeconds);
 }
 
-bool syncshot_place_rail(void *rawView, double width, double height, double x, double y) {
+bool syncshot_place_rail(void *rawView, double width, double height, bool reveal) {
     WKWebView *view = (__bridge WKWebView *)rawView;
     NSWindow *window = view.window;
     if (!window) return false;
-    NSPoint anchor = isfinite(x) && isfinite(y)
-        ? NSMakePoint(x, NSMaxY(NSScreen.screens.firstObject.frame) - y) : NSEvent.mouseLocation;
-    NSScreen *screen = railScreenAtPoint(anchor) ?: window.screen ?: NSScreen.mainScreen;
+    NSScreen *screen = railScreenAtPoint(NSEvent.mouseLocation) ?: window.screen ?: NSScreen.mainScreen;
     if (!screen) return false;
 
     SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
@@ -213,7 +210,25 @@ bool syncshot_place_rail(void *rawView, double width, double height, double x, d
     mouse.preferredHeight = height;
     NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame, width, height);
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES];
+    if (reveal && !window.isVisible) [window orderFrontRegardless];
     return true;
+}
+
+// Sample the compositor's list after orderOut, on the capture worker.
+uint32_t syncshot_hide_for_capture(void *rawView) {
+    NSWindow *window = ((__bridge WKWebView *)rawView).window;
+    NSInteger number = window.windowNumber;
+    [window orderOut:nil];
+    return number > 0 ? (uint32_t)number : 0;
+}
+
+bool syncshot_window_is_onscreen(uint32_t number) {
+    CFArrayRef windows = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    if (!windows) return false;
+    BOOL found = CFArrayContainsValue(windows, CFRangeMake(0, CFArrayGetCount(windows)),
+                                      (const void *)(uintptr_t)number);
+    CFRelease(windows);
+    return found;
 }
 
 void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
@@ -236,6 +251,7 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     mouse.followTimer = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
         [weakMouse followPointer];
     }];
+    mouse.followTimer.tolerance = 0.05;
     [[NSRunLoop mainRunLoop] addTimer:mouse.followTimer forMode:NSRunLoopCommonModes];
     mouse.token = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
         handler:^NSEvent *(NSEvent *event) {

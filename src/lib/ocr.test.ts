@@ -30,4 +30,5 @@ it("retries failed initialization and shares one worker across simultaneous requ
   expect(await Promise.all([recognizeTextFromCanvas(canvas), recognizeTextFromCanvas(canvas)])).toEqual(["SyncShot", "SyncShot"]);
   expect(createWorker).toHaveBeenCalledTimes(2);
   expect(worker.setParameters).toHaveBeenCalledOnce();
+  expect(worker.terminate).toHaveBeenCalledOnce();
 });

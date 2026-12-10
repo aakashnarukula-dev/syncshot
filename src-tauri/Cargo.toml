@@ -1,6 +1,6 @@
 [package]
 name = "syncshot"
-version = "0.2.43"
+version = "0.2.44"
 description = "SyncShot — fast screenshot capture, edit, and share"
 authors = ["kartik labhshetwar"]
 edition = "2021"
@@ -21,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
+bytes = "1"
 dirs = "5"
 image = "0.24"
 # Server-side HTTP for the multi-device RECEIVE path: download Firebase Storage

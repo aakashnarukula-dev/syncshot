@@ -57,45 +57,6 @@ describe("ScreenshotThumbnail add image", () => {
     expect(input.value).toBe("");
   });
 
-  it("runs the normal collapse path when auto-hide signal changes", () => {
-    vi.useFakeTimers();
-    const onToggleCollapsed = vi.fn();
-    const view = render(
-      <ScreenshotThumbnail
-        {...columnProps}
-        autoCollapseSignal={0}
-        onToggleCollapsed={onToggleCollapsed}
-      />,
-    );
-
-    view.rerender(
-      <ScreenshotThumbnail
-        {...columnProps}
-        autoCollapseSignal={1}
-        onToggleCollapsed={onToggleCollapsed}
-      />,
-    );
-    act(() => vi.advanceTimersByTime(380));
-
-    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
-  });
-
-  it("cancels an old collapse when a new screenshot is revealed", () => {
-    vi.useFakeTimers();
-    try {
-      const onToggleCollapsed = vi.fn();
-      const view = render(<ScreenshotThumbnail {...columnProps} openSignal={0} autoCollapseSignal={0} onToggleCollapsed={onToggleCollapsed} />);
-      view.rerender(<ScreenshotThumbnail {...columnProps} openSignal={0} autoCollapseSignal={1} onToggleCollapsed={onToggleCollapsed} />);
-      view.rerender(<ScreenshotThumbnail {...columnProps} openSignal={1} autoCollapseSignal={1} onToggleCollapsed={onToggleCollapsed} />);
-      act(() => vi.advanceTimersByTime(400));
-      expect(onToggleCollapsed).not.toHaveBeenCalled();
-      view.rerender(<ScreenshotThumbnail {...columnProps} openSignal={1} autoCollapseSignal={2} onToggleCollapsed={onToggleCollapsed} />);
-      act(() => vi.advanceTimersByTime(400));
-      expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
-    } finally { vi.useRealTimers(); }
-  });
-
   it("toggles on the first mouse press and accepts keyboard activation once", () => {
     const toggle = vi.fn();
     const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
@@ -107,36 +68,25 @@ describe("ScreenshotThumbnail add image", () => {
     expect(toggle).toHaveBeenCalledTimes(2);
   });
 
-  it("Escape collapses an empty rail", () => {
-    vi.useFakeTimers();
-    try {
-      const onToggleCollapsed = vi.fn();
-      render(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={onToggleCollapsed} />);
-      fireEvent.keyDown(window, { key: "Escape" });
-      act(() => vi.advanceTimersByTime(400));
-      expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
-    } finally { vi.useRealTimers(); }
+  it("Escape immediately collapses an empty rail", () => {
+    const onToggleCollapsed = vi.fn();
+    render(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={onToggleCollapsed} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onToggleCollapsed).toHaveBeenCalledOnce();
   });
 
-  it("opens on the native pill press and waits for motion before closing", () => {
-    vi.useFakeTimers();
-    try {
-      const toggle = vi.fn();
-      const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
-      const pill = view.getByRole("button", { name: "Show screenshots" });
-      const pressPill = () => act(() => window.dispatchEvent(new Event("syncshot-rail-pill")));
-      pressPill();
-      expect(toggle).toHaveBeenCalledTimes(1);
+  it("opens and closes immediately on a native pill press", () => {
+    const toggle = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
+    const pill = view.getByRole("button", { name: "Show screenshots" });
+    const pressPill = () => act(() => window.dispatchEvent(new Event("syncshot-rail-pill")));
+    pressPill();
+    expect(toggle).toHaveBeenCalledTimes(1);
 
-      view.rerender(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
-      expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
-      pressPill();
-      pressPill();
-      act(() => vi.advanceTimersByTime(120));
-      expect(toggle).toHaveBeenCalledTimes(1);
-      act(() => vi.advanceTimersByTime(200));
-      expect(toggle).toHaveBeenCalledTimes(2);
-    } finally { vi.useRealTimers(); }
+    view.rerender(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
+    expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
+    pressPill();
+    expect(toggle).toHaveBeenCalledTimes(2);
   });
 
   it("closes on keyboard activation without delay when Reduce Motion is enabled", () => {

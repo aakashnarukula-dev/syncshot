@@ -127,10 +127,10 @@ function handleScreenshots(
 ): void {
   const uid = store().uid;
   if (uid) backfillScreenshotThumbUrls(uid, items);
-  preloadScreenshotImages(items);
   const sig = screenshotsSignature(items, hasMore);
   if (sig !== lastScreenshotsSig) {
     lastScreenshotsSig = sig;
+    preloadScreenshotImages(items);
     store().setScreenshots(items, hasMore);
   }
 

@@ -350,10 +350,8 @@ fn write_image_to_directory(
 }
 
 const MAX_SYNCED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-// One Firestore page contains 16 screenshots. Buffer that page in RAM when it
-// fits, but keep a hard byte ceiling so a library of thousands of screenshots
-// can never exhaust the machine. Nothing in this cache is written to disk.
-const MAX_REMOTE_IMAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
+// Keep recent originals and thumbnails hot without retaining pages of full-size images.
+const MAX_REMOTE_IMAGE_CACHE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_REMOTE_IMAGE_CACHE_ENTRIES: usize = 32;
 
 /// Full-resolution cloud images are never persisted on Mac. Keep only a tiny
@@ -362,7 +360,7 @@ const MAX_REMOTE_IMAGE_CACHE_ENTRIES: usize = 32;
 /// SyncShot exits and versioned URLs ensure an edit never reuses stale bytes.
 #[derive(Default)]
 struct RemoteImageMemoryCache {
-    entries: VecDeque<(String, Vec<u8>)>,
+    entries: VecDeque<(String, bytes::Bytes)>,
     bytes: usize,
     generation: u64,
 }
@@ -373,7 +371,7 @@ fn remote_image_memory_cache() -> &'static Mutex<RemoteImageMemoryCache> {
     REMOTE_IMAGE_MEMORY_CACHE.get_or_init(|| Mutex::new(RemoteImageMemoryCache::default()))
 }
 
-fn cached_remote_image(url: &str) -> Option<Vec<u8>> {
+fn cached_remote_image(url: &str) -> Option<bytes::Bytes> {
     let mut cache = remote_image_memory_cache().lock().ok()?;
     let index = cache.entries.iter().position(|(key, _)| key == url)?;
     let entry = cache.entries.remove(index)?;
@@ -382,7 +380,7 @@ fn cached_remote_image(url: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn cache_remote_image(url: &str, bytes: &[u8], generation: u64) -> Result<(), String> {
+fn cache_remote_image(url: &str, bytes: &bytes::Bytes, generation: u64) -> Result<(), String> {
     let mut cache = remote_image_memory_cache()
         .lock()
         .map_err(|_| "Image cache unavailable")?;
@@ -397,7 +395,7 @@ fn cache_remote_image(url: &str, bytes: &[u8], generation: u64) -> Result<(), St
             cache.bytes = cache.bytes.saturating_sub(old.len());
         }
     }
-    cache.entries.push_back((url.to_owned(), bytes.to_vec()));
+    cache.entries.push_back((url.to_owned(), bytes.clone()));
     cache.bytes += bytes.len();
     while cache.entries.len() > MAX_REMOTE_IMAGE_CACHE_ENTRIES
         || cache.bytes > MAX_REMOTE_IMAGE_CACHE_BYTES
@@ -473,7 +471,7 @@ fn remote_image_download_lock(url: &str) -> std::sync::Arc<tauri::async_runtime:
     locks.entry(url.to_owned()).or_default().clone()
 }
 
-pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<bytes::Bytes, String> {
     validate_synced_image_url(url)?;
     let generation = remote_image_memory_cache()
         .lock()
@@ -509,7 +507,6 @@ pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, Strin
     if bytes.len() as u64 > MAX_SYNCED_IMAGE_BYTES {
         return Err("Synced image exceeds the 64 MB safety limit".to_string());
     }
-    let bytes = bytes.to_vec();
     cache_remote_image(url, &bytes, generation)?;
     capture_diagnostic(&format!(
         "image-download ms={} kb={}",
@@ -517,46 +514,6 @@ pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<Vec<u8>, Strin
         bytes.len() / 1024
     ));
     Ok(bytes)
-}
-
-/// Warm full-resolution Firebase images into the bounded process-memory LRU.
-/// The frontend sends only the rail's visible tiles and scroll buffer, never
-/// the user's entire library. Each Firebase request spends ~2 s mostly in
-/// latency, not bandwidth, so six workers pull from one queue: a slow image no
-/// longer holds back the rest of a fixed batch.
-#[tauri::command]
-pub async fn prefetch_remote_images(urls: Vec<String>) -> Result<Vec<String>, String> {
-    const WORKERS: usize = 6;
-    let mut seen = HashSet::new();
-    let queue: VecDeque<String> = urls
-        .into_iter()
-        .filter(|url| seen.insert(url.clone()))
-        .take(64)
-        .collect();
-    let queue = std::sync::Arc::new(Mutex::new(queue));
-    let workers: Vec<_> = (0..WORKERS)
-        .map(|_| {
-            let queue = queue.clone();
-            tauri::async_runtime::spawn(async move {
-                let mut warmed = Vec::new();
-                loop {
-                    let next = queue.lock().ok().and_then(|mut queue| queue.pop_front());
-                    let Some(url) = next else { break };
-                    if fetch_synced_image_bytes(&url).await.is_ok() {
-                        warmed.push(url);
-                    }
-                }
-                warmed
-            })
-        })
-        .collect();
-    let mut warmed = Vec::new();
-    for worker in workers {
-        if let Ok(urls) = worker.await {
-            warmed.extend(urls);
-        }
-    }
-    Ok(warmed)
 }
 
 /// Drop all preloaded cloud bytes (sign-out/app teardown). The cache is RAM
@@ -661,7 +618,8 @@ pub async fn save_image_to_downloads(
             fs::read(&path).map_err(|e| format!("Failed to read {path}: {e}"))
         })
         .await
-        .map_err(|e| format!("Download read task failed: {e}"))??,
+        .map_err(|e| format!("Download read task failed: {e}"))??
+        .into(),
         _ => return Err("Exactly one image source is required".to_string()),
     };
     let downloads =
@@ -677,6 +635,24 @@ pub async fn save_image_to_downloads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_cache_shares_image_buffers_and_evicts_by_bytes() {
+        clear_remote_image_cache();
+        let generation = remote_image_memory_cache().lock().unwrap().generation;
+        let bytes = bytes::Bytes::from(vec![0; MAX_REMOTE_IMAGE_CACHE_BYTES / 2 + 1]);
+        cache_remote_image("first", &bytes, generation).unwrap();
+        assert_eq!(
+            cached_remote_image("first").unwrap().as_ptr(),
+            bytes.as_ptr()
+        );
+
+        cache_remote_image("second", &bytes, generation).unwrap();
+        assert!(cached_remote_image("first").is_none());
+        assert!(cached_remote_image("second").is_some());
+        clear_remote_image_cache();
+        assert!(cache_remote_image("old-session", &bytes, generation).is_err());
+    }
 
     #[test]
     fn screen_permission_is_checked_again_after_grant_revocation_and_regrant() {
@@ -995,9 +971,7 @@ pub async fn delete_file(path: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The editor is a pre-warmed SINGLETON window: built once (hidden at app
-/// startup, or on first open), then reused — open = show + deliver the new
-/// image path, close = the frontend hides instead of destroying. The label
+/// Build the editor on first use and reuse it between editing sessions. The label
 /// must keep the "editor-" prefix because capability files scope IPC to
 /// "editor-*".
 pub const EDITOR_WINDOW_LABEL: &str = "editor-main";
@@ -1027,10 +1001,7 @@ pub fn take_editor_pending_path() -> Option<EditorPendingSource> {
 /// Build the singleton editor webview. The URL carries a sentinel instead of
 /// a real path — the image is always delivered through the pending-path slot
 /// so first open and reuse share one code path.
-pub fn build_editor_window(
-    app: &tauri::AppHandle,
-    visible: bool,
-) -> Result<tauri::WebviewWindow, String> {
+fn build_editor_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     use tauri::{TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
     WebviewWindowBuilder::new(
         app,
@@ -1045,8 +1016,8 @@ pub fn build_editor_window(
     .title("")
     .resizable(true)
     .center()
-    .visible(visible)
-    .focused(visible)
+    .visible(false)
+    .focused(false)
     .accept_first_mouse(true)
     .build()
     .map_err(|e| format!("Failed to open editor window: {}", e))
@@ -1135,7 +1106,7 @@ pub async fn open_editor_window(
     }
     let win = match app.get_webview_window(EDITOR_WINDOW_LABEL) {
         Some(win) => win,
-        None => build_editor_window(&app, false)?,
+        None => build_editor_window(&app)?,
     };
     let _ = win.unminimize();
     center_editor_window(win.clone(), anchor, None, None).await?;
@@ -1473,10 +1444,20 @@ pub async fn read_dropped_image(path: String) -> Result<tauri::ipc::Response, St
         match detect_image_kind(&bytes) {
             Some(ImageKind::Png | ImageKind::Jpeg | ImageKind::Gif | ImageKind::Webp) => Ok(bytes),
             kind => {
-                let extension = Path::new(&path).extension().and_then(|ext| ext.to_str())
-                    .unwrap_or_default().to_ascii_lowercase();
-                if kind != Some(ImageKind::Heic) && !matches!(extension.as_str(), "avif" | "heic" | "heif" | "tif" | "tiff" | "bmp") {
-                    return Err("Drop a PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, or BMP image".to_string());
+                let extension = Path::new(&path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if kind != Some(ImageKind::Heic)
+                    && !matches!(
+                        extension.as_str(),
+                        "avif" | "heic" | "heif" | "tif" | "tiff" | "bmp"
+                    )
+                {
+                    return Err(
+                        "Drop a PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, or BMP image".to_string(),
+                    );
                 }
                 let normalized = screenshot_thumbnail_bytes(&path, 6144)
                     .map_err(|_| "Could not decode dropped image")?;
@@ -1497,7 +1478,7 @@ pub async fn read_dropped_image(path: String) -> Result<tauri::ipc::Response, St
 #[tauri::command]
 pub async fn read_remote_image_bytes(url: String) -> Result<tauri::ipc::Response, String> {
     let bytes = fetch_synced_image_bytes(&url).await?;
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(tauri::ipc::Response::new(bytes.to_vec()))
 }
 
 /// Cheap existence probe for a LOCAL file path. Used by the sync layer to ask
@@ -1746,8 +1727,7 @@ pub async fn set_rail_frame(
     window: tauri::WebviewWindow,
     width: f64,
     height: f64,
-    x: Option<f64>,
-    y: Option<f64>,
+    reveal: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != "main" || ![width, height].iter().all(|n| n.is_finite() && *n > 0.0) {
         return Err("Invalid rail frame".into());
@@ -1759,8 +1739,7 @@ pub async fn set_rail_frame(
                 view: *mut std::ffi::c_void,
                 width: f64,
                 height: f64,
-                x: f64,
-                y: f64,
+                reveal: bool,
             ) -> bool;
         }
 
@@ -1772,8 +1751,7 @@ pub async fn set_rail_frame(
                         webview.inner().cast(),
                         width,
                         height,
-                        x.unwrap_or(f64::NAN),
-                        y.unwrap_or(f64::NAN),
+                        reveal.unwrap_or(false),
                     )
                 };
                 let _ = tx.try_send(frame_applied);
@@ -1788,12 +1766,9 @@ pub async fn set_rail_frame(
         window
             .set_size(tauri::LogicalSize::new(width, height))
             .map_err(|e| e.to_string())?;
-        if let (Some(x), Some(y)) = (x, y) {
-            window
-                .set_position(tauri::LogicalPosition::new(x, y))
-                .map_err(|e| e.to_string())?;
-        } else {
-            window.center().map_err(|e| e.to_string())?;
+        window.center().map_err(|e| e.to_string())?;
+        if reveal.unwrap_or(false) && !window.is_visible().map_err(|e| e.to_string())? {
+            window.show().map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -1816,10 +1791,27 @@ pub fn drag_diagnostic(stage: String) {
 /// Bounded, local diagnostics contain only capture stages, never keys, account
 /// details, image paths, or image content. Useful when OS consent fails silently.
 pub(crate) fn capture_diagnostic(stage: &str) {
-    static LOG_LOCK: Mutex<()> = Mutex::new(());
-    let Ok(_guard) = LOG_LOCK.lock() else {
-        return;
-    };
+    use std::sync::mpsc::{sync_channel, SyncSender};
+
+    static LOG: OnceLock<SyncSender<(u128, String)>> = OnceLock::new();
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let sender = LOG.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<(u128, String)>(128);
+        std::thread::spawn(move || {
+            for (time, stage) in receiver {
+                write_capture_diagnostic(time, &stage);
+            }
+        });
+        sender
+    });
+    // Keyboard and UI event handlers never wait for disk or a busy logger.
+    let _ = sender.try_send((time, stage.to_owned()));
+}
+
+fn write_capture_diagnostic(time: u128, stage: &str) {
     let Some(root) = dirs::cache_dir() else {
         return;
     };
@@ -1843,10 +1835,6 @@ pub(crate) fn capture_diagnostic(stage: &str) {
         options.mode(0o600);
     }
     if let Ok(mut file) = options.open(path) {
-        let time = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
         let _ = writeln!(
             file,
             "{}.{:03} pid={} {stage}",
@@ -2009,7 +1997,7 @@ mod cg_cursor {
     /// Returns the integer (x, y, width, height) rect — in the global,
     /// top-left-origin display coordinate space, in POINTS — of the display
     /// whose bounds contain `point`. `None` if no display contains the point.
-    pub fn display_rect_for_point(point: CGPoint) -> Option<(i64, i64, i64, i64)> {
+    fn display_for_point(point: CGPoint) -> Option<(CGDirectDisplayID, (i64, i64, i64, i64))> {
         unsafe {
             let mut display: CGDirectDisplayID = 0;
             let mut count: u32 = 0;
@@ -2025,19 +2013,19 @@ mod cg_cursor {
                 return None;
             }
             Some((
-                bounds.origin.x.round() as i64,
-                bounds.origin.y.round() as i64,
-                w,
-                h,
+                display,
+                (
+                    bounds.origin.x.round() as i64,
+                    bounds.origin.y.round() as i64,
+                    w,
+                    h,
+                ),
             ))
         }
     }
 
-    /// Returns the integer (x, y, width, height) rect — in the global,
-    /// top-left-origin display coordinate space — of the display currently
-    /// under the cursor. `None` if the cursor isn't over any display (capture
-    /// then falls back to the default main-display behavior).
-    pub fn cursor_display_rect() -> Option<(i64, i64, i64, i64)> {
+    /// Get the display under the cursor and its global bounds in points.
+    pub fn cursor_display() -> Option<(CGDirectDisplayID, (i64, i64, i64, i64))> {
         unsafe {
             let event = CGEventCreate(std::ptr::null_mut());
             if event.is_null() {
@@ -2045,7 +2033,7 @@ mod cg_cursor {
             }
             let point = CGEventGetLocation(event);
             CFRelease(event as *const c_void);
-            display_rect_for_point(point)
+            display_for_point(point)
         }
     }
 
@@ -2066,23 +2054,59 @@ mod cg_cursor {
     }
 }
 
-/// Capture full screen using macOS native screencapture.
-///
-/// Multi-monitor: captures the display the CURSOR is currently on (via
-/// `screencapture -R` over the cursor display's CGDisplayBounds), instead of
-/// always grabbing the main display. Single-display setups are unaffected — the
-/// cursor's display IS the main display, whose bounds (0,0,W,H) capture the
-/// whole screen, identical to the old behavior.
+/// Capture the display under the pointer at its full pixel resolution.
 #[tauri::command]
-pub async fn native_capture_fullscreen(save_dir: String) -> Result<String, String> {
-    // Blocking subprocess wait + lock: run on the blocking pool (see
-    // native_capture_blocking for why).
-    tauri::async_runtime::spawn_blocking(move || native_capture_fullscreen_blocking(&save_dir))
-        .await
-        .map_err(|e| format!("Capture task failed: {}", e))?
+pub async fn native_capture_fullscreen(
+    window: tauri::WebviewWindow,
+    save_dir: String,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let window_number = {
+        extern "C" {
+            fn syncshot_hide_for_capture(view: *mut std::ffi::c_void) -> u32;
+        }
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        window
+            .with_webview(move |view| {
+                let number = unsafe { syncshot_hide_for_capture(view.inner().cast()) };
+                let _ = tx.try_send(number);
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv().await.unwrap_or_default()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let window_number = {
+        window.hide().map_err(|e| e.to_string())?;
+        0
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        native_capture_fullscreen_blocking(&save_dir, window_number)
+    })
+    .await
+    .map_err(|e| format!("Capture task failed: {}", e))?
 }
 
-fn native_capture_fullscreen_blocking(save_dir: &str) -> Result<String, String> {
+#[cfg(target_os = "macos")]
+fn wait_for_window_to_hide(number: u32) -> Result<(), String> {
+    extern "C" {
+        fn syncshot_window_is_onscreen(number: u32) -> bool;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while number != 0 && unsafe { syncshot_window_is_onscreen(number) } {
+        if std::time::Instant::now() >= deadline {
+            return Err("Could not hide the SyncShot window before capture".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    Ok(())
+}
+
+fn native_capture_fullscreen_blocking(
+    save_dir: &str,
+    window_number: u32,
+) -> Result<String, String> {
+    let start = std::time::Instant::now();
     let _lock = SCREENCAPTURE_LOCK
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
@@ -2093,21 +2117,42 @@ fn native_capture_fullscreen_blocking(save_dir: &str) -> Result<String, String> 
     let screenshot_path = PathBuf::from(save_dir).join(&filename);
     let path_str = screenshot_path.to_string_lossy().to_string();
 
-    // `-x` = do not play sound (the frontend plays it separately); preserved.
-    // On macOS, restrict the capture to the rect of the cursor's display so a
-    // full-screen shot follows the cursor across monitors.
     let mut cmd = Command::new("screencapture");
+    // Play the confirmation sound only after the file is ready.
     cmd.arg("-x");
     #[cfg(target_os = "macos")]
-    {
-        if let Some((x, y, w, h)) = cg_cursor::cursor_display_rect() {
-            eprintln!(
-                "[capture] fullscreen → cursor display rect -R{},{},{},{}",
-                x, y, w, h
-            );
-            cmd.arg(format!("-R{},{},{},{}", x, y, w, h));
+    if let Some((display, (x, y, w, h))) = cg_cursor::cursor_display() {
+        extern "C" {
+            fn syncshot_capture_display_png(
+                display_id: u32,
+                window_to_exclude: u32,
+                path: *const std::ffi::c_char,
+            ) -> bool;
         }
+        // A stale grant can still work in the CLI/fresh permission helper.
+        if screen_recording_allowed() {
+            use std::os::unix::ffi::OsStrExt;
+            if let Ok(native_path) = std::ffi::CString::new(screenshot_path.as_os_str().as_bytes())
+            {
+                if unsafe {
+                    syncshot_capture_display_png(display, window_number, native_path.as_ptr())
+                } {
+                    capture_diagnostic(&format!(
+                        "fullscreen screencapturekit file-ready-ms={}",
+                        start.elapsed().as_millis(),
+                    ));
+                    return Ok(path_str);
+                }
+                let _ = fs::remove_file(&screenshot_path);
+            }
+        }
+        cmd.arg(format!("-R{x},{y},{w},{h}"));
     }
+    // The CLI cannot exclude a window, so let WindowServer confirm it's hidden.
+    #[cfg(target_os = "macos")]
+    wait_for_window_to_hide(window_number)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = window_number;
     let mut child = cmd
         .arg(&path_str)
         .stdin(Stdio::null())
@@ -2121,6 +2166,10 @@ fn native_capture_fullscreen_blocking(save_dir: &str) -> Result<String, String> 
         .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
 
     if output.status.success() && screenshot_path.exists() {
+        capture_diagnostic(&format!(
+            "fullscreen screencapture file-ready-ms={}",
+            start.elapsed().as_millis(),
+        ));
         Ok(path_str)
     } else {
         if screenshot_path.exists() {

@@ -1,7 +1,7 @@
 {
   "name": "syncshot",
   "private": true,
-  "version": "0.2.43",
+  "version": "0.2.44",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -30,7 +30,6 @@
     "firebase": "^12.14.0",
     "immer": "^11.1.3",
     "lucide-react": "^0.562.0",
-    "motion": "^12.26.2",
     "qrcode": "^1.5.4",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",

@@ -1,6 +1,7 @@
 import type { Worker } from "tesseract.js";
 
 let workerPromise: Promise<Worker> | null = null;
+let activeJobs = 0;
 
 async function initializeWorker(): Promise<Worker> {
   const { createWorker, PSM } = await import("tesseract.js");
@@ -70,66 +71,59 @@ function preprocessImageForOCR(canvas: HTMLCanvasElement): HTMLCanvasElement {
   return processedCanvas;
 }
 
+async function recognize(canvas: HTMLCanvasElement): Promise<string> {
+  activeJobs++;
+  try {
+    const worker = await getWorker();
+    const processed = preprocessImageForOCR(canvas);
+    try {
+      const { data } = await worker.recognize(processed, { rotateAuto: true });
+      return data.text.trim();
+    } finally {
+      processed.width = 0;
+      processed.height = 0;
+    }
+  } finally {
+    activeJobs--;
+    if (!activeJobs) await terminateWorker().catch(() => {});
+  }
+}
+
 export async function recognizeTextFromCanvas(
   canvas: HTMLCanvasElement,
   region?: { x: number; y: number; width: number; height: number }
 ): Promise<string> {
-  const worker = await getWorker();
+  if (!region) return recognize(canvas);
 
-  let sourceCanvas: HTMLCanvasElement = canvas;
-
-  if (region) {
-    const tempCanvas = document.createElement("canvas");
-    tempCanvas.width = region.width;
-    tempCanvas.height = region.height;
-    const ctx = tempCanvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("Failed to create temporary canvas context");
-    }
-    ctx.drawImage(
-      canvas,
-      region.x,
-      region.y,
-      region.width,
-      region.height,
-      0,
-      0,
-      region.width,
-      region.height
-    );
-    sourceCanvas = tempCanvas;
+  const cropped = document.createElement("canvas");
+  cropped.width = region.width;
+  cropped.height = region.height;
+  const ctx = cropped.getContext("2d");
+  if (!ctx) throw new Error("Failed to create temp canvas context");
+  ctx.drawImage(
+    canvas, region.x, region.y, region.width, region.height, 0, 0, region.width, region.height,
+  );
+  try {
+    return await recognize(cropped);
+  } finally {
+    cropped.width = 0;
+    cropped.height = 0;
   }
-
-  const processedCanvas = preprocessImageForOCR(sourceCanvas);
-
-  const { data } = await worker.recognize(processedCanvas, {
-    rotateAuto: true,
-  });
-  
-  return data.text.trim();
 }
 
-export async function recognizeTextFromImageData(
-  imageData: ImageData
-): Promise<string> {
-  const worker = await getWorker();
-  
-  const tempCanvas = document.createElement("canvas");
-  tempCanvas.width = imageData.width;
-  tempCanvas.height = imageData.height;
-  const ctx = tempCanvas.getContext("2d");
-  if (!ctx) {
-    throw new Error("Failed to create canvas context");
-  }
+export async function recognizeTextFromImageData(imageData: ImageData): Promise<string> {
+  const canvas = document.createElement("canvas");
+  canvas.width = imageData.width;
+  canvas.height = imageData.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Failed to get canvas context for preprocessing");
   ctx.putImageData(imageData, 0, 0);
-  
-  const processedCanvas = preprocessImageForOCR(tempCanvas);
-  
-  const { data } = await worker.recognize(processedCanvas, {
-    rotateAuto: true,
-  });
-  
-  return data.text.trim();
+  try {
+    return await recognize(canvas);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function terminateWorker(): Promise<void> {

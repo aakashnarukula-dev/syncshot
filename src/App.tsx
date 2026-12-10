@@ -12,7 +12,6 @@ import { nativeListeners } from "@/lib/nativeListeners";
 import { imageSizeError } from "@/lib/sync/types";
 import { sha256Text } from "@/lib/sync/hash";
 import { createShortcutGate } from "@/lib/shortcutGate";
-import { Paywall } from "@/components/Paywall";
 // Light module (zustand + types only — no Firebase): safe in the entry chunk.
 import {
   loadMoreScreenshots,
@@ -49,6 +48,7 @@ function railIdentity(path: string): string {
 import { ScreenshotThumbnail } from "./components/ScreenshotThumbnail";
 
 // Lazy load heavy components
+const Paywall = lazy(() => import("./components/Paywall").then(m => ({ default: m.Paywall })));
 const ImageEditor = lazy(() => import("./components/ImageEditor").then(m => ({ default: m.ImageEditor })));
 const PreferencesPage = lazy(() => import("./components/preferences/PreferencesPage").then(m => ({ default: m.PreferencesPage })));
 const SignInView = lazy(() => import("./components/Pairing/SignInView").then(m => ({ default: m.SignInView })));
@@ -168,36 +168,23 @@ const DEFAULT_SHORTCUTS: KeyboardShortcut[] = [
 
 // AppKit places and centers the rail in the same coordinate space it uses
 // when the pointer moves displays or the Dock changes the usable bounds.
-async function setRailFrame(width: number, height: number, x?: number, y?: number) {
-  await invoke<void>("set_rail_frame", { width, height, x, y });
+function setRailFrame(width: number, height: number, reveal = false) {
+  return invoke<void>("set_rail_frame", { width, height, reveal });
 }
 
-async function showThumbnailWindow(mouseX?: number, mouseY?: number) {
-  const appWindow = getCurrentWindow();
-  // Restore overlay behavior whenever the shared window returns from settings.
-  await tweak(() => invoke("set_pill_all_spaces", { enable: true }));
+function showCollapsedThumbnail() {
+  return setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT, true);
+}
 
-  const flags = Promise.all([
-    appWindow.setDecorations(false).catch(() => {}),
-    appWindow.setResizable(false).catch(() => {}),
-    appWindow.setAlwaysOnTop(true).catch(() => {}),
-    appWindow.setContentProtected(false).catch(() => {}),
+async function restoreRailStyle() {
+  const window = getCurrentWindow();
+  await tweak(() => invoke("set_pill_all_spaces", { enable: true }));
+  await Promise.all([
+    tweak(() => window.setDecorations(false)),
+    tweak(() => window.setResizable(false)),
+    tweak(() => window.setAlwaysOnTop(true)),
+    tweak(() => window.setTitle("")),
   ]);
-  await setRailFrame(THUMB_WIDTH, expandedRailHeight(), mouseX, mouseY);
-  await flags;
-  // Showing an already visible Tauri window makes it key and interrupts editing.
-  if (!(await appWindow.isVisible())) await appWindow.show();
-}
-
-async function showCollapsedThumbnail() {
-  const appWindow = getCurrentWindow();
-  await tweak(() => invoke("set_pill_all_spaces", { enable: true }));
-  await tweak(() => appWindow.setDecorations(false));
-  await tweak(() => appWindow.setResizable(false));
-  await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
-  await tweak(() => appWindow.setAlwaysOnTop(true));
-  await tweak(() => appWindow.setContentProtected(false));
-  if (!(await appWindow.isVisible())) await appWindow.show();
 }
 
 function getEditorPathFromHash(): string | null {
@@ -232,18 +219,6 @@ function App() {
     return <EditorOnlyApp imagePath={editorPath} />;
   }
   return <MainApp />;
-}
-
-// Hidden/inactive WKWebViews can suspend animation frames. Native window work
-// must always proceed even if the compositor does not produce a frame.
-function waitForRailPaint(): Promise<void> {
-  return new Promise(resolve => {
-    const timeout = setTimeout(resolve, 100);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      clearTimeout(timeout);
-      resolve();
-    }));
-  });
 }
 
 function MainApp() {
@@ -292,10 +267,8 @@ function MainApp() {
     columnViewRef.current = view;
     setColumnView(view);
   }, []);
-  // Bumped after the window is shown so the column replays its open animation
-  // while actually visible (otherwise it animates behind a hidden window).
+  // Each reveal restarts the rail idle timer, even if it was already expanded.
   const [openSignal, setOpenSignal] = useState(0);
-  const [autoCollapseSignal, setAutoCollapseSignal] = useState(0);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const licenseStatusRef = useRef<LicenseStatus | null>(null);
   const [showPaywall, setShowPaywall] = useState(false);
@@ -319,12 +292,9 @@ function MainApp() {
     return listeners.dispose;
   }, []);
 
-  // The native window starts hidden. Once settings resolve, surface a compact
-  // launcher even if the cache is empty (or still downloading). Without this,
-  // opening SyncShot during hydration showed an invisible/blank tiny window
-  // because the old code rendered the pill only after the first image arrived.
+  // Surface the launcher as soon as React mounts, while settings and sync load.
   useEffect(() => {
-    if (didShowInitialPillRef.current || !saveDir) return;
+    if (didShowInitialPillRef.current) return;
     didShowInitialPillRef.current = true;
     isCollapsedRef.current = true;
     setIsCollapsed(true);
@@ -332,9 +302,10 @@ function MainApp() {
     void showCollapsedThumbnail().catch((error) =>
       console.error("show initial pill failed:", error),
     );
-  }, [saveDir]);
+  }, []);
 
   useEffect(() => {
+    if (!captureOwner) return;
     // Only setState on a REAL change: the poll used to store a fresh object
     // every 60s, which re-rendered MainApp (and everything non-memoized under
     // it) once a minute for no reason.
@@ -352,7 +323,6 @@ function MainApp() {
       const status = await loadLicenseStatus();
       if (owner === useSyncStore.getState().uid) applyStatus(status);
     })();
-    if (!captureOwner) return;
     const interval = setInterval(async () => {
       const owner = useSyncStore.getState().uid;
       const status = await loadLicenseStatus();
@@ -414,15 +384,14 @@ function MainApp() {
   // useful even while the screenshot cache is empty or still hydrating.
   const restoreColumnAfterModal = useCallback(async () => {
     const w = getCurrentWindow();
-    await tweak(() => w.setDecorations(false));
-    await tweak(() => w.setTitle(""));
-    isCollapsedRef.current = true;
-    setIsCollapsed(true);
-    setMode("thumbnail");
-    // The React surface changes first, so a delayed native IPC call can never
-    // squeeze Preferences or the screenshot column into pill-sized geometry.
-    await waitForRailPaint();
     try {
+      await w.hide();
+      flushSync(() => {
+        isCollapsedRef.current = true;
+        setIsCollapsed(true);
+        setMode("thumbnail");
+      });
+      await restoreRailStyle();
       await showCollapsedThumbnail();
     } catch (error) {
       console.error("restore collapsed pill failed:", error);
@@ -506,18 +475,38 @@ function MainApp() {
     return () => registerRenameCapturePath(null);
   }, [updateThumbs]);
 
-  // Show the column, then trigger its open animation (now that it's visible).
-  // Fresh reveals (capture / synced-in shot / dock click) always land on the
-  // screenshots view so the new shot is what the user sees.
-  const openThumbnailWindow = useCallback(async (mouseX?: number, mouseY?: number) => {
+  const openThumbnailWindow = useCallback(async () => {
     setColumnViewBoth("screenshots");
-    await showThumbnailWindow(mouseX, mouseY);
-    // Wait for the freshly-shown window (already at final geometry, content
-    // opacity:0) to paint before running the genie-in — a single rAF can fire
-    // before the compositor shows it, which reads as a flash.
-    await waitForRailPaint();
+    await setRailFrame(THUMB_WIDTH, expandedRailHeight(), true);
     setOpenSignal((n) => n + 1);
   }, [setColumnViewBoth]);
+
+  const setRailCollapsed = useCallback((collapsed: boolean) => {
+    if (isCollapsedRef.current === collapsed) return;
+    isCollapsedRef.current = collapsed;
+    setIsCollapsed(collapsed);
+    const transition = railTransition.current;
+    const generation = ++transition.generation;
+    transition.moving = true;
+    transition.serial = transition.serial.then(async () => {
+      if (generation !== transition.generation || isCollapsedRef.current !== collapsed) {
+        if (generation === transition.generation) transition.moving = false;
+        return;
+      }
+      try {
+        if (collapsed) await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
+        else await setRailFrame(THUMB_WIDTH, expandedRailHeight());
+      } catch (error) {
+        console.error("Could not resize screenshot rail", error);
+      } finally {
+        if (generation === transition.generation) transition.moving = false;
+      }
+    });
+  }, []);
+
+  const handleToggleCollapsed = useCallback(() => {
+    setRailCollapsed(!isCollapsedRef.current);
+  }, [setRailCollapsed]);
 
   const railInUse = useCallback(async () => {
     if (isCapturingRef.current || railDropActiveRef.current) return true;
@@ -531,17 +520,11 @@ function MainApp() {
     }
     return held;
   }, []);
-  const requestIdleCollapse = useCallback(() => setAutoCollapseSignal(n => n + 1), []);
+  const requestIdleCollapse = useCallback(() => setRailCollapsed(true), [setRailCollapsed]);
   const recordRailActivity = useRailAutoHide(
     mode === "thumbnail" && !isCollapsed, openSignal, SCREENSHOT_COLUMN_AUTO_HIDE_MS,
     railInUse, requestIdleCollapse,
   );
-  const confirmIdleCollapse = useCallback(async () => {
-    if (!(await railInUse())) return true;
-    recordRailActivity();
-    setOpenSignal(n => n + 1);
-    return false;
-  }, [railInUse, recordRailActivity]);
   useEffect(() => {
     const press = () => { railPressHeld.current = true; recordRailActivity(); };
     const release = () => {
@@ -975,6 +958,8 @@ function MainApp() {
     // restores the pill instead of leaving the whole Tauri window hidden.
     const wasCollapsedBeforeCapture = isCollapsedRef.current;
     const hadThumbsBeforeCapture = thumbsRef.current.length > 0;
+    const wasRail = modeRef.current === "thumbnail";
+    let didHide = false;
 
     // Read current settings from ref to avoid stale closure issues
     const { copyToClipboard: shouldCopyToClipboard } = settingsRef.current;
@@ -1017,18 +1002,6 @@ function MainApp() {
         setMode("main");
         return;
       }
-      // Hide every form of the pill while the native capture picker is active,
-      // so it can never end up in the captured image. The failure path below is
-      // deliberately independent of the thumbnail count: an empty pill is still
-      // the app's control surface and must be restored too.
-      try { await appWindow.hide(); } catch {}
-      // Region and window pickers are interactive, so the pill is long gone
-      // before anything is captured. Only the instant full-screen grab needs
-      // the compositor to drop the hidden window first.
-      if (captureMode === "fullscreen") {
-        await new Promise((resolve) => setTimeout(resolve, 120));
-      }
-
       const commandMap: Record<CaptureMode, string> = {
         region: "native_capture_interactive",
         fullscreen: "native_capture_fullscreen",
@@ -1040,20 +1013,12 @@ function MainApp() {
       });
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
       captureOutboxRef.current = saveDir;
+      // The interactive pickers hide the rail before opening. Full-screen capture
+      // hides it natively and excludes it from the screenshot.
+      if (captureMode !== "fullscreen") await appWindow.hide();
+      didHide = true;
       const screenshotPath = await invoke<string>(commandMap[captureMode], { saveDir });
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
-
-      // Get mouse position IMMEDIATELY after screenshot completes
-      // This captures where the user finished their selection
-      let mouseX: number | undefined;
-      let mouseY: number | undefined;
-      try {
-        const [x, y] = await invoke<[number, number]>("get_mouse_position");
-        mouseX = x;
-        mouseY = y;
-      } catch {
-        // Silently fail - will fall back to centering
-      }
 
       invoke("play_screenshot_sound").catch(console.error);
 
@@ -1106,30 +1071,27 @@ function MainApp() {
         isCollapsedRef.current = false;
         setIsCollapsed(false);
       });
-      await openThumbnailWindow(mouseX, mouseY);
+      if (!wasRail) await restoreRailStyle();
+      await openThumbnailWindow();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const normalizedError = errorMessage.toLowerCase();
-      // The native picker is allowed to fail/cancel, but it is never allowed to
-      // close the pill. Restore the exact prior form (or the collapsed control
-      // if the rail did not yet have content).
-      if (wasCollapsedBeforeCapture || !hadThumbsBeforeCapture) {
-        // Same hidden-window rule as the success path: never wait for an
-        // animation frame before calling show(). A hidden WebKit view may not
-        // produce one until the user manually reopens the app from the Dock.
-        flushSync(() => {
-          setMode("thumbnail");
-          isCollapsedRef.current = true;
-          setIsCollapsed(true);
-        });
-        await showCollapsedThumbnail();
-      } else {
-        flushSync(() => {
-          setMode("thumbnail");
-          isCollapsedRef.current = false;
-          setIsCollapsed(false);
-        });
-        await openThumbnailWindow();
+      if (didHide) {
+        if (!wasRail) {
+          await appWindow.show();
+        } else if (wasCollapsedBeforeCapture || !hadThumbsBeforeCapture) {
+          flushSync(() => {
+            isCollapsedRef.current = true;
+            setIsCollapsed(true);
+          });
+          await showCollapsedThumbnail();
+        } else {
+          flushSync(() => {
+            isCollapsedRef.current = false;
+            setIsCollapsed(false);
+          });
+          await openThumbnailWindow();
+        }
       }
 
       if (normalizedError.includes("permission") || normalizedError.includes("denied") || normalizedError.includes("not authorized")) {
@@ -1163,7 +1125,7 @@ function MainApp() {
           }
         }
         registeredShortcutsRef.current.clear();
-        
+
         const actionMap: Record<string, CaptureMode> = {
           "Capture Region": "region",
           "Capture Screen": "fullscreen",
@@ -1173,7 +1135,7 @@ function MainApp() {
         for (const shortcut of shortcuts) {
           if (disposed) break;
           if (!shortcut.enabled) continue;
-          
+
           const action = actionMap[shortcut.action];
           if (action) {
             try {
@@ -1320,22 +1282,17 @@ function MainApp() {
           const w = getCurrentWindow();
           if (await w.isVisible()) { await w.setFocus(); return; }
         } catch {}
-        // Resurface under the cursor's display, not wherever the pill last sat.
-        let mx: number | undefined;
-        let my: number | undefined;
-        try {
-          [mx, my] = await invoke<[number, number]>("get_mouse_position");
-        } catch {}
+        if (modeRef.current !== "thumbnail") await restoreRailStyle();
         setMode("thumbnail");
         if (thumbsRef.current.length > 0) {
           isCollapsedRef.current = false;
           setIsCollapsed(false);
-          await openThumbnailWindow(mx, my);
+          await openThumbnailWindow();
         } else {
           isCollapsedRef.current = true;
           setIsCollapsed(true);
           setMode("thumbnail");
-          await waitForRailPaint();
+
           await showCollapsedThumbnail();
         }
       }),
@@ -1364,9 +1321,9 @@ function MainApp() {
   }, [loadSettings]);
 
   const handleBackFromPreferences = useCallback(async () => {
+    await restoreColumnAfterModal();
     await loadSettings();
     setSettingsVersion(v => v + 1);
-    await restoreColumnAfterModal();
   }, [loadSettings, restoreColumnAfterModal]);
 
   const handleAddImage = useCallback((file: File) => {
@@ -1584,7 +1541,7 @@ function MainApp() {
       isCollapsedRef.current = true;
       setIsCollapsed(true);
       setMode("thumbnail");
-      await waitForRailPaint();
+
       try { await showCollapsedThumbnail(); } catch {}
     }
   }, [mergeThumbPages, saveDir, updateThumbs]);
@@ -1593,28 +1550,6 @@ function MainApp() {
     (path: string) => !isManagedScreenshotPath(path, saveDir, captureOutboxRef.current),
     [saveDir],
   );
-
-  const handleToggleCollapsed = useCallback(() => {
-    const collapsed = !isCollapsedRef.current;
-    isCollapsedRef.current = collapsed;
-    setIsCollapsed(collapsed);
-    const transition = railTransition.current;
-    const generation = ++transition.generation;
-    transition.moving = true;
-    transition.serial = transition.serial.then(async () => {
-      if (generation !== transition.generation) return;
-      try {
-        if (collapsed) await showCollapsedThumbnail();
-        else await setRailFrame(THUMB_WIDTH, expandedRailHeight());
-      } catch (error) { console.error("Could not resize screenshot rail", error); }
-      finally {
-        if (generation === transition.generation) {
-          transition.moving = false;
-          if (!collapsed) setOpenSignal(n => n + 1);
-        }
-      }
-    });
-  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1633,9 +1568,6 @@ function MainApp() {
       <ScreenshotThumbnail
         paths={thumbs}
         isCollapsed={isCollapsed}
-        openSignal={openSignal}
-        autoCollapseSignal={autoCollapseSignal}
-        confirmIdleCollapse={confirmIdleCollapse}
         columnView={columnView}
         onColumnViewChange={handleColumnViewChange}
         onAddImage={handleAddImage}
@@ -1677,11 +1609,13 @@ function MainApp() {
 
   if (showPaywall || licenseStatus?.state === "expired") {
     return (
-      <Paywall
-        reason={licenseStatus?.state === "expired" ? "expired" : "manual"}
-        onActivated={handleActivated}
-        onClose={() => { setShowPaywall(false); void restoreColumnAfterModal(); }}
-      />
+      <Suspense fallback={<LoadingFallback />}>
+        <Paywall
+          reason={licenseStatus?.state === "expired" ? "expired" : "manual"}
+          onActivated={handleActivated}
+          onClose={() => { setShowPaywall(false); void restoreColumnAfterModal(); }}
+        />
+      </Suspense>
     );
   }
 

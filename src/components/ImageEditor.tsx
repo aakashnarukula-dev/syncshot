@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Button } from "./ui/button";
 import { Annotation, ToolType } from "@/types/annotations";
 import { usePreviewGenerator } from "@/hooks/usePreviewGenerator";
-import { recognizeTextFromCanvas } from "@/lib/ocr";
+
 import {
   useSettings,
   useAnnotations,
@@ -199,11 +199,11 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // Close = reset + HIDE (never destroy) so the webview stays warm for the
   // next open. Notify listeners before returning the singleton to idle.
   const closeEditor = useCallback(async () => {
+    const hiding = getCurrentWindow().hide().catch(() => {});
     resetEditorSession();
     activeSource.current = null;
     setOpenReq((prev) => ({ path: "", url: "", previewUrl: "", readOnly: false, anchor: null, nonce: prev.nonce + 1 }));
-    try { await emit("editor-closed"); } catch {}
-    try { await getCurrentWindow().hide(); } catch {}
+    await Promise.all([hiding, emit("editor-closed").catch(() => {})]);
   }, [resetEditorSession]);
 
   // Image delivery: opens park the path in a Rust slot and ping "editor-open".
@@ -630,6 +630,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     try {
       const hq = await renderHighQualityCanvas(annotations);
       if (!hq || session !== saveSessionRef.current) return;
+      const { recognizeTextFromCanvas } = await import("@/lib/ocr");
+      if (session !== saveSessionRef.current) return;
       const text = await recognizeTextFromCanvas(hq);
       if (session !== saveSessionRef.current) return;
       setOcrResults(text);

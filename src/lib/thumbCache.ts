@@ -24,7 +24,8 @@ import { TaskGate } from "./taskGate";
  * it stays crisp on Retina while decoding ~50-100x faster than a full shot. */
 export const THUMB_MAX_PX = 512;
 
-const CACHE_CAP = 300;
+// Keep a few viewport buffers hot even when the user browses a long library.
+const CACHE_CAP = 64;
 // Cloud thumbnails are tiny (~320px WebP). Eight parallel slots fill the rail
 // quickly on a cold open without letting the 16-item Firestore page fan out
 // without a bound.

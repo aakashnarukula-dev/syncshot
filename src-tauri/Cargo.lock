@@ -4626,9 +4626,10 @@ dependencies = [
 
 [[package]]
 name = "syncshot"
-version = "0.2.43"
+version = "0.2.44"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "cc",
  "dirs 5.0.1",
  "image 0.24.9",

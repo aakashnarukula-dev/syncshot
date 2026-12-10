@@ -25,10 +25,10 @@ use commands::{
     get_mouse_position, get_screenshot_thumbnail, get_screenshot_thumbnail_path,
     get_temp_directory, list_screenshot_sources, list_screenshots, list_screenshots_from_dirs,
     native_capture_fullscreen, native_capture_interactive, native_capture_window,
-    open_editor_window, play_screenshot_sound, prefetch_remote_images, read_image_bytes,
-    read_remote_image_bytes, remove_legacy_screenshot_directory, rename_screenshot_to_doc_id,
-    save_edited_image, save_edited_image_bytes, save_image_to_downloads, save_native_screenshot,
-    set_clipboard_text, stat_file, take_editor_pending_path,
+    open_editor_window, play_screenshot_sound, read_image_bytes, read_remote_image_bytes,
+    remove_legacy_screenshot_directory, rename_screenshot_to_doc_id, save_edited_image,
+    save_edited_image_bytes, save_image_to_downloads, save_native_screenshot, set_clipboard_text,
+    stat_file, take_editor_pending_path,
 };
 use license::{get_machine_id, keychain_delete, keychain_get, keychain_set};
 
@@ -248,18 +248,6 @@ pub fn run() {
             use tauri::Manager;
             use tauri_plugin_autostart::ManagerExt;
 
-            // Pre-cloud-only builds kept rendered screenshot thumbnails under
-            // ~/Library/Caches. Remove that exact app-owned directory once;
-            // current builds use TMPDIR and clean staging artifacts on delete.
-            if let Some(cache_root) = dirs::cache_dir() {
-                let legacy_thumbs = cache_root
-                    .join("com.aakashnarukula.syncshot")
-                    .join("thumbnails");
-                if legacy_thumbs.exists() {
-                    let _ = std::fs::remove_dir_all(legacy_thumbs);
-                }
-            }
-
             // Track auth + window visibility so the native tray menu (which does
             // not rebuild on open) can be rebuilt whenever either changes. The
             // window starts visible and signed-out.
@@ -297,8 +285,16 @@ pub fn run() {
             // emits `clipboard-changed` so the webview can sync copies.
             crate::clipboard::start_clipboard_watcher(app.handle().clone());
 
-            // Cloud screenshots are memory/URL-backed. Purge only exact
-            // app-owned temp derivatives left by a prior forced quit.
+            tauri::async_runtime::spawn_blocking(|| {
+                // Remove the obsolete app-owned cache used by older builds.
+                if let Some(cache_root) = dirs::cache_dir() {
+                    let legacy_thumbs = cache_root
+                        .join("com.aakashnarukula.syncshot")
+                        .join("thumbnails");
+                    let _ = std::fs::remove_dir_all(legacy_thumbs);
+                }
+            });
+            // Clear stale derivatives before any webview command can create new ones.
             commands::cleanup_temporary_cloud_materializations();
             crate::image::clear_temporary_thumbnail_cache();
 
@@ -350,29 +346,6 @@ pub fn run() {
                 if let Err(e) = rail_interaction::configure(&window, true) {
                     eprintln!("Failed to enable inactive rail mouse tracking: {}", e);
                 }
-            }
-
-            // Pre-warm the singleton editor window (hidden) so the first
-            // "edit" click doesn't pay the full webview + React boot (~1-3s).
-            // Delayed a few seconds to keep launch itself snappy; the cost is
-            // roughly one idle webview of extra RSS. Skipped if an open beat
-            // the timer and already built it.
-            {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    let app_handle = handle.clone();
-                    let _ = handle.run_on_main_thread(move || {
-                        if app_handle
-                            .get_webview_window(commands::EDITOR_WINDOW_LABEL)
-                            .is_none()
-                        {
-                            if let Err(e) = commands::build_editor_window(&app_handle, false) {
-                                eprintln!("Failed to pre-warm editor window: {}", e);
-                            }
-                        }
-                    });
-                });
             }
 
             // Start signed-out with a visible window; the webview calls
@@ -450,7 +423,6 @@ pub fn run() {
             copy_png_bytes_to_clipboard,
             copy_remote_image_to_clipboard,
             commands::clipboard_revision,
-            prefetch_remote_images,
             clear_remote_image_cache,
             delete_file,
             open_editor_window,

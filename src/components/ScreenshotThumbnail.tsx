@@ -1,7 +1,6 @@
 import { MaterialSymbol } from "@/components/ui/material-symbol";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { animate } from "motion/react";
 import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { Check, Copy, Download, ImageOff, Link2, Loader2, Trash2 } from "lucide-react";
@@ -20,19 +19,9 @@ const loadClipboardColumnList = () =>
   import("./ClipboardX/ClipboardColumnList").then((m) => ({ default: m.ClipboardColumnList }));
 const ClipboardColumnList = lazy(loadClipboardColumnList);
 
-// The whole panel moves around its left-center anchor. The pill stays fixed.
-const RAIL_CLOSED_TRANSFORM = "translateX(-16%) scaleX(0.55) scaleY(0.82)";
-const RAIL_OPEN_TRANSFORM = "translateX(0%) scaleX(1) scaleY(1)";
-const RAIL_ANIMATION_MS = 180;
-
 interface ScreenshotThumbnailProps {
   paths: string[];
   isCollapsed: boolean;
-  /** Bumped after the window is shown so the open animation replays while visible. */
-  openSignal?: number;
-  /** Bumped when the parent idle timer requests the normal animated collapse. */
-  autoCollapseSignal?: number;
-  confirmIdleCollapse?: () => Promise<boolean>;
   columnView: ColumnView;
   onColumnViewChange: (view: ColumnView) => void;
   onAddImage: (file: File) => void;
@@ -56,9 +45,6 @@ interface ScreenshotThumbnailProps {
 export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   paths,
   isCollapsed,
-  openSignal = 0,
-  autoCollapseSignal = 0,
-  confirmIdleCollapse,
   columnView,
   onColumnViewChange,
   onAddImage,
@@ -71,156 +57,19 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   onLoadMore,
   onDragStateChange,
 }: ScreenshotThumbnailProps) {
-  // Fetch the (Firebase-heavy) clipboard chunk only after the first switch to
-  // the Text view, then keep it mounted so toggling back and forth is instant.
-  const [clipboardLoaded, setClipboardLoaded] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
-    if (columnView === "clipboard") setClipboardLoaded(true);
-  }, [columnView]);
-
-  // Warm the Text-view chunk during idle once the rail is up, so the FIRST
-  // toggle doesn't parse 715KB of Firebase on the main thread mid-click. This
-  // only fetches+parses the module (browser-cached after that); nothing mounts
-  // until the user actually switches views.
-  useEffect(() => {
-    const warm = () => {
-      loadClipboardColumnList().catch(() => {});
-    };
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(warm, { timeout: 5000 });
-      return () => w.cancelIdleCallback?.(id);
-    }
-    const t = setTimeout(warm, 2000);
-    return () => clearTimeout(t);
-  }, []);
-
-  const colRef = useRef<HTMLDivElement>(null);
-  const animRef = useRef<ReturnType<typeof animate> | null>(null);
-  const collapsePendingRef = useRef<"manual" | "automatic" | null>(null);
-  const collapseGenerationRef = useRef(0);
-  const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevOpenRef = useRef(openSignal);
-  const prevAutoCollapseRef = useRef(autoCollapseSignal);
-
-  const cancelCollapse = useCallback(() => {
-    collapseGenerationRef.current++;
-    collapsePendingRef.current = null;
-    if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
-    collapseTimerRef.current = null;
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!isCollapsed) return;
-    cancelCollapse();
-    animRef.current?.stop();
-    animRef.current = null;
-    if (colRef.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      // Hide the panel until the expanded native frame is ready to animate.
-      colRef.current.style.opacity = "0";
-    }
-  }, [isCollapsed, cancelCollapse]);
-
-  useLayoutEffect(() => () => {
-    cancelCollapse();
-    animRef.current?.stop();
-  }, [cancelCollapse]);
-
-  // Play the open animation only once the window is actually visible (the parent
-  // bumps openSignal after showing it). Skips the initial mount, which happens
-  // while the window is still hidden — that's what made open look instant/flashy.
-  // The window geometry is already correct (parent resized it transparent,
-  // pre-reveal) so only the GPU transform/opacity animates — no resize flicker.
-  useLayoutEffect(() => {
-    if (prevOpenRef.current === openSignal || isCollapsed) return;
-    prevOpenRef.current = openSignal;
-    cancelCollapse();
-    const el = colRef.current;
-    if (!el) return;
-    animRef.current?.stop();
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      el.style.removeProperty("opacity");
-      el.style.removeProperty("transform");
-      return;
-    }
-    animRef.current = animate(el, {
-      opacity: [0, 1],
-      transform: [RAIL_CLOSED_TRANSFORM, RAIL_OPEN_TRANSFORM],
-    }, {
-      duration: RAIL_ANIMATION_MS / 1000,
-      ease: [0.16, 1, 0.3, 1], // ease-out genie unfurl
-    });
-  }, [isCollapsed, openSignal, cancelCollapse]);
-
-  const triggerCollapse = useCallback((automatic = false) => {
     if (isCollapsed) return;
-    if (collapsePendingRef.current) {
-      if (!automatic) collapsePendingRef.current = "manual";
-      return;
-    }
-    collapsePendingRef.current = automatic ? "automatic" : "manual";
-    const generation = ++collapseGenerationRef.current;
-    let finishing = false;
-    const complete = async () => {
-      if (finishing || generation !== collapseGenerationRef.current) return;
-      finishing = true;
-      if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
-      collapseTimerRef.current = null;
-      if (collapsePendingRef.current === "automatic" && confirmIdleCollapse) {
-        const stillIdle = await confirmIdleCollapse();
-        if (generation !== collapseGenerationRef.current) return;
-        if (!stillIdle && collapsePendingRef.current === "automatic") {
-          collapsePendingRef.current = null;
-          return;
-        }
-      }
-      collapsePendingRef.current = null;
-      onToggleCollapsed();
-    };
-    const el = colRef.current;
-    if (!el || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      void complete();
-      return;
-    }
-    animRef.current?.stop();
-    const anim = animate(el, { opacity: 0, transform: RAIL_CLOSED_TRANSFORM }, {
-      duration: RAIL_ANIMATION_MS / 1000,
-      ease: [0.7, 0, 0.84, 0], // time reversal of the opening curve
-    });
-    animRef.current = anim;
-    // If WebKit interrupts or suspends the animation, keep the window open for
-    // the motion's duration and then finish through the timer.
-    collapseTimerRef.current = setTimeout(complete, RAIL_ANIMATION_MS + 100);
-    void anim.finished.then(complete, () => {});
-  }, [isCollapsed, onToggleCollapsed, confirmIdleCollapse]);
-
-  const handlePillPress = useCallback(() => {
-    if (isCollapsed) onToggleCollapsed();
-    else triggerCollapse();
-  }, [isCollapsed, onToggleCollapsed, triggerCollapse]);
-
-  useEffect(() => {
-    if (prevAutoCollapseRef.current === autoCollapseSignal) return;
-    prevAutoCollapseRef.current = autoCollapseSignal;
-    triggerCollapse(true);
-  }, [autoCollapseSignal, triggerCollapse]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isCollapsed) {
-        // Escape is a dismissal key, never a destructive shortcut. The old
-        // handler permanently deleted the newest screenshot without a prompt.
-        e.preventDefault();
-        triggerCollapse();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onToggleCollapsed();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paths.length, isCollapsed, columnView, triggerCollapse]);
+  }, [isCollapsed, onToggleCollapsed]);
 
   useEffect(() => {
     let pressed: Element | null = null;
@@ -240,34 +89,31 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         target.dispatchEvent(new Event("syncshot-image-click"));
       }
     };
-    window.addEventListener("syncshot-rail-pill", handlePillPress);
+    window.addEventListener("syncshot-rail-pill", onToggleCollapsed);
     window.addEventListener("syncshot-rail-press", press);
     window.addEventListener("syncshot-rail-drag", drag);
     window.addEventListener("syncshot-rail-release", release);
     return () => {
-      window.removeEventListener("syncshot-rail-pill", handlePillPress);
+      window.removeEventListener("syncshot-rail-pill", onToggleCollapsed);
       window.removeEventListener("syncshot-rail-press", press);
       window.removeEventListener("syncshot-rail-drag", drag);
       window.removeEventListener("syncshot-rail-release", release);
     };
-  }, [handlePillPress]);
+  }, [onToggleCollapsed]);
 
-  // The column stays MOUNTED while collapsed (display:none), so re-expanding is
-  // pure CSS + the genie-in: no remount, no thumbnail IPC/decode replay.
+  // Keep the scroll position while collapsed. The list only preloads while visible.
   return (
     <>
       <button
         type="button"
-        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); handlePillPress(); } }}
-        onClick={event => { if (event.detail === 0) handlePillPress(); }}
+        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); onToggleCollapsed(); } }}
+        onClick={event => { if (event.detail === 0) onToggleCollapsed(); }}
         aria-label={isCollapsed ? "Show screenshots" : "Hide screenshots"}
-        className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-border cursor-pointer transition-[background,box-shadow] ${isCollapsed ? "bs-pill-in" : ""}`}
+        className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-border cursor-pointer transition-[background,box-shadow] `}
       >
         {isCollapsed ? <MaterialSymbol name="photo_library" className="size-3.5" aria-hidden="true" /> : <MaterialSymbol name="keyboard_arrow_left" className="size-3.5" aria-hidden="true" />}
       </button>
       <div
-        ref={colRef}
-        style={{ transformOrigin: "left center" }}
         className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-border ${isCollapsed ? "hidden" : "flex"}`}
         onPointerMove={event => {
           if (event.movementX || event.movementY) onActivity?.();
@@ -340,12 +186,9 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
               Drop images to add
             </div>
           )}
-          {/* Both views stay mounted once loaded (hidden, not unmounted) so
-              toggling never re-decodes thumbnails or refetches clipboard. */}
           <VirtualThumbList
             paths={paths}
             revealed={!isCollapsed && columnView === "screenshots"}
-            revealSignal={openSignal}
             onEdit={onEdit}
             onRemove={onRemove}
             isReadOnly={isReadOnly}
@@ -354,10 +197,10 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
             onDragStateChange={onDragStateChange}
           />
 
-          {clipboardLoaded ? (
+          {!isCollapsed && columnView === "clipboard" ? (
             <div
               onScroll={onActivity}
-              className={`flex-1 min-w-0 min-h-0 flex-col ${columnView === "clipboard" ? "flex" : "hidden"}`}
+              className="flex min-h-0 min-w-0 flex-1 flex-col"
             >
               <Suspense fallback={null}>
                 <ClipboardColumnList />
@@ -394,7 +237,6 @@ interface VirtualThumbListProps {
   /** The parent's openSignal: bumped after the native window reached its final
    * geometry, so a cold reveal (mounted while the window was still pill-sized,
    * clientWidth 0) gets a guaranteed post-resize layout pass. */
-  revealSignal?: number;
   onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   isReadOnly: (path: string) => boolean;
@@ -403,7 +245,7 @@ interface VirtualThumbListProps {
   onDragStateChange?: (active: boolean) => void;
 }
 
-function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
+function VirtualThumbList({ paths, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
   const stagingById = useMemo(() => {
     const aliases = new Map<string, string>();
@@ -467,11 +309,10 @@ function VirtualThumbList({ paths, revealed, revealSignal = 0, onEdit, onRemove,
 
   // Sync before paint on mount, on list changes, when the list is revealed
   // again (re-expand / toggle back from Text — scroll geometry only exists
-  // once it's visible), and after the native window reaches final geometry
-  // (revealSignal).
+  // once it's visible). The resize event handles native geometry changes.
   useLayoutEffect(() => {
     if (revealed) sync();
-  }, [sync, revealed, revealSignal]);
+  }, [sync, revealed]);
 
   useEffect(() => {
     const onResize = () => sync();
@@ -766,7 +607,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   }, [path]);
 
   // Visible tiles have a real file ready before a press, including a fresh local
-  // capture. Scroll overscan still preloads cloud bytes, without creating files.
+  // capture. Offscreen tiles only preload their small thumbnails.
   useEffect(() => {
     if (!warmDrag || isUploading) return;
     const timer = setTimeout(() => { void prepareDrag().catch(() => {}); }, cloudId ? 80 : 0);
