@@ -210,15 +210,15 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     mouse.preferredHeight = height;
     NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame, width, height);
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES];
-    if (reveal && !window.isVisible) [window orderFrontRegardless];
+    if (reveal) [window orderFrontRegardless];
     return true;
 }
 
-// Sample the compositor's list after orderOut, on the capture worker.
-uint32_t syncshot_hide_for_capture(void *rawView) {
+// Read the ID before an optional orderOut so it can be excluded by the capture worker.
+uint32_t syncshot_capture_window_number(void *rawView, bool hide) {
     NSWindow *window = ((__bridge WKWebView *)rawView).window;
     NSInteger number = window.windowNumber;
-    [window orderOut:nil];
+    if (hide) [window orderOut:nil];
     return number > 0 ? (uint32_t)number : 0;
 }
 

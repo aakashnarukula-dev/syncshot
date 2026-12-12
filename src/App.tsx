@@ -285,7 +285,7 @@ function MainApp() {
       // `onResized` reports physical pixels. A 18 logical-px pill is 36 px on a
       // Retina display; 96 leaves room for scale factors without ever matching
       // the 240 logical-px expanded rail.
-      if (railTransition.current.moving || modeRef.current !== "thumbnail" || size.width > 96 || isCollapsedRef.current) return;
+      if (isCapturingRef.current || railTransition.current.moving || modeRef.current !== "thumbnail" || size.width > 96 || isCollapsedRef.current) return;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
     })).catch(console.error);
@@ -957,9 +957,7 @@ function MainApp() {
     // Keep the pre-capture surface so an Escape/capture/save failure always
     // restores the pill instead of leaving the whole Tauri window hidden.
     const wasCollapsedBeforeCapture = isCollapsedRef.current;
-    const hadThumbsBeforeCapture = thumbsRef.current.length > 0;
     const wasRail = modeRef.current === "thumbnail";
-    let didHide = false;
 
     // Read current settings from ref to avoid stale closure issues
     const { copyToClipboard: shouldCopyToClipboard } = settingsRef.current;
@@ -976,22 +974,17 @@ function MainApp() {
         await openPairing();
         return;
       }
-      // getAccess is a Cloud Functions round-trip (and a cold start after
-      // idle), which used to sit between the shortcut and the capture UI.
-      // A known-good status (refreshed every 60s) lets capture start now;
-      // anything else still waits for the server before deciding.
+      // The background entitlement poll refreshes known-good access. Only an
+      // unknown or expired entitlement needs a server round trip on this path.
       const cached = licenseStatusRef.current;
       const hasCachedAccess = (cached?.state === "licensed" && cached.key === captureAccount.uid) ||
         (cached?.state === "trial" && cached.expiresAt > Date.now());
-      const accessRequest = loadLicenseStatus().then((status) => {
-        if (useSyncStore.getState().uid === captureAccount.uid && (status.state !== "unavailable" || !hasCachedAccess)) {
-          licenseStatusRef.current = status;
-          setLicenseStatus(status);
-        }
-        return status;
-      });
-      const access = hasCachedAccess ? cached : await accessRequest;
+      const access = hasCachedAccess ? cached : await loadLicenseStatus();
       if (useSyncStore.getState().uid !== captureAccount.uid) return;
+      if (!hasCachedAccess) {
+        licenseStatusRef.current = access;
+        setLicenseStatus(access);
+      }
       if (access.state === "unavailable") {
         toast.error("Could not verify account access. Check your connection and try again.");
         return;
@@ -1002,27 +995,39 @@ function MainApp() {
         setMode("main");
         return;
       }
-      const commandMap: Record<CaptureMode, string> = {
-        region: "native_capture_interactive",
-        fullscreen: "native_capture_fullscreen",
-        window: "native_capture_window",
-      };
-
       const saveDir = captureOutboxRef.current ?? await invoke<string>("get_capture_outbox", {
         accountHash: await sha256Text(captureAccount.uid),
       });
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
       captureOutboxRef.current = saveDir;
-      // The interactive pickers hide the rail before opening. Full-screen capture
-      // hides it natively and excludes it from the screenshot.
-      if (captureMode !== "fullscreen") await appWindow.hide();
-      didHide = true;
-      const screenshotPath = await invoke<string>(commandMap[captureMode], { saveDir });
+      const railSize = [THUMB_WIDTH, expandedRailHeight()];
+      const restoreSize = wasCollapsedBeforeCapture
+        ? [COLLAPSED_WIDTH, COLLAPSED_HEIGHT]
+        : railSize;
+      const { path: finalPath, railRevealed } = await invoke<{ path: string; railRevealed: boolean }>(
+        "capture_screenshot",
+        { mode: captureMode, saveDir, railSize: wasRail ? railSize : null, restoreSize: wasRail ? restoreSize : null },
+      );
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
 
-      invoke("play_screenshot_sound").catch(console.error);
+      // Native code has already ordered the window front. Paint the new tile
+      // before starting clipboard, upload, or drag preparation.
+      flushSync(() => {
+        updateThumbs((previous) => [finalPath, ...previous.filter((path) => path !== finalPath)]);
+        setColumnViewBoth("screenshots");
+        setMode("thumbnail");
+        isCollapsedRef.current = false;
+        setIsCollapsed(false);
+        if (railRevealed) setOpenSignal((signal) => signal + 1);
+      });
+      if (!railRevealed) {
+        void (async () => {
+          if (!wasRail) await restoreRailStyle();
+          await openThumbnailWindow();
+        })().catch(console.error);
+      }
+      void invoke("play_screenshot_sound").catch(console.error);
 
-      const finalPath = screenshotPath;
       // Start before cloud publication can unlink the original.
       const dragReady = import("@/lib/sync/screenshots").then(module => module.retainCaptureForImmediateDrag(finalPath));
       // Keep the staging file alive until NSPasteboard has copied its bytes.
@@ -1034,15 +1039,6 @@ function MainApp() {
             toast.error("Could not copy screenshot", { duration: 4000 });
           })
         : Promise.resolve();
-
-      // Prepend the just-captured shot, then re-apply the creation-time order so
-      // the session order matches what a quit/reopen will render. Its name is
-      // `shot_{now}.png`, so its capture epoch ranks it on top — and it stays on
-      // top after reopen (its createdAt/shot_{ts} outranks every existing shot).
-      updateThumbs((prev) => [
-        finalPath,
-        ...prev.filter((path) => path !== finalPath),
-      ]);
 
       // Upload starts immediately from the staging file. publishScreenshot
       // switches the rail to cloud identity after the tiny thumb/doc lands,
@@ -1063,36 +1059,9 @@ function MainApp() {
       });
       uploadsRef.current.set(finalPath, upload);
       void upload.finally(() => uploadsRef.current.delete(finalPath));
-      // The native window is hidden at this point, so requestAnimationFrame may
-      // be suspended indefinitely by WebKit. Commit the expanded React surface
-      // synchronously, then let openThumbnailWindow show it immediately.
-      flushSync(() => {
-        setMode("thumbnail");
-        isCollapsedRef.current = false;
-        setIsCollapsed(false);
-      });
-      if (!wasRail) await restoreRailStyle();
-      await openThumbnailWindow();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const normalizedError = errorMessage.toLowerCase();
-      if (didHide) {
-        if (!wasRail) {
-          await appWindow.show();
-        } else if (wasCollapsedBeforeCapture || !hadThumbsBeforeCapture) {
-          flushSync(() => {
-            isCollapsedRef.current = true;
-            setIsCollapsed(true);
-          });
-          await showCollapsedThumbnail();
-        } else {
-          flushSync(() => {
-            isCollapsedRef.current = false;
-            setIsCollapsed(false);
-          });
-          await openThumbnailWindow();
-        }
-      }
 
       if (normalizedError.includes("permission") || normalizedError.includes("denied") || normalizedError.includes("not authorized")) {
         // Native permission request has already run. Restore the rail without
@@ -1109,7 +1078,7 @@ function MainApp() {
       isCapturingRef.current = false;
       recordRailActivity();
     }
-  }, [updateThumbs, reportError, openPairing, openThumbnailWindow, recordRailActivity]);
+  }, [updateThumbs, reportError, openPairing, openThumbnailWindow, recordRailActivity, setColumnViewBoth]);
 
   // Setup hotkeys whenever settings change
   useEffect(() => {

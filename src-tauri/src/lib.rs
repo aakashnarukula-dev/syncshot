@@ -19,12 +19,11 @@ mod utils;
 
 use auth::{browser_auth_listen, close_auth_window};
 use commands::{
-    capture_all_monitors, capture_once, capture_region, clear_remote_image_cache,
-    copy_png_bytes_to_clipboard, copy_remote_image_to_clipboard, copy_to_clipboard, delete_file,
-    download_temporary_image, file_exists, get_desktop_directory, get_desktop_root,
-    get_mouse_position, get_screenshot_thumbnail, get_screenshot_thumbnail_path,
+    capture_all_monitors, capture_once, capture_region, capture_screenshot,
+    clear_remote_image_cache, copy_png_bytes_to_clipboard, copy_remote_image_to_clipboard,
+    copy_to_clipboard, delete_file, download_temporary_image, file_exists, get_desktop_directory,
+    get_desktop_root, get_mouse_position, get_screenshot_thumbnail, get_screenshot_thumbnail_path,
     get_temp_directory, list_screenshot_sources, list_screenshots, list_screenshots_from_dirs,
-    native_capture_fullscreen, native_capture_interactive, native_capture_window,
     open_editor_window, play_screenshot_sound, read_image_bytes, read_remote_image_bytes,
     remove_legacy_screenshot_directory, rename_screenshot_to_doc_id, save_edited_image,
     save_edited_image_bytes, save_image_to_downloads, save_native_screenshot, set_clipboard_text,
@@ -444,9 +443,7 @@ pub fn run() {
             file_exists,
             stat_file,
             commands::request_capture_permission,
-            native_capture_interactive,
-            native_capture_fullscreen,
-            native_capture_window,
+            capture_screenshot,
             play_screenshot_sound,
             rename_screenshot_to_doc_id,
             download_temporary_image,

@@ -2,10 +2,33 @@
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+extern bool syncshot_write_fullscreen_png(const char *path, uint8_t *pixels,
+    uint32_t width, uint32_t height, const uint8_t *profile, size_t profileSize);
+
+static bool writeFastPNG(CGImageRef image, const char *path) {
+    size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    if (!width || !height || width > UINT32_MAX || height > UINT32_MAX) return false;
+    CGColorSpaceRef color = CGImageGetColorSpace(image);
+    if (!color || CGColorSpaceGetModel(color) != kCGColorSpaceModelRGB) return false;
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, width, height, 8, width * 4, color,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (!bitmap) return false;
+    CGContextSetBlendMode(bitmap, kCGBlendModeCopy);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, width, height), image);
+    CFDataRef profile = CGColorSpaceCopyICCData(color);
+    bool saved = syncshot_write_fullscreen_png(path, CGBitmapContextGetData(bitmap),
+        (uint32_t)width, (uint32_t)height, profile ? CFDataGetBytePtr(profile) : NULL,
+        profile ? (size_t)CFDataGetLength(profile) : 0);
+    if (profile) CFRelease(profile);
+    CGContextRelease(bitmap);
+    return saved;
+}
+
 // Called only on the capture blocking pool. No capture stream stays alive.
-bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, const char *path) {
+bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, const char *path, uint64_t *pixelsReadyMs) {
     if (@available(macOS 14.0, *)) {
         @autoreleasepool {
+            double start = NSProcessInfo.processInfo.systemUptime;
             __block id image = nil;
             dispatch_semaphore_t finished = dispatch_semaphore_create(0);
             [SCShareableContent getShareableContentExcludingDesktopWindows:NO
@@ -48,13 +71,16 @@ bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, 
             if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))
                 || !image) return false;
 
-            // Encode on the caller's worker, after the image has arrived. A
-            // timed-out request therefore can't race the CLI fallback's file.
+            *pixelsReadyMs = (uint64_t)((NSProcessInfo.processInfo.systemUptime - start) * 1000);
+            CGImageRef screenshot = (__bridge CGImageRef)image;
+            if (writeFastPNG(screenshot, path)) return true;
+
+            // Keep ImageIO as a fallback for unsupported bitmap layouts.
             NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
             CGImageDestinationRef destination = CGImageDestinationCreateWithURL(
                 (__bridge CFURLRef)url, CFSTR("public.png"), 1, NULL);
             if (!destination) return false;
-            CGImageDestinationAddImage(destination, (__bridge CGImageRef)image, NULL);
+            CGImageDestinationAddImage(destination, screenshot, NULL);
             bool saved = CGImageDestinationFinalize(destination);
             CFRelease(destination);
             return saved;

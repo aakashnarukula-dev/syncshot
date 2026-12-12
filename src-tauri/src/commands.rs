@@ -1872,13 +1872,7 @@ fn capture_failure(
 /// old inline `wait_with_output()` parked a tokio worker for the whole session
 /// — with workers = core count, a couple of captures plus other inline
 /// blocking exhausted the runtime and EVERY async command queued for seconds.
-/// SCREENCAPTURE_LOCK is held for the session by design (one capture UI at a
-/// time); a std Mutex is fine now that waiters park blocking-pool threads.
 fn native_capture_blocking(save_dir: &str, mode_flags: &[&str]) -> Result<String, String> {
-    let _lock = SCREENCAPTURE_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire lock: {}", e))?;
-
     let permission = PermissionCheck::start()?;
 
     let filename = generate_filename("screenshot", "png")?;
@@ -1899,6 +1893,7 @@ fn native_capture_blocking(save_dir: &str, mode_flags: &[&str]) -> Result<String
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+    capture_diagnostic("capture-picker-started");
     permission.finish(&mut child, &screenshot_path)?;
 
     let output = child
@@ -1927,15 +1922,6 @@ fn native_capture_blocking(save_dir: &str, mode_flags: &[&str]) -> Result<String
             request_screen_recording_permission,
         ))
     }
-}
-
-/// Capture screenshot using macOS native screencapture with interactive selection
-/// This properly handles Screen Recording permissions through the system
-#[tauri::command]
-pub async fn native_capture_interactive(save_dir: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || native_capture_blocking(&save_dir, &["-i"]))
-        .await
-        .map_err(|e| format!("Capture task failed: {}", e))?
 }
 
 /// Minimal CoreGraphics FFI used to find which display the cursor is on so a
@@ -2054,37 +2040,101 @@ mod cg_cursor {
     }
 }
 
-/// Capture the display under the pointer at its full pixel resolution.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    Region,
+    Fullscreen,
+    Window,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedScreenshot {
+    path: String,
+    rail_revealed: bool,
+}
+
+/// Complete capture and restore the native window as one operation. A hidden
+/// WKWebView can suspend JavaScript and hold the command response indefinitely.
 #[tauri::command]
-pub async fn native_capture_fullscreen(
+pub async fn capture_screenshot(
     window: tauri::WebviewWindow,
     save_dir: String,
-) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    let window_number = {
-        extern "C" {
-            fn syncshot_hide_for_capture(view: *mut std::ffi::c_void) -> u32;
-        }
-        let (tx, mut rx) = tauri::async_runtime::channel(1);
-        window
-            .with_webview(move |view| {
-                let number = unsafe { syncshot_hide_for_capture(view.inner().cast()) };
-                let _ = tx.try_send(number);
-            })
-            .map_err(|e| e.to_string())?;
-        rx.recv().await.unwrap_or_default()
-    };
-    #[cfg(not(target_os = "macos"))]
-    let window_number = {
-        window.hide().map_err(|e| e.to_string())?;
-        0
-    };
-
+    mode: CaptureMode,
+    rail_size: Option<[f64; 2]>,
+    restore_size: Option<[f64; 2]>,
+) -> Result<CapturedScreenshot, String> {
+    if window.label() != "main" {
+        return Err("Capture requires the main SyncShot window".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        native_capture_fullscreen_blocking(&save_dir, window_number)
+        let _lock = SCREENCAPTURE_LOCK
+            .try_lock()
+            .map_err(|_| "Screenshot already in progress".to_string())?;
+
+        let result = match mode {
+            CaptureMode::Fullscreen => native_capture_fullscreen_blocking(&save_dir, &window),
+            CaptureMode::Region | CaptureMode::Window => {
+                capture_window_number(&window, true)?;
+                match mode {
+                    CaptureMode::Region => native_capture_blocking(&save_dir, &["-i"]),
+                    _ => native_capture_window(&save_dir),
+                }
+            }
+        };
+
+        let size = if result.is_ok() {
+            rail_size
+        } else {
+            restore_size
+        };
+        let reveal = tauri::async_runtime::block_on(async {
+            match size {
+                Some([width, height]) => {
+                    set_rail_frame(window.clone(), width, height, Some(true)).await
+                }
+                None => window.show().map_err(|error| error.to_string()),
+            }
+        });
+        if let Err(error) = &reveal {
+            capture_diagnostic("capture-native-reveal-failed");
+            eprintln!("Failed to restore SyncShot after capture: {error}");
+            let _ = window.show();
+        } else {
+            capture_diagnostic("capture-native-revealed");
+        }
+        result.map(|path| CapturedScreenshot {
+            path,
+            rail_revealed: size.is_some() && reveal.is_ok(),
+        })
     })
     .await
-    .map_err(|e| format!("Capture task failed: {}", e))?
+    .map_err(|e| format!("Capture task failed: {e}"))?
+}
+
+fn capture_window_number(window: &tauri::WebviewWindow, hide: bool) -> Result<u32, String> {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn syncshot_capture_window_number(view: *mut std::ffi::c_void, hide: bool) -> u32;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |view| {
+                let number = unsafe { syncshot_capture_window_number(view.inner().cast(), hide) };
+                let _ = tx.send(number);
+            })
+            .map_err(|error| error.to_string())?;
+        rx.recv().map_err(|_| "Capture window unavailable".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if hide {
+            window.hide().map_err(|error| error.to_string())?;
+        }
+        Ok(0)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -2104,12 +2154,12 @@ fn wait_for_window_to_hide(number: u32) -> Result<(), String> {
 
 fn native_capture_fullscreen_blocking(
     save_dir: &str,
-    window_number: u32,
+    window: &tauri::WebviewWindow,
 ) -> Result<String, String> {
     let start = std::time::Instant::now();
-    let _lock = SCREENCAPTURE_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire lock: {}", e))?;
+    // Keep the rail and WebKit running during ScreenCaptureKit capture. The
+    // capture filter excludes the rail by ID, including when it is visible.
+    let window_number = capture_window_number(window, false)?;
 
     let permission = PermissionCheck::start()?;
 
@@ -2127,6 +2177,7 @@ fn native_capture_fullscreen_blocking(
                 display_id: u32,
                 window_to_exclude: u32,
                 path: *const std::ffi::c_char,
+                pixels_ready_ms: *mut u64,
             ) -> bool;
         }
         // A stale grant can still work in the CLI/fresh permission helper.
@@ -2134,11 +2185,18 @@ fn native_capture_fullscreen_blocking(
             use std::os::unix::ffi::OsStrExt;
             if let Ok(native_path) = std::ffi::CString::new(screenshot_path.as_os_str().as_bytes())
             {
+                let mut pixels_ready_ms = 0;
                 if unsafe {
-                    syncshot_capture_display_png(display, window_number, native_path.as_ptr())
+                    syncshot_capture_display_png(
+                        display,
+                        window_number,
+                        native_path.as_ptr(),
+                        &mut pixels_ready_ms,
+                    )
                 } {
                     capture_diagnostic(&format!(
-                        "fullscreen screencapturekit file-ready-ms={}",
+                        "fullscreen screencapturekit pixels-ms={} file-ready-ms={}",
+                        pixels_ready_ms,
                         start.elapsed().as_millis(),
                     ));
                     return Ok(path_str);
@@ -2148,11 +2206,12 @@ fn native_capture_fullscreen_blocking(
         }
         cmd.arg(format!("-R{x},{y},{w},{h}"));
     }
-    // The CLI cannot exclude a window, so let WindowServer confirm it's hidden.
+    // The CLI cannot exclude a window, so order it out only for the fallback.
+    let hidden_number = capture_window_number(window, true)?;
     #[cfg(target_os = "macos")]
-    wait_for_window_to_hide(window_number)?;
+    wait_for_window_to_hide(hidden_number)?;
     #[cfg(not(target_os = "macos"))]
-    let _ = window_number;
+    let _ = (hidden_number, window_number);
     let mut child = cmd
         .arg(&path_str)
         .stdin(Stdio::null())
@@ -2182,6 +2241,61 @@ fn native_capture_fullscreen_blocking(
             request_screen_recording_permission,
         ))
     }
+}
+
+/// Encode the CoreGraphics bitmap before returning to AppKit. The native
+/// caller owns the pixel and ICC buffers for the full duration of this call.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+unsafe extern "C" fn syncshot_write_fullscreen_png(
+    path: *const std::ffi::c_char,
+    pixels: *mut u8,
+    width: u32,
+    height: u32,
+    profile: *const u8,
+    profile_size: usize,
+) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(size) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|count| count.checked_mul(4))
+        .filter(|size| *size > 0 && *size <= isize::MAX as usize)
+    else {
+        return false;
+    };
+    if pixels.is_null() || path.is_null() {
+        return false;
+    }
+    let path = std::ffi::OsStr::from_bytes(std::ffi::CStr::from_ptr(path).to_bytes());
+    let pixels = std::slice::from_raw_parts_mut(pixels, size);
+    // Display pixels are opaque. Unpremultiply any translucent pixels so the
+    // PNG also preserves their colors on displays that return an alpha mask.
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for component in &mut pixel[..3] {
+                *component = ((u32::from(*component) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Rgba;
+    if !profile.is_null() && profile_size > 0 {
+        info.icc_profile = Some(std::borrow::Cow::Borrowed(std::slice::from_raw_parts(
+            profile,
+            profile_size,
+        )));
+    }
+    let write = || -> Result<(), png::EncodingError> {
+        let mut encoder =
+            png::Encoder::with_info(std::io::BufWriter::new(fs::File::create(path)?), info)?;
+        encoder.set_filter(png::FilterType::Sub);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(pixels)?;
+        writer.finish()
+    };
+    write().is_ok()
 }
 
 /// Play the macOS screenshot sound
@@ -2250,24 +2364,18 @@ pub fn primary_mouse_button_down() -> bool {
     false
 }
 
-/// Capture specific window using macOS native screencapture
-#[tauri::command]
-pub async fn native_capture_window(save_dir: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "macos")]
-        if let Some((window, bounds)) = onyx_pane_under_pointer() {
-            let window_flag = format!("-l{window}");
-            let path = native_capture_blocking(&save_dir, &[&window_flag, "-a"])?;
-            if let Err(error) = crop_onyx_pane(&path, bounds) {
-                let _ = fs::remove_file(&path);
-                return Err(error);
-            }
-            return Ok(path);
+fn native_capture_window(save_dir: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    if let Some((window, bounds)) = onyx_pane_under_pointer() {
+        let window_flag = format!("-l{window}");
+        let path = native_capture_blocking(save_dir, &[&window_flag, "-a"])?;
+        if let Err(error) = crop_onyx_pane(&path, bounds) {
+            let _ = fs::remove_file(&path);
+            return Err(error);
         }
-        native_capture_blocking(&save_dir, &["-i", "-W", "-w"])
-    })
-    .await
-    .map_err(|e| format!("Capture task failed: {}", e))?
+        return Ok(path);
+    }
+    native_capture_blocking(save_dir, &["-i", "-W", "-w"])
 }
 
 #[cfg(target_os = "macos")]
