@@ -2,12 +2,14 @@ package com.app.syncshot.data
 
 import android.content.Context
 import android.net.Uri
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.Locale
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
@@ -21,39 +23,61 @@ import kotlinx.coroutines.flow.asSharedFlow
  */
 object ImageFiles {
     const val MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+    const val MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024
 
     private val receivedWrites = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val receivedChanges = receivedWrites.asSharedFlow()
 
-    fun cacheReceived(ctx: Context, sha: String, mime: String, bytes: ByteArray): File {
+    suspend fun cacheReceived(ctx: Context, sha: String, mime: String, write: suspend (File) -> Unit): File {
         val target = receivedFile(ctx, sha, mime)
+        if (target.length() > 0) return target
+        val result = writeCachedFile(target, write)
+        receivedWrites.tryEmit(sha)
+        return result
+    }
+
+    suspend fun writeCachedFile(target: File, write: suspend (File) -> Unit): File {
         if (target.length() > 0) return target
         val staging = File.createTempFile("syncshot-", ".download", target.parentFile)
         try {
-            staging.writeBytes(bytes)
+            write(staging)
+            currentCoroutineContext().ensureActive()
+            if (staging.length() == 0L) throw IOException("Image is empty")
             check(staging.renameTo(target)) { "Could not publish local screenshot" }
         } finally {
             staging.delete()
         }
-        receivedWrites.tryEmit(sha)
         return target
     }
 
-    fun readUpload(ctx: Context, uri: Uri): ByteArray =
-        ctx.contentResolver.openInputStream(uri)?.use { readUpload(it) }
-            ?: throw IOException("Could not open image")
+    fun stageUpload(ctx: Context, uri: Uri): File {
+        val staged = File.createTempFile("syncshot-", ".upload", ctx.cacheDir)
+        var complete = false
+        try {
+            val input = ctx.contentResolver.openInputStream(uri) ?: throw IOException("Could not open image")
+            input.use {
+                staged.outputStream().use { output ->
+                    copyImage(it, output, MAX_UPLOAD_BYTES.toLong(), "Choose an image of 25 MB or smaller.")
+                }
+            }
+            complete = true
+            return staged
+        } finally {
+            if (!complete) staged.delete()
+        }
+    }
 
-    internal fun readUpload(input: InputStream): ByteArray {
-        val out = ByteArrayOutputStream()
+    internal fun copyImage(input: InputStream, output: OutputStream, maxBytes: Long, sizeError: String) {
+        var total = 0L
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
-            require(out.size() + read <= MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
-            out.write(buffer, 0, read)
+            total += read
+            require(total <= maxBytes) { sizeError }
+            output.write(buffer, 0, read)
         }
-        if (out.size() == 0) throw IOException("Image is empty")
-        return out.toByteArray()
+        if (total == 0L) throw IOException("Image is empty")
     }
 
     private val extensionByMime = mapOf(

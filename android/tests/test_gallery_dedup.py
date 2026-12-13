@@ -13,6 +13,9 @@ DB = DAO.with_name('AppDb.kt').read_text()
 PIN_MIGRATION = re.findall(
     r'db.execSQL\("(ALTER TABLE screenshots ADD COLUMN.*?)"\)', DB
 )
+INDEX_MIGRATION = re.findall(
+    r'db.execSQL\("(.*?)"\)', DB.split('private val MIGRATION_4_5', 1)[1]
+)
 
 
 class GalleryDedupTest(unittest.TestCase):
@@ -20,6 +23,8 @@ class GalleryDedupTest(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.db.execute('CREATE TABLE screenshots (id TEXT, sha256 TEXT, deviceUid TEXT, createdAt INTEGER, status TEXT, thumbPath TEXT, fullPath TEXT, PRIMARY KEY(deviceUid, id))')
         for statement in PIN_MIGRATION:
+            self.db.execute(statement)
+        for statement in INDEX_MIGRATION:
             self.db.execute(statement)
 
     def tearDown(self):
@@ -66,6 +71,22 @@ class GalleryDedupTest(unittest.TestCase):
         self.assertEqual(['latest-pin', 'first-pin', 'new-shot'], self.ids())
         self.db.execute("UPDATE screenshots SET pinned = 0, pinnedAt = NULL WHERE id = 'latest-pin'")
         self.assertEqual(['first-pin', 'new-shot', 'latest-pin'], self.ids())
+
+    def test_ordered_paging_uses_the_owner_gallery_index(self):
+        plan = self.db.execute('EXPLAIN QUERY PLAN ' + QUERY + ' LIMIT 60',
+                               {'owner': 'user'}).fetchall()
+        self.assertTrue(any('s USING INDEX index_screenshots_deviceUid_pinned_pinnedAt_createdAt_id' in row[3] for row in plan))
+        self.assertTrue(any('candidate USING INDEX index_screenshots_deviceUid_sha256' in row[3] for row in plan))
+
+    def test_migration_normalizes_legacy_pin_timestamps(self):
+        self.add('pinned', created=123)
+        self.add('ordinary', created=456)
+        self.db.execute("UPDATE screenshots SET pinned = 1 WHERE id = 'pinned'")
+        self.db.execute("UPDATE screenshots SET pinnedAt = 999 WHERE id = 'ordinary'")
+        for statement in INDEX_MIGRATION[:2]:
+            self.db.execute(statement)
+        self.assertEqual([('ordinary', None), ('pinned', 123)],
+                         self.db.execute('SELECT id, pinnedAt FROM screenshots ORDER BY id').fetchall())
 
     def test_deleting_image_removes_every_retry_row(self):
         for i in range(4):

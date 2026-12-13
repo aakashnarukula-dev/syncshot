@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.ReportDrawn
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.app.syncshot.data.ImageAccess
 import com.app.syncshot.data.FirebaseRepo
@@ -28,6 +30,8 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.app.syncshot.sync.SyncService
 import com.app.syncshot.sync.Fcm
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.app.syncshot.ui.LoginScreen
 import com.app.syncshot.ui.RootScreen
 import com.app.syncshot.ui.theme.SsxTheme
@@ -47,7 +51,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Fcm.subscribeToUpdates()
+        lifecycleScope.launch(Dispatchers.IO) {
+            Fcm.subscribeToUpdates()
+        }
         setContent {
             SsxTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -75,8 +81,10 @@ class MainActivity : ComponentActivity() {
                         com.app.syncshot.update.UpdateBanner(updates, this@MainActivity)
                         val uid = owner
                         if (uid != null) key(uid) {
-                            com.app.syncshot.ui.AccountGate {
-                                LaunchedEffect(Unit) { SyncService.start(ctx) }
+                            com.app.syncshot.ui.AccountGate { verifiedAccess ->
+                                LaunchedEffect(verifiedAccess) {
+                                    if (verifiedAccess) SyncService.start(ctx)
+                                }
                                 // Ask for runtime permissions only once the user is in, so
                                 // they don't clutter the sign-in (Truecaller consent) screen.
                                 RequestPermissions(onMediaPermissionGranted = { granted ->
@@ -84,12 +92,13 @@ class MainActivity : ComponentActivity() {
                                     // MediaStore observing. Starting it again lets its
                                     // onStartCommand attach the observer now that access is
                                     // available; this is a no-op when it was already attached.
-                                    if (granted) SyncService.start(ctx)
+                                    if (granted && verifiedAccess) SyncService.start(ctx)
                                 })
                                 RootScreen(uid, onSignedOut = { owner = null })
                             }
                         } else {
                             LoginScreen(onSignedIn = { owner = FirebaseRepo.uid })
+                            ReportDrawn()
                         }
                     }
                 }

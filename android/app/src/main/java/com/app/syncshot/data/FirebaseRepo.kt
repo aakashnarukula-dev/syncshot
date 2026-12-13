@@ -1,6 +1,7 @@
 package com.app.syncshot.data
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.data.db.ScreenshotEntity
@@ -22,7 +23,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
+import java.io.File
 
 /**
  * Single Firebase entry point. Identity = Google sign-in: every device
@@ -33,6 +37,8 @@ import kotlinx.coroutines.tasks.await
 object FirebaseRepo {
     private const val MAX_CLIP_BYTES = 100 * 1024
     private val screenshotUploads = ScreenshotUploads()
+    private val originalUploads = Semaphore(2)
+    private val originalDownloads = Semaphore(2)
 
     private val auth get() = Firebase.auth
     private val db get() = Firebase.firestore
@@ -55,6 +61,7 @@ object FirebaseRepo {
     /** Sign this device out and clear local state, including downloaded images. */
     fun signOutLocal(ctx: Context) {
         auth.signOut()
+        AccountAccess.clear(ctx)
         Prefs(ctx).clear()
         runCatching { java.io.File(ctx.filesDir, "received").deleteRecursively() }
         runCatching { java.io.File(ctx.cacheDir, "shared").deleteRecursively() }
@@ -82,15 +89,6 @@ object FirebaseRepo {
 
     // --- SyncShot ----------------------------------------------------------
 
-    /** Cache a screenshot's full bytes under their actual image extension — the
-     *  same location Receiver uses — so a local capture renders instantly without
-     *  mislabelling a JPEG/HEIC payload as PNG. */
-    private fun cacheFullLocally(ctx: Context, sha: String, full: ByteArray, mime: String) {
-        runCatching {
-            ImageFiles.cacheReceived(ctx, sha, mime, full)
-        }
-    }
-
     /** Real image type sniffed from the bytes' magic numbers — phone screenshots are
      *  often JPEG (e.g. Samsung), not PNG, so we must not blindly label them .png /
      *  image/png. Only formats admitted by Storage can be published. */
@@ -110,11 +108,15 @@ object FirebaseRepo {
     }
 
     /** Publish a screenshot: dedupe by sha256, thumbnail-first, then full. */
-    suspend fun publishScreenshot(ctx: Context, full: ByteArray, manual: Boolean = false, owner: String = requireUid()) {
+    suspend fun publishScreenshot(ctx: Context, full: File, manual: Boolean = false, owner: String = requireUid()) {
         val uid = requireUid()
         check(uid == owner) { "Account changed during upload" }
-        require(full.size in 1..ImageFiles.MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
-        val type = detectImageType(full)
+        val size = full.length()
+        require(size <= ImageFiles.MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
+        require(size >= 12) { "Screenshot is not a complete, readable image" }
+        val header = ByteArray(12)
+        java.io.DataInputStream(full.inputStream()).use { it.readFully(header) }
+        val type = detectImageType(header)
         val sha = Hashing.sha256(full)
         val prefs = Prefs(ctx)
         if (!manual && prefs.isScreenshotDeleted(uid, sha)) return
@@ -124,18 +126,20 @@ object FirebaseRepo {
         val dao = AppDb.get(ctx).screenshots()
         // Show the local original before access checks or Firestore round trips.
         // Never replace an already-synced row with an optimistic retry.
-        cacheFullLocally(ctx, sha, full, type.mime)
+        runCatching {
+            ImageFiles.cacheReceived(ctx, sha, type.mime) { full.copyTo(it, overwrite = true) }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         screenshotUploads.withImage(uid, sha) {
             if (manual || !prefs.isScreenshotDeleted(uid, sha)) {
                 dao.insertLocalPreview(ScreenshotEntity(
                     id = "sha256-$sha", sha256 = sha, createdAt = System.currentTimeMillis(),
                     deviceUid = uid, deviceName = Build.MODEL ?: "Android", platform = PLATFORM_ANDROID,
-                    width = thumb.width, height = thumb.height, bytes = full.size.toLong(),
+                    width = thumb.width, height = thumb.height, bytes = size,
                     mime = type.mime, thumbPath = null, fullPath = null, status = "local",
                 ))
             }
         }
-        AccountAccess.requireActive()
+        AccountAccess.requireActive(ctx)
         check(requireUid() == uid) { "Account changed during upload" }
 
         val screenshots = db.collection("users").document(uid).collection("screenshots")
@@ -150,13 +154,17 @@ object FirebaseRepo {
             val fullPath = "users/$uid/screenshots/$id/full.${type.ext}"
             val fullRef = storage.getReference(fullPath)
 
-            // Start the multi-megabyte original immediately. It runs alongside the
-            // tiny thumbnail encode/upload instead of waiting behind it, so the Mac
+            // Stream the original alongside the small thumbnail upload so the Mac
             // clipboard can receive the original within seconds of the rail preview.
             val fullUpload = async {
-                fullRef
-                    .putBytes(full, StorageMetadata.Builder().setContentType(type.mime).build())
-                    .await()
+                originalUploads.withPermit {
+                    val task = fullRef.putFile(Uri.fromFile(full), StorageMetadata.Builder().setContentType(type.mime).build())
+                    try {
+                        task.await()
+                    } finally {
+                        if (!task.isComplete) task.cancel()
+                    }
+                }
             }
 
             val thumbRef = storage.getReference(thumbPath)
@@ -198,7 +206,7 @@ object FirebaseRepo {
                 mapOf(
                     "status" to "full",
                     "fullPath" to fullPath,
-                    "bytes" to full.size.toLong(),
+                    "bytes" to size,
                 )
             ).await()
 
@@ -212,8 +220,22 @@ object FirebaseRepo {
         AppDb.get(ctx).screenshots().removeLocalDuplicates(uid, sha, id)
     }
 
-    suspend fun downloadFull(path: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray =
-        storage.getReference(path).getBytes(maxBytes).await()
+    suspend fun downloadFull(ref: StorageReference, destination: File) {
+        originalDownloads.withPermit {
+            destination.outputStream().use { output ->
+                val task = ref.getStream { _, input ->
+                    input.use {
+                        ImageFiles.copyImage(it, output, ImageFiles.MAX_DOWNLOAD_BYTES, "Screenshot exceeds the download limit.")
+                    }
+                }
+                try {
+                    task.await()
+                } finally {
+                    if (!task.isComplete) task.cancel()
+                }
+            }
+        }
+    }
 
     /** Delete a screenshot everywhere in the cloud: its Firestore doc AND both
      *  Storage blobs (thumb + full). Mirrors the Mac delete — the deterministic
@@ -339,7 +361,7 @@ object FirebaseRepo {
         val textBytes = text.toByteArray(Charsets.UTF_8)
         require(text.isNotBlank()) { "Nothing to save" }
         require(textBytes.size <= MAX_CLIP_BYTES) { "Clipboard text exceeds 100 KB" }
-        AccountAccess.requireActive()
+        AccountAccess.requireActive(ctx)
         check(requireUid() == owner) { "Account changed while saving clipboard" }
         val entries = db.collection("users").document(owner).collection("clipboard")
         val device = deviceMap(ctx)

@@ -34,17 +34,10 @@ object ImageActions {
             return ImageFiles.canonicalize(it, ImageFiles.sharedFile(ctx, sha, mime))
         }
         val out = ImageFiles.sharedFile(ctx, sha, mime)
-        if (!out.exists() || out.length() == 0L) {
+        return ImageFiles.writeCachedFile(out) { file ->
             require(!fullPath.isNullOrBlank()) { "Original is still uploading. Try again shortly." }
-            val tmp = File.createTempFile("syncshot-", ".download", out.parentFile)
-            try {
-                tmp.writeBytes(FirebaseRepo.downloadFull(fullPath))
-                android.system.Os.rename(tmp.absolutePath, out.absolutePath)
-            } finally {
-                tmp.delete()
-            }
+            FirebaseRepo.downloadFull(FirebaseRepo.storageRef(fullPath), file)
         }
-        return out
     }
 
     fun share(ctx: Context, file: File) {

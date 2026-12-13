@@ -73,8 +73,12 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
                             check(FirebaseRepo.uid == owner) { "Account changed. Choose the images again." }
-                            val bytes = com.app.syncshot.data.ImageFiles.readUpload(ctx, uri)
-                            FirebaseRepo.publishScreenshot(ctx, bytes, manual = true, owner = owner)
+                            val file = com.app.syncshot.data.ImageFiles.stageUpload(ctx, uri)
+                            try {
+                                FirebaseRepo.publishScreenshot(ctx, file, manual = true, owner = owner)
+                            } finally {
+                                file.delete()
+                            }
                         }
                     }
                     result.exceptionOrNull()?.let { failure ->

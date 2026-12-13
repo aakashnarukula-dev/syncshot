@@ -10,9 +10,14 @@ import coil.fetch.Fetcher
 import coil.fetch.SourceResult
 import coil.key.Keyer
 import coil.request.Options
+import com.app.syncshot.data.FirebaseRepo
 import com.google.firebase.storage.StorageReference
 import kotlinx.coroutines.tasks.await
 import okio.Buffer
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
+import java.io.Closeable
+import java.io.File
 import java.io.IOException
 
 /** Authenticated Storage previews use Coil's bounded disk cache. Originals
@@ -26,7 +31,21 @@ class StorageFetcher(
 
     override suspend fun fetch(): FetchResult {
         val thumbnail = ref.name == "thumb.webp"
-        val cache = diskCache.takeIf { thumbnail }
+        if (!thumbnail) {
+            val file = File.createTempFile("syncshot-", ".preview", options.context.cacheDir)
+            try {
+                FirebaseRepo.downloadFull(ref, file)
+                return SourceResult(
+                    source = ImageSource(file.toOkioPath(), FileSystem.SYSTEM, null, Closeable { file.delete() }),
+                    mimeType = null,
+                    dataSource = DataSource.NETWORK,
+                )
+            } catch (error: Exception) {
+                file.delete()
+                throw error
+            }
+        }
+        val cache = diskCache
         val key = options.diskCacheKey ?: ref.path
         if (cache != null && options.diskCachePolicy.readEnabled) {
             cache.openSnapshot(key)?.let { snapshot ->
@@ -37,7 +56,7 @@ class StorageFetcher(
                 )
             }
         }
-        val bytes = ref.getBytes(if (thumbnail) MAX_THUMB_BYTES else MAX_BYTES).await()
+        val bytes = ref.getBytes(MAX_THUMB_BYTES).await()
         if (cache != null && options.diskCachePolicy.writeEnabled) {
             cache.openEditor(key)?.let { editor ->
                 try {
@@ -62,7 +81,6 @@ class StorageFetcher(
     }
 
     companion object {
-        private const val MAX_BYTES = 64L * 1024 * 1024
         private const val MAX_THUMB_BYTES = 2L * 1024 * 1024
     }
 }

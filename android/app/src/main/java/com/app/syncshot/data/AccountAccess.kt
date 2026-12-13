@@ -1,37 +1,101 @@
 package com.app.syncshot.data
 
+import android.content.Context
+import android.util.AtomicFile
 import com.google.firebase.Firebase
 import com.google.firebase.functions.functions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.IOException
 
 object AccountAccess {
-    private data class Verified(val owner: String, val expiresAt: Long, val refreshAt: Long)
+    private const val CACHED_LAUNCH_MILLIS = 5 * 60_000L
+    internal data class Verified(val owner: String, val expiresAt: Long, val checkedAt: Long) {
+        fun launchAccessUntil(uid: String, now: Long): Long? {
+            if (owner != uid || checkedAt < 0 || checkedAt > now || now - checkedAt >= CACHED_LAUNCH_MILLIS) return null
+            return minOf(expiresAt, checkedAt + CACHED_LAUNCH_MILLIS).takeIf { now < it }
+        }
+    }
     private val checkMutex = Mutex()
     @Volatile private var verified: Verified? = null
 
-    fun canReadCachedLibrary(): Boolean = verified?.let {
-        FirebaseRepo.signedIn && it.owner == FirebaseRepo.uid && System.currentTimeMillis() < it.expiresAt
-    } == true
+    private fun cachedFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "library-access"))
 
-    suspend fun check(): Boolean = checkMutex.withLock {
+    suspend fun cachedLibraryUntil(context: Context): Long? {
+        val owner = FirebaseRepo.uid?.takeIf { FirebaseRepo.signedIn } ?: return null
+        val now = System.currentTimeMillis()
+        val current = verified?.takeIf { it.owner == owner }
+        if (current != null) return current.expiresAt.takeIf { now < it }
+        val cached = withContext(Dispatchers.IO) {
+            try {
+                DataInputStream(cachedFile(context).openRead()).use {
+                    Verified(it.readUTF(), it.readLong(), it.readLong())
+                }
+            } catch (_: IOException) {
+                null
+            }
+        }
+        if (FirebaseRepo.uid != owner) return null
+        val evaluatedAt = System.currentTimeMillis()
+        val updated = verified?.takeIf { it.owner == owner }
+        if (updated != null) return updated.expiresAt.takeIf { evaluatedAt < it }
+        return cached?.launchAccessUntil(owner, evaluatedAt)
+    }
+
+    fun clear(context: Context) {
+        verified = null
+        cachedFile(context).delete()
+    }
+
+    suspend fun check(context: Context): Boolean = checkMutex.withLock {
         val owner = FirebaseRepo.uid?.takeIf { FirebaseRepo.signedIn } ?: return@withLock false
         val now = System.currentTimeMillis()
-        verified?.takeIf { it.owner == owner && now < it.refreshAt }?.let { return@withLock now < it.expiresAt }
+        verified?.takeIf { it.owner == owner && now - it.checkedAt in 0 until 15_000 }?.let {
+            return@withLock now < it.expiresAt
+        }
         val data = Firebase.functions.getHttpsCallable("getAccess").call().await().getData() as? Map<*, *>
         check(FirebaseRepo.uid == owner) { "Account changed while verifying access" }
-        val deadline = System.currentTimeMillis() + 15_000
         val expiresAt = when (data?.get("state")) {
             "licensed" -> Long.MAX_VALUE
             "expired" -> 0L
             "trial" -> (data["expiresAt"] as? Number)?.toLong() ?: error("Could not verify trial expiry")
             else -> error("Could not verify account access")
         }
-        verified = Verified(owner, expiresAt, deadline)
+        val access = Verified(owner, expiresAt, System.currentTimeMillis())
+        verified = access
+        withContext(Dispatchers.IO) {
+            if (FirebaseRepo.uid != owner) return@withContext
+            val file = cachedFile(context)
+            if (access.expiresAt <= access.checkedAt) {
+                file.delete()
+                return@withContext
+            }
+            try {
+                val output = file.startWrite()
+                try {
+                    DataOutputStream(output).apply {
+                        writeUTF(access.owner)
+                        writeLong(access.expiresAt)
+                        writeLong(access.checkedAt)
+                        flush()
+                    }
+                    file.finishWrite(output)
+                } catch (error: IOException) {
+                    file.failWrite(output)
+                }
+            } catch (_: IOException) {
+                // The server result is still usable without the launch cache.
+            }
+        }
         System.currentTimeMillis() < expiresAt
     }
-    suspend fun requireActive() {
-        check(check()) { "Your trial has ended. Open SyncShot to review your account access." }
+    suspend fun requireActive(context: Context) {
+        check(check(context)) { "Your trial has ended. Open SyncShot to review your account access." }
     }
 }

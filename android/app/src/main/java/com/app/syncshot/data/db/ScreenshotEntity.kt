@@ -7,7 +7,14 @@ import com.app.syncshot.data.ScreenshotDoc
 
 /** Local mirror of a screenshot doc so the grid renders instantly on cold start,
  *  before any Firestore listener has fired. */
-@Entity(tableName = "screenshots", primaryKeys = ["deviceUid", "id"], indices = [Index("sha256")])
+@Entity(
+    tableName = "screenshots",
+    primaryKeys = ["deviceUid", "id"],
+    indices = [
+        Index(value = ["deviceUid", "sha256"]),
+        Index(value = ["deviceUid", "pinned", "pinnedAt", "createdAt", "id"]),
+    ],
+)
 data class ScreenshotEntity(
     val id: String,
     val sha256: String,
@@ -41,7 +48,7 @@ data class ScreenshotEntity(
             fullPath = d.fullPath,
             status = d.status,
             pinned = d.pinned,
-            pinnedAt = d.pinnedAt,
+            pinnedAt = if (d.pinned) d.pinnedAt ?: d.createdAt else null,
         )
     }
 }

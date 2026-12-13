@@ -12,6 +12,7 @@ import com.app.syncshot.R
 import androidx.compose.ui.semantics.Role
 import androidx.paging.LoadState
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -77,7 +78,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -160,7 +165,7 @@ private fun imageModels(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Composable () -> Unit) {
     val ctx = LocalContext.current
@@ -171,6 +176,7 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
         }
     }
     val shots = pager.flow.collectAsLazyPagingItems()
+    ReportDrawnWhen { shots.loadState.refresh is LoadState.NotLoading }
     var viewing by rememberSaveable(owner) { mutableStateOf(false) }
     // Keep the last page identifiable throughout the return animation.
     var selected by rememberSaveable(owner) { mutableStateOf<String?>(null) }
@@ -221,7 +227,7 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
                         } else LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Adaptive(112.dp),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("screenshots_grid"),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -296,7 +302,7 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifi
     var attempt by remember(models) { mutableIntStateOf(0) }
     val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
     Box(
-        transition.aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+        transition.testTag("screenshot_tile").aspectRatio(1f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -324,7 +330,7 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifi
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun FullScreenViewer(
     items: List<ScreenshotEntity>,
@@ -419,7 +425,7 @@ private fun FullScreenViewer(
         else if (!granted) Toast.makeText(ctx, "Storage permission is needed to save to Pictures.", Toast.LENGTH_LONG).show()
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = bgAlpha))) {
+    Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("screenshot_viewer").background(Color.Black.copy(alpha = bgAlpha))) {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = pagerScrollEnabled && dismissProgress == 0f,

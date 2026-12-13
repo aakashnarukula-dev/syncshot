@@ -1,5 +1,6 @@
 package com.app.syncshot
 
+import android.app.ActivityManager
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -11,6 +12,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.firestore.firestore
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Turns on Firestore offline persistence (zero-latency cold render) and teaches
  *  Coil to load Firebase Storage references for screenshot thumbnails. */
@@ -19,12 +23,14 @@ class SsxApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        com.app.syncshot.sync.Notifications.removeScreenshotAlerts(this)
-        updates.schedule()
         runCatching {
             Firebase.firestore.firestoreSettings = firestoreSettings {
                 setLocalCacheSettings(persistentCacheSettings { })
             }
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            com.app.syncshot.sync.Notifications.removeScreenshotAlerts(this@SsxApp)
+            updates.schedule()
         }
     }
 
@@ -38,8 +44,9 @@ class SsxApp : Application(), ImageLoaderFactory {
             // re-downloaded from Storage every time the gallery opens. Keys are
             // content-addressed (sha256) by imageModel, so a cache hit is instant.
             .memoryCache {
+                val heapMb = getSystemService(ActivityManager::class.java).memoryClass
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizeBytes((heapMb.toLong() * 1024 * 1024 / 8).coerceIn(8L * 1024 * 1024, 32L * 1024 * 1024).toInt())
                     .build()
             }
             .diskCache {

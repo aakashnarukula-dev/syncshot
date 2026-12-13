@@ -15,8 +15,10 @@ import com.app.syncshot.data.ImageFiles
 import com.app.syncshot.data.FirebaseRepo
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Offline-safe screenshot publish: reads the captured image bytes and hands them
+/** Offline-safe screenshot publish: stages the captured image on disk and hands it
  *  to FirebaseRepo (sha256 dedupe -> thumb -> full). Retries on failure. */
 class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
@@ -24,8 +26,14 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         val owner = inputData.getString("uid") ?: return Result.failure()
         if (FirebaseRepo.uid != owner) return Result.failure()
         return try {
-            val bytes = ImageFiles.readUpload(applicationContext, Uri.parse(uriStr))
-            FirebaseRepo.publishScreenshot(applicationContext, bytes, owner = owner)
+            withContext(Dispatchers.IO) {
+                val file = ImageFiles.stageUpload(applicationContext, Uri.parse(uriStr))
+                try {
+                    FirebaseRepo.publishScreenshot(applicationContext, file, owner = owner)
+                } finally {
+                    file.delete()
+                }
+            }
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled

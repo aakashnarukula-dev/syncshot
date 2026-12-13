@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [ScreenshotEntity::class], version = 4, exportSchema = false)
+@Database(entities = [ScreenshotEntity::class], version = 5, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun screenshots(): ScreenshotDao
 
@@ -45,10 +45,20 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE screenshots SET pinnedAt = createdAt WHERE pinned = 1 AND pinnedAt IS NULL")
+                db.execSQL("UPDATE screenshots SET pinnedAt = NULL WHERE pinned = 0 AND pinnedAt IS NOT NULL")
+                db.execSQL("DROP INDEX IF EXISTS index_screenshots_sha256")
+                db.execSQL("CREATE INDEX index_screenshots_deviceUid_sha256 ON screenshots (deviceUid, sha256)")
+                db.execSQL("CREATE INDEX index_screenshots_deviceUid_pinned_pinnedAt_createdAt_id ON screenshots (deviceUid, pinned, pinnedAt, createdAt, id)")
+            }
+        }
+
         fun get(context: Context): AppDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, AppDb::class.java, "ssx.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
         }
     }
 }

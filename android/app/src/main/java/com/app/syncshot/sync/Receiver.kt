@@ -13,10 +13,10 @@ object Receiver {
         val path = doc.fullPath ?: return false
         if (ImageFiles.findReceivedFile(ctx, doc.sha256, doc.mime) != null) return true
         return try {
-            val bytes = FirebaseRepo.downloadFull(path)
-            if (FirebaseRepo.uid != owner) return false
-            if (bytes.isEmpty()) return false
-            ImageFiles.cacheReceived(ctx, doc.sha256, doc.mime, bytes)
+            ImageFiles.cacheReceived(ctx, doc.sha256, doc.mime) { file ->
+                FirebaseRepo.downloadFull(FirebaseRepo.storageRef(path), file)
+                check(FirebaseRepo.uid == owner) { "Account changed while receiving screenshot" }
+            }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
