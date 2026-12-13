@@ -1,5 +1,6 @@
 """Stage signed installers and publish Android updates through Firebase."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -16,10 +17,27 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "syncshot-landing"
 PROJECT = "syncshot-v2"
 SITE_URL = "https://syncshot-app.web.app"
-ANDROID_FEED = SITE / "public/android-update.json"
-ANDROID_TOPIC = "syncshot_android_releases"
 BUCKET = "syncshot-v2.firebasestorage.app"
-ANDROID_CERT = "17d0136e5ac92045c63a0eaf41a4e05994cb2f5fb5c1e4cf3e665fb8af46feb3"
+
+
+@dataclass(frozen=True)
+class AndroidChannel:
+    feed: str
+    download: str
+    topic: str
+    certificate: str
+
+
+ANDROID_CHANNELS = {
+    "current": AndroidChannel(
+        "/android-update-v2.json", "/download/android-v2", "syncshot_android_releases_v2",
+        "07ee0e7bbba1cb677ee93abee7cb5ec037271e971636b3d3b5a74e4a2c3b3383",
+    ),
+    "legacy": AndroidChannel(
+        "/android-update.json", "/download/android", "syncshot_android_releases",
+        "17d0136e5ac92045c63a0eaf41a4e05994cb2f5fb5c1e4cf3e665fb8af46feb3",
+    ),
+}
 
 
 def checksum(stream):
@@ -53,24 +71,25 @@ def publish(file, folder, name, content_type):
     return url, digest
 
 
-def android(file, notes):
+def android(file, notes, channel):
+    feed = SITE / "public" / channel.feed.removeprefix("/")
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or
                Path.home() / "Library/Android/sdk")
     builds = [p for p in (sdk / "build-tools").iterdir() if re.fullmatch(r"\d+\.\d+\.\d+", p.name)]
     tools = max(builds, key=lambda p: tuple(map(int, p.name.split("."))))
     cert = subprocess.check_output([tools / "apksigner", "verify", "--print-certs", file], text=True)
     signers = re.findall(r"certificate SHA-256 digest: ([0-9a-f]+)", cert)
-    if signers != [ANDROID_CERT]:
+    if signers != [channel.certificate]:
         raise SystemExit("Unexpected Android signing certificate.")
     info = subprocess.check_output([tools / "aapt", "dump", "badging", file], text=True)
     pkg = re.search(r"^package: name='com\.app\.syncshot' versionCode='(\d+)' versionName='(\d+\.\d+\.\d+)'", info, re.M)
     if not pkg or "application-debuggable" in info:
         raise SystemExit("Expected a SyncShot release APK.")
     code, version = pkg.groups()
-    if ANDROID_FEED.exists() and int(code) < json.loads(ANDROID_FEED.read_text())["versionCode"]:
+    if feed.exists() and int(code) < json.loads(feed.read_text())["versionCode"]:
         raise SystemExit("Refusing to downgrade Android feed.")
     try:
-        with urlopen(f"{SITE_URL}/android-update.json", timeout=30) as response:
+        with urlopen(f"{SITE_URL}{channel.feed}", timeout=30) as response:
             live = json.load(response)
     except HTTPError as error:
         if error.code != 404:
@@ -81,21 +100,21 @@ def android(file, notes):
         if int(code) < live["versionCode"] or (int(code) == live["versionCode"] and digest != live["sha256"]):
             raise SystemExit("Android versionCode must increase for a changed live binary.")
     url, digest = publish(file, "android", f"SyncShot-Android-{version}.apk", "application/vnd.android.package-archive")
-    write_json(ANDROID_FEED, dict(versionCode=int(code), versionName=version, url=url, sha256=digest, notes=notes))
+    write_json(feed, dict(versionCode=int(code), versionName=version, url=url, sha256=digest, notes=notes))
     return url
 
 
-def announce_android(validate_only=False):
-    expected = json.loads(ANDROID_FEED.read_text())
-    with urlopen(Request(f"{SITE_URL}/android-update.json", headers={"Cache-Control": "no-cache"}), timeout=30) as response:
+def announce_android(channel, validate_only=False):
+    expected = json.loads((SITE / "public" / channel.feed.removeprefix("/")).read_text())
+    with urlopen(Request(f"{SITE_URL}{channel.feed}", headers={"Cache-Control": "no-cache"}), timeout=30) as response:
         live = json.load(response)
     if live != expected:
         raise SystemExit("Live Android update feed does not match the staged release.")
-    with urlopen(f"{SITE_URL}/download/android", timeout=45) as response:
+    with urlopen(f"{SITE_URL}{channel.download}", timeout=45) as response:
         if response.url != live["url"] or checksum(response) != live["sha256"]:
             raise SystemExit("Live Android installer does not match the staged release.")
     message = {
-        "topic": ANDROID_TOPIC,
+        "topic": channel.topic,
         "data": {
             "type": "app_update",
             "versionCode": str(live["versionCode"]),
@@ -146,17 +165,20 @@ def main():
     group.add_argument("--announce-android", action="store_true", help="Retry announcing an already-live Android release.")
     group.add_argument("--validate-announcement", action="store_true", help="Validate the live release and FCM request without sending it.")
     parser.add_argument("--notes", default="", help="Release notes to show in Android. Use with --android-apk.")
+    parser.add_argument("--android-channel", choices=ANDROID_CHANNELS, default="current",
+                        help="Use legacy only when publishing with the original signing key.")
     args = parser.parse_args()
+    channel = ANDROID_CHANNELS[args.android_channel]
     if args.notes and (not args.android_apk or len(args.notes.encode()) > 1000):
         parser.error("--notes requires --android-apk and must be 1000 bytes or fewer")
     if args.promote_android or args.announce_android or args.validate_announcement:
         if args.promote_android:
             subprocess.run(["firebase", "deploy", "--only", "hosting:landing", "--project", PROJECT, "--non-interactive"],
                            cwd=SITE, check=True)
-        announce_android(validate_only=args.validate_announcement)
+        announce_android(channel, validate_only=args.validate_announcement)
         return
     if args.android_apk:
-        source, url = "/download/android", android(args.android_apk, args.notes.strip())
+        source, url = channel.download, android(args.android_apk, args.notes.strip(), channel)
     else:
         source, url = "/download/mac", macos(args.mac_app)
     config = SITE / "firebase.json"

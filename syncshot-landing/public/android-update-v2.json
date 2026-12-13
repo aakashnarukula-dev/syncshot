@@ -1,0 +1,7 @@
+{
+  "versionCode": 28,
+  "versionName": "2.0.26",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.26-d0c817278bfe883ac0b62181416c32589d031fafe67039a3aefce0917215677d.apk?alt=media",
+  "sha256": "d0c817278bfe883ac0b62181416c32589d031fafe67039a3aefce0917215677d",
+  "notes": "Restores in-app update notifications for the current Android signing key and makes the SyncShot header title bold."
+}

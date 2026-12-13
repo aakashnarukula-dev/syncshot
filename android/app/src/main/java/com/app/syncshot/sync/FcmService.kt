@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.app.syncshot.BuildConfig
 import com.app.syncshot.data.FirebaseRepo
+import com.app.syncshot.update.UPDATE_TOPIC
 import com.app.syncshot.update.UpdateWorker
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -51,7 +52,7 @@ internal fun announcedUpdateVersion(data: Map<String, String>, installedVersion:
 
 object Fcm {
     fun subscribeToUpdates() {
-        if (!BuildConfig.DEBUG) FirebaseMessaging.getInstance().subscribeToTopic("syncshot_android_releases")
+        if (!BuildConfig.DEBUG) FirebaseMessaging.getInstance().subscribeToTopic(UPDATE_TOPIC)
     }
 
     /** Fetch the current token and store it on the member doc (best-effort). */

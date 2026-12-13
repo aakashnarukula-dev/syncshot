@@ -23,7 +23,7 @@
         ]
       },
       {
-        "source": "/android-update.json",
+        "source": "/android-update*.json",
         "headers": [
           {
             "key": "Cache-Control",
@@ -36,6 +36,11 @@
       {
         "source": "/download/android",
         "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.22-de31822e992c1ba7957232ec112f80b7ba9361467f196f5d85208c3913679af3.apk?alt=media",
+        "type": 302
+      },
+      {
+        "source": "/download/android-v2",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.26-d0c817278bfe883ac0b62181416c32589d031fafe67039a3aefce0917215677d.apk?alt=media",
         "type": 302
       },
       {
