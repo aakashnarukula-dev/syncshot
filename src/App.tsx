@@ -53,7 +53,7 @@ const ImageEditor = lazy(() => import("./components/ImageEditor").then(m => ({ d
 const PreferencesPage = lazy(() => import("./components/preferences/PreferencesPage").then(m => ({ default: m.PreferencesPage })));
 const SignInView = lazy(() => import("./components/Pairing/SignInView").then(m => ({ default: m.SignInView })));
 
-type AppMode = "main" | "preferences" | "thumbnail" | "pairing";
+type AppMode = "main" | "thumbnail" | "pairing";
 export type ColumnView = "screenshots" | "clipboard";
 
 const THUMB_WIDTH = 240;
@@ -130,7 +130,7 @@ async function showNormalWindow(
   opts: { title?: string; resizable?: boolean; alwaysOnTop?: boolean; decorations?: boolean } = {},
 ) {
   // The edge rail is intentionally an all-Spaces/fullscreen overlay. The same
-  // native window becomes Library/Preferences/Paywall, where that behavior is
+  // native window becomes Sign in or Activate SyncShot, where that behavior is
   // wrong: restore normal macOS Space management before showing the decorated
   // view. The native command is a no-op on other platforms.
   try { await invoke("set_pill_all_spaces", { enable: false }); } catch (e) { console.error("restore normal Space behavior failed:", e); }
@@ -213,7 +213,25 @@ function EditorOnlyApp({ imagePath }: { imagePath: string }) {
   );
 }
 
+const macTitleBar = navigator.platform.startsWith("Mac");
+
+function PreferencesWindow() {
+  return (
+    <div className="preferences-window flex h-dvh flex-col bg-background text-foreground">
+      {macTitleBar && (
+        <div data-tauri-drag-region className="flex h-9 shrink-0 items-center bg-black pl-20 pr-4 text-sm font-semibold text-white">
+          SyncShot
+        </div>
+      )}
+      <Suspense fallback={<div className="grid flex-1 place-items-center text-sm text-muted-foreground">Loading preferences…</div>}>
+        <PreferencesPage />
+      </Suspense>
+    </div>
+  );
+}
+
 function App() {
+  if (new URLSearchParams(window.location.search).has("preferences")) return <PreferencesWindow />;
   const editorPath = getEditorPathFromHash();
   if (editorPath) {
     return <EditorOnlyApp imagePath={editorPath} />;
@@ -228,13 +246,12 @@ function MainApp() {
   // cache and Firebase hydrate in the background.
   const [mode, setMode] = useState<AppMode>("thumbnail");
   // Mirror `mode` into a ref so background pollers (folder watch) can tell when a
-  // normal decorated window (library/preferences) is open and NOT yank it back
+  // normal decorated window (sign-in/activation) is open and NOT yank it back
   // into the thin thumbnail-column geometry on a new screenshot.
   const modeRef = useRef<AppMode>("thumbnail");
   useEffect(() => { modeRef.current = mode; }, [mode]);
   const [saveDir, setSaveDir] = useState<string>("");
   const [legacyCacheDir, setLegacyCacheDir] = useState<string>("");
-  const [copyToClipboard, setCopyToClipboard] = useState(true);
   const reportError = useCallback((msg: string) => {
     toast.error(msg, { duration: 5000 });
   }, []);
@@ -360,13 +377,7 @@ function MainApp() {
     };
   }, []);
 
-  // Single-window sign-in. The hosted phone-auth window (a real https origin —
-  // required for reCAPTCHA) is the ONLY sign-in surface: number → OTP → done all
-  // happen in that one window. There is NO separate in-app launcher. Dynamic
-  // import keeps the Firebase SDK off the startup-critical entry chunk. If the
-  // window is dismissed or times out without a token we stay signed out — the
-  // tray "Sign in & Sync" (and relaunch) re-open it. (Kept the openPairing name
-  // for its existing call sites: launch, tray, capture-gate, post-logout.)
+  // The sign-in view opens the system browser for Google sign-in.
   const [pairingAutoStart] = useState(false);
   const openPairing = useCallback(async () => {
     setShowPaywall(false);
@@ -379,7 +390,7 @@ function MainApp() {
     }
   }, []);
 
-  // Closing a modal-style reuse of the shared window (pairing/preferences)
+  // Closing a modal-style reuse of the shared window
   // always hands it back to the collapsed edge pill. The launcher remains
   // useful even while the screenshot cache is empty or still hydrating.
   const restoreColumnAfterModal = useCallback(async () => {
@@ -551,11 +562,7 @@ function MainApp() {
     recordRailActivity();
   }, [setColumnViewBoth, recordRailActivity]);
   const [shortcuts, setShortcuts] = useState<KeyboardShortcut[]>(DEFAULT_SHORTCUTS);
-  const [settingsVersion, setSettingsVersion] = useState(0);
-  const [tempDir, setTempDir] = useState<string>("/tmp");
 
-  // Refs to hold current values for use in callbacks that may have stale closures
-  const settingsRef = useRef({ saveDir, copyToClipboard, tempDir });
   const registeredShortcutsRef = useRef<Set<string>>(new Set());
   // One physical key press may be delivered to more than one surviving plugin
   // callback during a settings/StrictMode re-registration, and key repeat can
@@ -567,11 +574,6 @@ function MainApp() {
   // should all merge immediately, but only one native show/genie sequence may
   // run at a time (otherwise the column visibly opens twice).
   const incomingRevealRef = useRef<Promise<void> | null>(null);
-
-  // Keep ref in sync with state
-  useEffect(() => {
-    settingsRef.current = { saveDir, copyToClipboard, tempDir };
-  }, [saveDir, copyToClipboard, tempDir]);
 
   // Remote fast path: Firestore publishes a small WebP before the full image.
   // Insert the future cache path immediately, so ThumbnailItem falls back to
@@ -610,16 +612,14 @@ function MainApp() {
 
     registerIncomingScreenshotSaved((item, cloudPath) => {
       if (!omitPendingPaths([cloudPath], pendingRemovalPathsRef.current, railIdentity).length) return;
-      if (settingsRef.current.copyToClipboard) {
-        const owner = useSyncStore.getState().uid;
-        Promise.all([invoke<number | null>("clipboard_revision"), import("@/lib/sync/screenshots")])
-          .then(([revision, { copyScreenshotToClipboard }]) => {
-            if (revision === null || useSyncStore.getState().uid !== owner || !settingsRef.current.copyToClipboard) return false;
-            return copyScreenshotToClipboard(cloudScreenshotPath(item.id, item.sha256), revision);
-          })
-          .then((copied) => { if (copied) toast.success("Screenshot copied to clipboard", { duration: 2000 }); })
-          .catch((err) => console.error("Failed to copy synced screenshot:", err));
-      }
+      const owner = useSyncStore.getState().uid;
+      Promise.all([invoke<number | null>("clipboard_revision"), import("@/lib/sync/screenshots")])
+        .then(([revision, { copyScreenshotToClipboard }]) => {
+          if (revision === null || useSyncStore.getState().uid !== owner) return false;
+          return copyScreenshotToClipboard(cloudScreenshotPath(item.id, item.sha256), revision);
+        })
+        .then((copied) => { if (copied) toast.success("Screenshot copied to clipboard", { duration: 2000 }); })
+        .catch((err) => console.error("Failed to copy synced screenshot:", err));
     });
 
     return () => {
@@ -683,53 +683,27 @@ function MainApp() {
     );
   }, [syncAuthState]);
 
-  // Load settings function
-  const loadSettings = useCallback(async () => {
-    try {
-      const store = await Store.load("settings.json", {
-        defaults: { copyToClipboard: true },
-        autoSave: true,
-      });
-
-      const savedCopyToClip = await store.get<boolean>("copyToClipboard");
-      if (savedCopyToClip !== null && savedCopyToClip !== undefined) {
-        setCopyToClipboard(savedCopyToClip);
-      }
-
-      const savedSaveDir = await store.get<string>("saveDir");
-      if (savedSaveDir) {
-        setSaveDir(savedSaveDir);
-      }
-
-      const savedShortcuts = await store.get<KeyboardShortcut[]>("keyboardShortcuts");
-      if (savedShortcuts && savedShortcuts.length > 0) {
-        // Merge saved shortcuts with defaults, preserving all saved values
-        // Only add missing default shortcuts that don't exist in saved
-        const savedIds = new Set(savedShortcuts.map((s) => s.id));
-        const missingDefaults = DEFAULT_SHORTCUTS.filter((d) => !savedIds.has(d.id));
-        const finalShortcuts = [...savedShortcuts, ...missingDefaults];
-        setShortcuts(finalShortcuts);
-      } else {
-        setShortcuts(DEFAULT_SHORTCUTS);
-      }
-    } catch (err) {
-      console.error("Failed to load settings:", err);
-    }
-  }, []);
+  // The Preferences window writes to the same native store. Subscribe to its
+  // changes so editing a setting takes effect even while the rail has focus.
+  const reopenSignIn = useRef(false);
+  useEffect(() => {
+    if (syncAuthState !== "signedOut" || !reopenSignIn.current) return;
+    reopenSignIn.current = false;
+    void openPairing();
+  }, [syncAuthState, openPairing]);
 
   // Initial app setup
   useEffect(() => {
+    const listeners = nativeListeners();
+    const applyShortcuts = (saved?: KeyboardShortcut[]) => {
+      const shortcuts = saved ?? [];
+      const ids = new Set(shortcuts.map(({ id }) => id));
+      setShortcuts([...shortcuts, ...DEFAULT_SHORTCUTS.filter(({ id }) => !ids.has(id))]);
+    };
     const initializeApp = async () => {
-      // These three are independent — fetch them concurrently instead of three
-      // serial IPC round-trips on the critical path to showing the window.
-      // defaultDir = hidden app-data screenshot cache (Firebase Storage is the
-      // source of truth — captures sync to the cloud, this dir just backs fast
-      // local display/edit/paste, never a Desktop folder). desktopRoot = legacy
-      // plain Desktop, used to migrate old prefs; temp = canonicalized.
-      const [desktopRes, rootRes, tempRes] = await Promise.allSettled([
+      const [desktopRes, rootRes] = await Promise.allSettled([
         invoke<string>("get_desktop_directory"),
         invoke<string>("get_desktop_root"),
-        invoke<string>("get_temp_directory"),
       ]);
 
       let defaultDir = "";
@@ -745,25 +719,12 @@ function MainApp() {
       let desktopRoot = "";
       if (rootRes.status === "fulfilled") desktopRoot = rootRes.value;
 
-      if (tempRes.status === "fulfilled") {
-        setTempDir(tempRes.value);
-      } else {
-        console.error("Failed to get temp directory, using fallback:", tempRes.reason);
-      }
-
       let effectiveSaveDir = defaultDir;
 
       // Load settings from store
       try {
-        const store = await Store.load("settings.json", {
-          defaults: { copyToClipboard: true },
-          autoSave: true,
-        });
-
-        const savedCopyToClip = await store.get<boolean>("copyToClipboard");
-        if (savedCopyToClip !== null && savedCopyToClip !== undefined) {
-          setCopyToClipboard(savedCopyToClip);
-        }
+        const store = await Store.load("settings.json");
+        await listeners.add(store.onKeyChange<KeyboardShortcut[]>("keyboardShortcuts", applyShortcuts));
 
         const savedSaveDir = await store.get<string>("saveDir");
         const trimmed = savedSaveDir?.trim() ?? "";
@@ -786,10 +747,7 @@ function MainApp() {
         }
         setSaveDir(effectiveSaveDir);
 
-        const savedShortcuts = await store.get<KeyboardShortcut[]>("keyboardShortcuts");
-        if (savedShortcuts && savedShortcuts.length > 0) {
-          setShortcuts(savedShortcuts);
-        }
+        applyShortcuts(await store.get<KeyboardShortcut[]>("keyboardShortcuts"));
       } catch (err) {
         console.error("Failed to load settings:", err);
         if (defaultDir) {
@@ -802,10 +760,8 @@ function MainApp() {
       // watcher below — signed out, the column starts (and stays) empty.
     };
 
-    initializeApp();
-
-    // DEV ONLY: Uncomment to test editor with any image file
-    // setMode("editing");
+    void initializeApp();
+    return listeners.dispose;
   }, []);
 
   // One-time migration: upload any old unsynced private-cache files, then
@@ -959,9 +915,6 @@ function MainApp() {
     const wasCollapsedBeforeCapture = isCollapsedRef.current;
     const wasRail = modeRef.current === "thumbnail";
 
-    // Read current settings from ref to avoid stale closure issues
-    const { copyToClipboard: shouldCopyToClipboard } = settingsRef.current;
-
     try {
       // macOS owns consent UI. A missing grant must not open a second app
       // dialog, navigate away from the current surface, or hide the pill.
@@ -1033,12 +986,10 @@ function MainApp() {
       // Keep the staging file alive until NSPasteboard has copied its bytes.
       // The upload publisher deletes this file, so starting both operations
       // independently created a race on fast connections.
-      const clipboardReady = shouldCopyToClipboard
-        ? invoke("copy_to_clipboard", { path: finalPath }).catch((error) => {
-            console.error("capture clipboard copy failed:", error);
-            toast.error("Could not copy screenshot", { duration: 4000 });
-          })
-        : Promise.resolve();
+      const clipboardReady = invoke("copy_to_clipboard", { path: finalPath }).catch((error) => {
+        console.error("capture clipboard copy failed:", error);
+        toast.error("Could not copy screenshot", { duration: 4000 });
+      });
 
       // Upload starts immediately from the staging file. publishScreenshot
       // switches the rail to cloud identity after the tiny thumb/doc lands,
@@ -1143,7 +1094,7 @@ function MainApp() {
           shortcutGateRef.current.clear();
         });
     };
-  }, [shortcuts, settingsVersion, handleCapture]);
+  }, [shortcuts, handleCapture]);
 
   // Setup tray menu event listeners - only once on mount
   useEffect(() => {
@@ -1152,13 +1103,9 @@ function MainApp() {
       listen("capture-triggered", () => handleCapture("region")),
       listen("capture-fullscreen", () => handleCapture("fullscreen")),
       listen("capture-window", () => handleCapture("window")),
-      listen("open-preferences", async () => {
-        await showNormalWindow(getCurrentWindow(), 640, 620, {
-          title: "Preferences",
-          resizable: true,
-          alwaysOnTop: false,
-        });
-        setMode("preferences");
+      listen("preferences-logged-out", () => {
+        if (useSyncStore.getState().authState === "signedOut") void openPairing();
+        else reopenSignIn.current = true;
       }),
       listen<{ originalPath: string; newPath: string; previewDataUrl?: string; ownerUid?: string }>(
         "editor-saved",
@@ -1282,18 +1229,6 @@ function MainApp() {
     }
     return listeners.dispose;
   }, [handleCapture, updateThumbs, mergeThumbPages, openThumbnailWindow, openPairing]);
-
-  // Reload settings when coming back from preferences
-  const handleSettingsChange = useCallback(async () => {
-    await loadSettings();
-    setSettingsVersion(v => v + 1);
-  }, [loadSettings]);
-
-  const handleBackFromPreferences = useCallback(async () => {
-    await restoreColumnAfterModal();
-    await loadSettings();
-    setSettingsVersion(v => v + 1);
-  }, [loadSettings, restoreColumnAfterModal]);
 
   const handleAddImage = useCallback((file: File) => {
     const state = useSyncStore.getState();
@@ -1561,18 +1496,6 @@ function MainApp() {
           <SignInView autoStart={pairingAutoStart} />
         </Suspense>
       </div>
-    );
-  }
-
-  if (mode === "preferences") {
-    return (
-      <Suspense fallback={<LoadingFallback />}>
-        <PreferencesPage
-          onBack={handleBackFromPreferences}
-          onSettingsChange={handleSettingsChange}
-          onLoggedOut={openPairing}
-        />
-      </Suspense>
     );
   }
 

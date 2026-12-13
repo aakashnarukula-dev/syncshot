@@ -53,6 +53,20 @@
   --rail-glass-edge: rgb(255 255 255 / 22%);
 }
 
+.dark .preferences-window {
+  --background: #000;
+  --card: #131313;
+  --foreground: #f2f1f4;
+  --muted: #252529;
+  --muted-foreground: #bebcc5;
+  --border: #2b2a2f;
+  --input: #5b5962;
+  --secondary: #252735;
+  --secondary-foreground: #dce1ff;
+  --primary: #c1caff;
+  --primary-foreground: #161f48;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

@@ -138,7 +138,7 @@ fn update_tray_menu(app: tauri::AppHandle, signed_in: bool) -> Result<(), String
 ///   FullScreenAuxiliary  (1<<8) — allowed to appear over a fullscreen app's Space
 ///
 /// `enable = false` restores normal single-Space, managed behavior — used when
-/// the SHARED main window expands into the decorated Library/Preferences view
+/// the SHARED main window expands into the decorated sign-in or activation view
 /// (same NSWindow, different geometry) so that view behaves like a normal window.
 ///
 /// Does NOT touch window level, focus, or activation, so the single-instance
@@ -175,9 +175,9 @@ fn apply_all_spaces_behavior(window: &tauri::WebviewWindow, enable: bool) -> Res
 }
 
 /// Toggle whether the main (pill/rail) window appears on all Spaces + over
-/// fullscreen apps. The pill and the Library/Preferences view are the SAME
+/// fullscreen apps. The pill and the sign-in or activation view are the SAME
 /// NSWindow remorphed by the frontend, so the frontend should call this with
-/// `false` when it expands into Library/Preferences and `true` when it collapses
+/// `false` when it expands into sign-in or activation and `true` when it collapses
 /// back to the edge pill. No-op on non-macOS.
 #[tauri::command]
 fn set_pill_all_spaces(app: tauri::AppHandle, enable: bool) -> Result<(), String> {
@@ -239,9 +239,8 @@ pub fn run() {
         .plugin(tauri_plugin_screenshots::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_drag::init())
-        // Serve the bundled frontend over real localhost HTTP in release.
-        // Firebase phone-auth's reCAPTCHA rejects tokens minted on the custom
-        // tauri:// origin; http://localhost is an authorized domain.
+        // The main window and Preferences share an authorized localhost
+        // origin for Firebase session and appearance settings.
         .plugin(tauri_plugin_localhost::Builder::new(LOCALHOST_PORT).build())
         .setup(|app| {
             use tauri::Manager;
@@ -367,7 +366,13 @@ pub fn run() {
                             let _ = app.emit("open-library", ());
                         }
                         "preferences" => {
-                            let _ = app.emit("open-preferences", ());
+                            let handle = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Err(error) = commands::open_preferences_window(handle).await
+                                {
+                                    eprintln!("Failed to open Preferences: {error}");
+                                }
+                            });
                         }
                         "logout" => {
                             let _ = app.emit("tray-logout", ());

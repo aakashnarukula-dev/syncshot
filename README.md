@@ -2,7 +2,7 @@
 
 [Website](https://syncshot-app.web.app) · [Release readiness and verification](docs/RELEASE_READINESS.md)
 
-SyncShot connects screenshot and clipboard workflows across macOS and Android using Google sign-in. Planned lifetime access is ₹999 in India or $9 internationally. Checkout is currently a Razorpay demo: no payment or paid license is created. Existing phone accounts should connect Google from app settings before signing out.
+SyncShot connects screenshot and clipboard workflows across macOS and Android using Google sign-in. Planned lifetime access is ₹999 in India or $9 internationally. Checkout is currently a Razorpay demo: no payment or paid license is created. If you’re still signed into an older account, connect Google in app settings before signing out to keep your library.
 
 <img width="3600" height="2025" alt="stage-1768238789948" src="https://github.com/user-attachments/assets/3051266a-5179-440f-a747-7980abd7bac3" />
 

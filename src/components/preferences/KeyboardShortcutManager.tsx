@@ -1,20 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Store } from "@tauri-apps/plugin-store";
 import { toast } from "sonner";
-import { Plus, Trash2 } from "lucide-react";
+import { Keyboard, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+import { Switch } from "@/components/ui/switch";
 
 export interface KeyboardShortcut {
   id: string;
   action: string;
   shortcut: string;
   enabled: boolean;
-}
-
-interface KeyboardShortcutManagerProps {
-  onShortcutsChange?: (shortcuts: KeyboardShortcut[]) => void;
 }
 
 const DEFAULT_SHORTCUTS: KeyboardShortcut[] = [
@@ -82,7 +77,7 @@ function keyEventToShortcut(e: KeyboardEvent): string | null {
   return parts.join("+");
 }
 
-export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutManagerProps) {
+export function KeyboardShortcutManager() {
   const [shortcuts, setShortcuts] = useState<KeyboardShortcut[]>(DEFAULT_SHORTCUTS);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [recordedShortcut, setRecordedShortcut] = useState<string | null>(null);
@@ -149,7 +144,6 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
           const store = await Store.load("settings.json");
           await store.set("keyboardShortcuts", newShortcuts);
           await store.save();
-          onShortcutsChange?.(newShortcuts);
           toast.success("Shortcut updated");
         } catch (err) {
           console.error("Failed to save shortcuts:", err);
@@ -169,19 +163,18 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("keyup", handleKeyUp, true);
     };
-  }, [isRecording, editingId, recordedShortcut, shortcuts, onShortcutsChange]);
+  }, [isRecording, editingId, recordedShortcut, shortcuts]);
 
   const saveShortcuts = useCallback(async (newShortcuts: KeyboardShortcut[]) => {
     try {
       const store = await Store.load("settings.json");
       await store.set("keyboardShortcuts", newShortcuts);
       await store.save();
-      onShortcutsChange?.(newShortcuts);
     } catch (err) {
       console.error("Failed to save shortcuts:", err);
       toast.error("Failed to save shortcuts");
     }
-  }, [onShortcutsChange]);
+  }, []);
 
   const handleStartRecording = useCallback((shortcut: KeyboardShortcut) => {
     setEditingId(shortcut.id);
@@ -227,86 +220,62 @@ export function KeyboardShortcutManager({ onShortcutsChange }: KeyboardShortcutM
     setTimeout(() => handleStartRecording(newShortcut), 100);
   }, [shortcuts, saveShortcuts, handleStartRecording]);
 
+  const hasCustomShortcuts = shortcuts.some(({ id }) => id.startsWith("custom-"));
+
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-end">
-        <Button
-          type="button"
-          variant="cta"
-          size="lg"
-          onClick={handleAdd}
-        >
-          <Plus className="size-3 mr-1" aria-hidden="true" />
+    <section aria-labelledby="keyboard-shortcuts" className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-secondary-foreground">
+            <Keyboard className="size-4" aria-hidden="true" />
+          </div>
+          <h2 id="keyboard-shortcuts" className="text-base font-medium">Keyboard shortcuts</h2>
+        </div>
+        <Button type="button" size="sm" className="rounded-full" onClick={handleAdd}>
+          <Plus className="size-4" aria-hidden="true" />
           Add
         </Button>
       </div>
 
-      <div className="space-y-2">
+      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
         {shortcuts.map((shortcut) => (
-          <Card key={shortcut.id} className="bg-background border-border">
-            <CardContent className="p-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex-1 min-w-0">
-                  {editingId === shortcut.id && isRecording ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        ref={recordingRef}
-                        className="flex-1 px-2 py-1 bg-card border-2 border-primary rounded text-card-foreground text-sm focus:outline-none animate-pulse text-left"
-                        autoFocus
-                      >
-                        {recordedShortcut ? formatShortcut(recordedShortcut) : "Press shortcut..."}
-                      </button>
-                      <Button
-                        variant="cta"
-                        size="lg"
-                        onClick={handleCancelRecording}
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-3">
-                      <span className="text-sm text-foreground flex-1">{shortcut.action}</span>
-                      <button
-                        onClick={() => handleStartRecording(shortcut)}
-                        className="px-2 py-1 bg-card border border-border rounded text-foreground font-mono text-xs tabular-nums hover:bg-secondary hover:border-ring transition-colors"
-                        title="Click to record new shortcut"
-                      >
-                        {formatShortcut(shortcut.shortcut)}
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => handleToggle(shortcut.id)}
-                    className={cn(
-                      "text-xs",
-                      shortcut.enabled
-                        ? "text-primary hover:text-primary/80"
-                        : "text-muted-foreground hover:text-muted-foreground"
-                    )}
-                  >
-                    {shortcut.enabled ? "Enabled" : "Disabled"}
+          <li key={shortcut.id} className="flex min-h-16 items-center gap-3 px-4 py-2">
+            {editingId === shortcut.id && isRecording ? (
+              <>
+                <button type="button" ref={recordingRef}
+                  className="min-w-0 flex-1 rounded-lg border border-primary bg-card px-3 py-2 text-left text-sm">
+                  {recordedShortcut ? formatShortcut(recordedShortcut) : "Press shortcut…"}
+                </button>
+                <Button type="button" size="sm" variant="ghost" onClick={handleCancelRecording}>Cancel</Button>
+              </>
+            ) : (
+              <>
+                <span className="min-w-0 flex-1 text-sm font-medium">{shortcut.action}</span>
+                <button
+                  type="button"
+                  onClick={() => handleStartRecording(shortcut)}
+                  className="grid min-w-16 shrink-0 place-items-center rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-xs hover:bg-muted"
+                  aria-label={`Edit ${shortcut.action} shortcut, currently ${formatShortcut(shortcut.shortcut)}`}
+                >
+                  {formatShortcut(shortcut.shortcut)}
+                </button>
+              </>
+            )}
+            <Switch checked={shortcut.enabled} onCheckedChange={() => handleToggle(shortcut.id)}
+              aria-label={`Enable ${shortcut.action} shortcut`} />
+            {hasCustomShortcuts && (
+              <div className="grid w-9 shrink-0 place-items-center">
+                {shortcut.id.startsWith("custom-") && (
+                  <Button type="button" variant="ghost" size="icon" onClick={() => handleDelete(shortcut.id)}
+                    aria-label={`Delete ${shortcut.action} shortcut`}>
+                    <Trash2 className="size-4" aria-hidden="true" />
                   </Button>
-                  {shortcut.id.startsWith("custom-") && (
-                    <Button
-                      variant="cta"
-                      size="lg"
-                      onClick={() => handleDelete(shortcut.id)}
-                      aria-label="Delete shortcut"
-                    >
-                      <Trash2 className="size-3" aria-hidden="true" />
-                    </Button>
-                  )}
-                </div>
+                )}
               </div>
-            </CardContent>
-          </Card>
+            )}
+          </li>
         ))}
-      </div>
-    </div>
+      </ul>
+    </section>
   );
 }

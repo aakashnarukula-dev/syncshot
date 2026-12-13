@@ -1,198 +1,95 @@
-import { useState, useEffect, useCallback } from "react";
-import { Store } from "@tauri-apps/plugin-store";
+import { useState, useEffect } from "react";
+import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Loader2, LogOut } from "lucide-react";
+import { CircleUserRound, Loader2, LogOut, SunMoon } from "lucide-react";
 import { toast } from "sonner";
-import { nativeListeners } from "@/lib/nativeListeners";
+import type { User } from "firebase/auth";
+import { Button } from "@/components/ui/button";
 import { AppearanceControl } from "./AppearanceControl";
-import { Switch } from "@/components/ui/switch";
 import { KeyboardShortcutManager } from "./KeyboardShortcutManager";
-import type { KeyboardShortcut } from "./KeyboardShortcutManager";
-import { signOutDevice } from "@/lib/sync/engine";
-import { useAccountEmail, useAuthState } from "@/stores/syncStore";
+import { hasGoogleProvider, logout, startBrowserSignIn, watchAuth } from "@/lib/sync/firebase";
 
-interface PreferencesPageProps {
-  onBack: () => void;
-  onSettingsChange?: () => void;
-  // Called after a successful logout so the app can route back to sign-in.
-  onLoggedOut?: () => void;
-}
-
-interface GeneralSettings {
-  copyToClipboard: boolean;
-}
-
-export function PreferencesPage({ onBack, onSettingsChange, onLoggedOut }: PreferencesPageProps) {
-  const [settings, setSettings] = useState<GeneralSettings>({
-    copyToClipboard: true,
-  });
-  const [isLoading, setIsLoading] = useState(true);
-  const [savingSetting, setSavingSetting] = useState(false);
-  const authState = useAuthState();
-  const account = useAccountEmail();
+export function PreferencesPage() {
+  const [account, setAccount] = useState<User | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const handleLogout = useCallback(async () => {
+  useEffect(() => watchAuth(setAccount), []);
+
+  async function handleLogout() {
     setLoggingOut(true);
     try {
-      await signOutDevice();
-      onLoggedOut?.();
-    } catch (err) {
-      console.error("logout failed:", err);
-      toast.error("Failed to log out");
+      await logout();
+      await emitTo("main", "preferences-logged-out");
+      await getCurrentWindow().close();
+    } catch (error) {
+      console.error("Failed to log out:", error);
+      toast.error("Could not log out");
     } finally {
       setLoggingOut(false);
     }
-  }, [onLoggedOut]);
-
-  useEffect(() => {
-    const listeners = nativeListeners();
-    void listeners.add(getCurrentWindow().onCloseRequested(event => {
-      event.preventDefault();
-      onBack();
-    })).catch(console.error);
-    return listeners.dispose;
-  }, [onBack]);
-
-  useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        const store = await Store.load("settings.json");
-        const copyToClip = await store.get<boolean>("copyToClipboard");
-        setSettings({
-          copyToClipboard: copyToClip ?? true,
-        });
-      } catch (err) {
-        console.error("Failed to load settings:", err);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    loadSettings();
-  }, []);
-
-  const updateSetting = useCallback(async <K extends keyof GeneralSettings>(
-    key: K,
-    value: GeneralSettings[K]
-  ) => {
-    setSavingSetting(true);
-    try {
-      const store = await Store.load("settings.json");
-      await store.set(key, value);
-      await store.save();
-      setSettings(prev => ({ ...prev, [key]: value }));
-      onSettingsChange?.();
-    } catch (err) {
-      console.error(`Failed to save ${key}:`, err);
-      toast.error("Failed to save setting");
-    } finally {
-      setSavingSetting(false);
-    }
-  }, [onSettingsChange]);
-
-  const handleShortcutsChange = useCallback((_shortcuts: KeyboardShortcut[]) => {
-    onSettingsChange?.();
-  }, [onSettingsChange]);
-
-  if (isLoading) {
-    return (
-      <main className="h-dvh bg-background text-muted-foreground flex items-center justify-center font-sans text-sm">
-        Loading preferences…
-      </main>
-    );
   }
 
   return (
-    <main className="h-dvh overflow-y-auto bg-background text-foreground font-sans">
-      <div className="max-w-2xl mx-auto px-5 sm:px-8 pt-8 pb-12 space-y-6">
-        <header className="space-y-1">
-          <h1 className="text-3xl text-balance font-medium">Preferences</h1>
-        </header>
+    <main className="min-h-0 flex-1 overflow-y-auto px-6 py-6 font-sans md:px-8">
+      <h1 className="mb-6 text-3xl font-medium text-balance">Preferences</h1>
 
-        <Section label="Appearance">
-          <AppearanceControl />
-        </Section>
-
-        <Section label="General">
-          <Row
-            label="Copy screenshots to clipboard"
-            hint="Paste a screenshot immediately after capturing it."
-          >
-            <Switch
-              aria-label="Copy screenshots to clipboard"
-              disabled={savingSetting}
-              checked={settings.copyToClipboard}
-              onCheckedChange={(checked) => updateSetting("copyToClipboard", checked)}
-            />
-          </Row>
-        </Section>
-
-        <Section label="Keyboard shortcuts">
-          <KeyboardShortcutManager onShortcutsChange={handleShortcutsChange} />
-        </Section>
-
-        {authState === "signedIn" && (
-          <Section label="Account">
-            <Row
-              label={account ?? "signed in"}
-              hint="Use the same Google account on every device. Existing phone accounts can connect Google without losing their library."
-            >
-              <button
-                onClick={handleLogout}
-                disabled={loggingOut}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-input text-foreground hover:bg-muted disabled:opacity-50 transition-colors text-xs"
-              >
-                {loggingOut ? (
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <LogOut className="size-3.5" aria-hidden="true" />
-                )}
-                Log out
-              </button>
-            </Row>
-            <button type="button" className="rounded-full border border-input px-3 py-2 text-sm" onClick={async () => {
-              try {
-                const { startBrowserSignIn } = await import("@/lib/sync/firebase");
-                await startBrowserSignIn();
-                toast.success("Google account connected");
-              } catch (error) { toast.error(error instanceof Error ? error.message : "Could not connect Google"); }
-            }}>Connect Google account</button>
+      <div className="grid items-start gap-4 md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+        <div className="grid min-w-0 gap-4">
+          <Section title="Appearance" icon={SunMoon} id="appearance">
+            <AppearanceControl />
           </Section>
-        )}
+
+          {account && (
+            <Section title="Account" icon={CircleUserRound} id="account">
+              <div className="flex items-center justify-between gap-3">
+                <p className="min-w-0 break-all text-sm text-muted-foreground">{account.email ?? account.phoneNumber ?? "Signed in"}</p>
+                <Button type="button" variant="outline" size="sm" onClick={handleLogout} disabled={loggingOut}>
+                  {loggingOut ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <LogOut className="size-4" aria-hidden="true" />}
+                  Log out
+                </Button>
+              </div>
+              {!hasGoogleProvider(account) && (
+                <Button type="button" variant="secondary" size="sm" onClick={async () => {
+                  try {
+                    setAccount(await startBrowserSignIn());
+                    toast.success("Google account connected");
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : "Could not connect Google");
+                  }
+                }}>
+                  Connect Google account
+                </Button>
+              )}
+            </Section>
+          )}
+        </div>
+
+        <KeyboardShortcutManager />
       </div>
     </main>
   );
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <section className="rounded-2xl bg-card p-5 space-y-3">
-      <h2 className="text-base font-medium text-primary">{label}</h2>
-      <div className="space-y-4">{children}</div>
-    </section>
-  );
-}
-
-function Hint({ children }: { children: React.ReactNode }) {
-  return <p className="text-sm text-pretty text-muted-foreground">{children}</p>;
-}
-
-function Row({
-  label,
-  hint,
+function Section({
+  title,
+  icon: Icon,
+  id,
   children,
 }: {
-  label: string;
-  hint?: string;
+  title: string;
+  icon: typeof SunMoon;
+  id: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-6 py-1">
-      <div className="space-y-1">
-        <div className="text-sm text-foreground">{label}</div>
-        {hint && <Hint>{hint}</Hint>}
+    <section aria-labelledby={id} className="space-y-4 rounded-2xl border border-border bg-card p-5">
+      <div className="flex items-center gap-3">
+        <div className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-secondary-foreground">
+          <Icon className="size-4" aria-hidden="true" />
+        </div>
+        <h2 id={id} className="text-base font-medium">{title}</h2>
       </div>
-      <div>{children}</div>
-    </div>
+      {children}
+    </section>
   );
 }

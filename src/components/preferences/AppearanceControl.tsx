@@ -11,13 +11,13 @@ const choices = {
 export function AppearanceControl() {
   const current = useAppearance();
   return (
-    <div role="group" aria-label="Appearance" className="inline-flex max-w-full rounded-full border border-input">
+    <div role="group" aria-label="Appearance" className="inline-flex w-full max-w-sm rounded-full border border-input">
       {appearances.map((mode) => {
         const { label, icon } = choices[mode];
         return (
           <button
             type="button" key={mode} aria-pressed={mode === current}
-            className={cn("inline-flex min-h-10 flex-1 items-center justify-center gap-2 border-r border-input px-4 text-sm font-medium first:rounded-l-full last:rounded-r-full last:border-0 focus-visible:z-10",
+            className={cn("inline-flex min-h-10 flex-1 items-center justify-center gap-2 border-r border-input px-3 text-sm font-medium first:rounded-l-full last:rounded-r-full last:border-0 focus-visible:z-10",
               mode === current ? "bg-secondary text-secondary-foreground" : "hover:bg-muted text-foreground")}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();

@@ -38,7 +38,7 @@ export default function Home() {
       </section>
       <section className="bg-black px-6 py-20 text-white md:py-24"><div className="mx-auto grid max-w-6xl gap-12 md:grid-cols-[1fr_1.2fr]"><h2 className="text-balance text-4xl font-extrabold md:text-6xl">Two devices.<br/>One familiar flow.</h2><ol className="space-y-8">{[
         ["Install on your Mac and Android phone.","Download the Apple Silicon Mac build and Android APK. Grant screen capture and media permissions when prompted."],
-        ["Sign in with the same Google account.","Your account connects your library across devices. Existing phone accounts can link Google from account settings first."],
+        ["Sign in with the same Google account.","Your account connects your library across devices."],
         ["Capture. Copy. Keep going.","Mac captures upload automatically. Android can sync new screenshots with media access and its background service, or you can upload images manually."],
       ].map(([title,copy],i)=><li key={title} className="flex gap-5"><span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-accent/50 text-sm tabular-nums">{i+1}</span><div><h3 className="text-balance text-lg font-medium">{title}</h3><p className="mt-2 text-pretty leading-7 text-neutral-400">{copy}</p></div></li>)}</ol></div></section>
       <section id="pricing" className="mx-auto grid max-w-6xl scroll-mt-12 gap-12 px-6 py-24 md:grid-cols-2 md:items-center">
@@ -53,7 +53,7 @@ export default function Home() {
             <a href="/download/android" className="inline-flex items-center justify-center gap-2 rounded-full border border-neutral-600 bg-card px-6 py-3"><Download className="size-4"/>Android · APK</a>
           </div>
         </div>
-        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.45 for Apple Silicon · Android 2.0.22 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
+        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.46 for Apple Silicon · Android 2.0.22 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
         <p className="mt-2 text-sm leading-6 text-neutral-400">Using Android 2.0.14 or earlier? Open the Android download once and install over your current copy to keep your library. Future updates appear in SyncShot.</p>
       </section>
       <section id="faq" className="mx-auto max-w-3xl px-6 py-24"><h2 className="mb-10 text-balance text-center text-4xl font-semibold">A few things to know.</h2>{[
@@ -61,7 +61,7 @@ export default function Home() {
         ["Where are my screenshots stored?","Captured screenshots upload to your account’s Firebase cloud library. Mac capture files are temporary; download an image if you want to keep a local original. Android keeps a local cache for viewing."],
         ["What gets copied to the clipboard?","Mac screenshots copy automatically when that preference is enabled. Incoming synced text is copied to the Mac clipboard. Android’s background clipboard restrictions may require sharing text to SyncShot or tapping a copy notification."],
         ["Is this a subscription?","No. The planned price is one payment: ₹999 in India or $9 internationally. There is no recurring subscription. Checkout is currently a demo; it collects no payment and does not unlock access."],
-        ["Will my old phone-login library move to Google?","While still signed in to your existing account, use Connect Google account in Mac Preferences or Android Profile. This keeps your account ID and library. Signing into Google as a new user creates a separate account."],
+        ["Can I keep my existing library when I connect Google?","While still signed in to your existing account, use Connect Google account in Mac Preferences or Android Profile. This keeps your account ID and library. Signing into Google as a new user creates a separate account."],
         ["Can I use it offline?","Cloud sync and account access checks require an internet connection. Cloud-only originals must be downloaded before they can be used offline."],
       ].map(([q,a])=><details key={q} className="border-b border-border py-5"><summary className="cursor-pointer text-base font-medium">{q}</summary><p className="mt-4 text-pretty text-sm leading-7 text-neutral-400">{a}</p></details>)}</section>
     </main>

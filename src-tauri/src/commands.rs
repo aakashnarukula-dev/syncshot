@@ -971,6 +971,51 @@ pub async fn delete_file(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Preferences is created on demand and destroyed by its own close button.
+pub(crate) async fn open_preferences_window(app: tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::{window::Color, Manager, WebviewUrl, WebviewWindowBuilder};
+
+    static OPENING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _opening = OPENING.lock().await;
+    let window = match app.get_webview_window("preferences") {
+        Some(window) => window,
+        None => {
+            #[cfg(debug_assertions)]
+            let url = WebviewUrl::App("?preferences".into());
+            #[cfg(not(debug_assertions))]
+            let url = WebviewUrl::External(
+                format!("http://localhost:{}/?preferences", crate::LOCALHOST_PORT)
+                    .parse()
+                    .expect("valid bundled Preferences URL"),
+            );
+
+            let builder = WebviewWindowBuilder::new(&app, "preferences", url)
+                .title("SyncShot Preferences")
+                .inner_size(980.0, 540.0)
+                .min_inner_size(680.0, 480.0)
+                .center()
+                .visible(false)
+                .accept_first_mouse(true)
+                .background_color(Color(0, 0, 0, 255));
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            builder.build()?
+        }
+    };
+
+    // Reopen the launcher if the user hid it from the menu bar.
+    if let Some(rail) = app.get_webview_window("main") {
+        if !rail.is_visible()? {
+            rail.show()?;
+        }
+    }
+    window.unminimize()?;
+    window.show()?;
+    window.set_focus()
+}
+
 /// Build the editor on first use and reuse it between editing sessions. The label
 /// must keep the "editor-" prefix because capability files scope IPC to
 /// "editor-*".

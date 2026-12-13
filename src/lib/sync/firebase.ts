@@ -29,6 +29,10 @@ export const db: Firestore = initializeFirestore(app, {
 
 export const storage: FirebaseStorage = getStorage(app);
 
+export function hasGoogleProvider(user: Pick<User, "providerData">): boolean {
+  return user.providerData.some((profile) => profile.providerId === "google.com");
+}
+
 // Google rejects embedded user agents. Always use the system browser. Reuse a
 // pending attempt so repeated tray clicks cannot open competing listeners.
 let pendingSignIn: Promise<User> | null = null;
@@ -36,9 +40,9 @@ export function startBrowserSignIn(_embed = false): Promise<User> {
   if (pendingSignIn) return pendingSignIn;
   pendingSignIn = (async () => {
     const current = auth.currentUser;
-    if (current?.providerData.some(p => p.providerId === "google.com")) return current;
+    if (current && hasGoogleProvider(current)) return current;
     let linkToken: string | undefined;
-    if (current && !current.isAnonymous && !current.providerData.some(p => p.providerId === "google.com")) {
+    if (current && !current.isAnonymous) {
       const { getFunctions, httpsCallable } = await import("firebase/functions");
       const result = await httpsCallable<void, { token: string }>(getFunctions(app, "us-central1"), "mintDesktopToken")();
       linkToken = result.data.token;

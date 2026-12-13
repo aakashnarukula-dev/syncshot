@@ -1,9 +1,9 @@
 # SyncShot — Firebase backend
 
-Backend for the SyncShot desktop app: **Auth** (phone sign-in → per-user data),
+Backend for the SyncShot desktop app: **Auth** (Google sign-in → per-user data),
 **Firestore** + **Cloud Storage** (per-user screenshot/clipboard data), **Cloud
 Functions** (desktop sign-in token bridge + legacy pairing), and **Hosting** (the
-hosted phone-auth page the desktop app opens).
+hosted Google sign-in page the desktop app opens).
 
 - **Project:** `syncshot-v2` (`#424325660516`)
 - **Owner / deploy account:** `mail@gyftalala.com` (verified via `firebase projects:list`;
@@ -25,7 +25,7 @@ hosted phone-auth page the desktop app opens).
 firebase/
   .firebaserc              default project → syncshot-v2
   firebase.json            wires hosting + rules + indexes + storage + functions
-  public/auth.html         hosted phone-auth sign-in page (Hosting)
+  public/auth.html         hosted Google sign-in page (Hosting)
   firestore.rules          per-user gate: users/{uid}/** iff request.auth.uid == uid
   firestore.indexes.json   (empty — see "Indexes")
   storage.rules            per-user gate on users/{uid}/**
@@ -35,7 +35,7 @@ firebase/
 
 ## Identity & data model (current)
 
-- **Sign-in = phone (OTP).** Every device signs in to the **same account**; all
+- **Sign-in uses Google.** Every device signs in to the **same account**; all
   data lives under `users/{uid}/**`. Per-device identity is a locally-persisted
   `deviceId`, not the auth uid (see `src/lib/sync/firebase.ts`).
 - Firestore + Storage rules gate purely on `request.auth.uid == uid`:
@@ -47,34 +47,13 @@ firebase/
 - Storage blobs live under `users/{uid}/...` in the default bucket
   `syncshot-v2.firebasestorage.app`.
 
-> ⚠️ **Stale in-code comments:** `firestore.rules` and `storage.rules` headers say
-> "email-link sign-in" — that's outdated. The real flow is **phone-auth**
-> (`public/auth.html`). The `functions/src/index.ts` header still describes the
-> old `libraries/{libId}` + `pairingCodes` model too (see below).
+## Desktop sign-in
 
-## The desktop phone-auth flow (why Hosting exists)
+1. The app opens `public/auth.html` in the system browser with a local callback port and state.
+2. The hosted page uses Google sign-in, calls `mintDesktopToken`, and passes the custom token back to the app.
+3. The app validates the callback state and completes sign-in with `signInWithCustomToken`.
 
-Firebase phone-auth's reCAPTCHA rejects the Tauri app webview origin
-(`tauri://localhost` → `auth/invalid-app-credential`), so the phone + reCAPTCHA +
-OTP step can't run in the app window. Instead:
-
-1. The app opens `https://syncshot-v2.web.app/auth.html?cb_port=<port>&state=<nonce>`
-   (in an app-owned webview, or the system browser as a fallback) — see
-   `src-tauri/src/auth.rs`.
-2. `auth.html` runs phone-auth (`signInWithPhoneNumber` + invisible
-   `RecaptchaVerifier`), then calls the **`mintDesktopToken`** callable to get a
-   Firebase custom token, and redirects to
-   `http://127.0.0.1:<port>/?token=…&state=…`.
-3. The app intercepts that callback, lifts the token, and finishes with
-   `signInWithCustomToken`.
-
-**Dev reCAPTCHA bypass (deployed 2026-07-12):** `auth.html` sets
-`auth.settings.appVerificationDisabledForTesting` for an allow-listed set of
-Firebase **test phone numbers** (or `?test=1`), so those sign in with the fixed
-console code and **no captcha / no SMS**. Real numbers still get full reCAPTCHA +
-SMS. The test numbers live under Console → Authentication → Sign-in method → Phone
-→ "Phone numbers for testing" **and** in the `TEST_NUMBERS` set in `auth.html` —
-this page is public, so remove them from both before a real launch.
+The Firebase Phone provider is disabled. An existing signed-in account can connect Google to retain its UID and library.
 
 ## Cloud Functions (v2 callable, region `us-central1`)
 
@@ -154,7 +133,7 @@ npm install -g firebase-tools
 firebase login
 
 cd firebase
-# Hosting only (the phone-auth page):
+# Hosting only (the Google sign-in page):
 firebase deploy --only hosting --project syncshot-v2
 # Everything this dir owns:
 firebase deploy --only hosting,firestore:rules,firestore:indexes,storage,functions --project syncshot-v2

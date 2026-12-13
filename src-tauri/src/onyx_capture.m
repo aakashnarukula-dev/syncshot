@@ -12,6 +12,9 @@ uint32_t syncshot_onyx_pane(double *bounds) {
     dispatch_sync(dispatch_get_main_queue(), ^{
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (![app.bundleIdentifier isEqualToString:@"com.onyx.terminal"]) return;
+        NSPoint pointer = NSEvent.mouseLocation;
+        NSInteger target = [NSWindow windowNumberAtPoint:pointer belowWindowWithWindowNumber:0];
+        if (target <= 0) return;
         NSString *request = NSUUID.UUID.UUIDString;
         observer = [center addObserverForName:@"com.aakashnarukula.syncshot.onyx-pane-reply"
                                        object:request queue:NSOperationQueue.mainQueue
@@ -19,7 +22,7 @@ uint32_t syncshot_onyx_pane(double *bounds) {
             if (!acceptingReply || windowID != 0) return;
             NSDictionary *info = notification.userInfo;
             NSNumber *candidate = info[@"window"];
-            if ([candidate isKindOfClass:NSNumber.class] && candidate.unsignedIntValue != 0 &&
+            if ([candidate isKindOfClass:NSNumber.class] && candidate.integerValue == target &&
                 NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == app.processIdentifier) {
                 NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
                     kCGWindowListOptionIncludingWindow, candidate.unsignedIntValue));
@@ -35,7 +38,6 @@ uint32_t syncshot_onyx_pane(double *bounds) {
             }
             dispatch_semaphore_signal(reply);
         }];
-        NSPoint pointer = NSEvent.mouseLocation;
         [center postNotificationName:@"com.aakashnarukula.syncshot.onyx-pane-request"
                                object:request userInfo:@{
                                    @"pid": @(app.processIdentifier),
