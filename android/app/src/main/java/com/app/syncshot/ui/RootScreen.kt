@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.app.syncshot.R
 import com.app.syncshot.data.FirebaseRepo
 import com.app.syncshot.data.IncompleteScreenshotException
@@ -151,7 +152,7 @@ internal fun AppHeader(onProfile: (() -> Unit)? = null) {
     val titleStyle = MaterialTheme.typography.titleLarge
     val logoSize = with(LocalDensity.current) { titleStyle.fontSize.toDp() }
     TopAppBar(
-        title = { Text("SyncShot", style = titleStyle) },
+        title = { Text("SyncShot", style = titleStyle, fontSize = 18.sp) },
         navigationIcon = {
             Icon(
                 painterResource(R.drawable.ic_syncshot),
