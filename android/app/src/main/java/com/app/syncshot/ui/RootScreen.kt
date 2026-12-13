@@ -167,7 +167,7 @@ internal fun AppHeader(onProfile: (() -> Unit)? = null) {
         actions = {
             AppearanceButton()
             IconButton(enabled = onProfile != null, onClick = { onProfile?.invoke() }) {
-                Icon(painterResource(R.drawable.symbol_account_circle), "Profile")
+                Icon(painterResource(R.drawable.symbol_account_circle_fill1), "Profile")
             }
         },
     )
