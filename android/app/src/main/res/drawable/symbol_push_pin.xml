@@ -5,6 +5,7 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path android:fillColor="#FF000000"
-        android:pathData="M16.2,11.8 L18.2,13.8V16.075H13.15V22.05L12,23.175L10.85,22.05V16.075H5.8V13.8L7.8,11.8V4.95H6.8V2.675H17.2V4.95H16.2ZM9.025,13.8H14.975L13.925,12.75V4.95H10.075V12.75ZM12,13.8Z" />
+    <group android:translateY="0">
+        <path android:fillColor="#FF000000" android:pathData="m16 12 2 2v2h-5v6l-1 1-1-1v-6H6v-2l2-2V5H7V3h10v2h-1Zm-7.15 2h6.3L14 12.85V5h-4v7.85ZM12 14Z" />
+    </group>
 </vector>

@@ -50,7 +50,7 @@ internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -
                         enabled = enabled,
                         onClick = { onSelect(0) },
                         icon = {
-                            val icon = if (tab == 0) R.drawable.symbol_imagesmode_fill1 else R.drawable.symbol_imagesmode
+                            val icon = if (tab == 0) R.drawable.symbol_photo_library_fill1 else R.drawable.symbol_photo_library
                             Icon(painterResource(icon), contentDescription = null)
                         },
                         label = { Text("Screenshots", maxLines = 1) },
@@ -80,11 +80,11 @@ internal fun LibraryNavigation(tab: Int, onSelect: (Int) -> Unit, onUpload: () -
                         containerColor = colors.primaryContainer,
                         contentColor = colors.onPrimaryContainer,
                     ) {
-                        Icon(painterResource(R.drawable.symbol_upload), contentDescription = "Upload screenshot")
+                        Icon(painterResource(R.drawable.symbol_cloud_upload), contentDescription = "Upload screenshot")
                     }
                 } else {
                     Box(Modifier.size(56.dp).background(colors.surfaceContainerHighest, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(painterResource(R.drawable.symbol_upload), contentDescription = null,
+                        Icon(painterResource(R.drawable.symbol_cloud_upload), contentDescription = null,
                             tint = colors.onSurface.copy(alpha = 0.38f))
                     }
                 }

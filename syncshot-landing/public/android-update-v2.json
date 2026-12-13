@@ -1,7 +1,7 @@
 {
-  "versionCode": 30,
-  "versionName": "2.0.28",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.28-7b034d58d284376888d73e2e5b967d959bf08b8ad11dd1ffdd0faaf94aeab6d2.apk?alt=media",
-  "sha256": "7b034d58d284376888d73e2e5b967d959bf08b8ad11dd1ffdd0faaf94aeab6d2",
-  "notes": "Fixes the pull-to-refresh animation on Screenshots and Clipboard and adds a wavy Material 3 loader for update installation."
+  "versionCode": 31,
+  "versionName": "2.0.29",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.29-59157212a075206a0256a9eb465bdcf4914afbdcf970dab4afe7e477059bf5b9.apk?alt=media",
+  "sha256": "59157212a075206a0256a9eb465bdcf4914afbdcf970dab4afe7e477059bf5b9",
+  "notes": "Restores the original Android icons from SyncShot 2.0.26."
 }

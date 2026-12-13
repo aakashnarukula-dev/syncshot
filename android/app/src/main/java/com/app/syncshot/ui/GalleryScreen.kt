@@ -307,7 +307,7 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifi
                 onError = { if (attempt < models.size) attempt++ },
             )
         } else {
-            Icon(painterResource(R.drawable.symbol_imagesmode), description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(painterResource(R.drawable.symbol_photo_library), description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (item.pinned) {
             Box(
