@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -152,7 +153,9 @@ internal fun AppHeader(onProfile: (() -> Unit)? = null) {
     val titleStyle = MaterialTheme.typography.titleLarge
     val logoSize = with(LocalDensity.current) { titleStyle.fontSize.toDp() }
     TopAppBar(
-        title = { Text("SyncShot", style = titleStyle, fontSize = 18.sp) },
+        title = {
+            Text("SyncShot", style = titleStyle, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        },
         navigationIcon = {
             Icon(
                 painterResource(R.drawable.ic_syncshot),
