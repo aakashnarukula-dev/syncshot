@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.app.syncshot.R
 import com.app.syncshot.data.FirebaseRepo
+import com.app.syncshot.data.IncompleteScreenshotException
 import com.app.syncshot.ui.theme.AppearanceButton
 import com.app.syncshot.ui.theme.LocalThemeChoice
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +85,10 @@ fun RootScreen(owner: String, onSignedOut: () -> Unit) {
                     result.exceptionOrNull()?.let { failure ->
                         if (failure is kotlinx.coroutines.CancellationException) throw failure
                         failures++
-                        reason = (failure as? IllegalArgumentException)?.message
+                        reason = when (failure) {
+                            is IllegalArgumentException, is IncompleteScreenshotException -> failure.message
+                            else -> null
+                        }
                     }
                 }
                 val message = when {

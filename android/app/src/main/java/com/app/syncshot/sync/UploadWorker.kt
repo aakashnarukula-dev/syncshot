@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.app.syncshot.data.ImageFiles
+import com.app.syncshot.data.IncompleteScreenshotException
 import com.app.syncshot.data.FirebaseRepo
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -39,8 +40,10 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             throw cancelled
         } catch (_: IllegalArgumentException) {
             Result.failure()
+        } catch (_: IncompleteScreenshotException) {
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         } catch (_: java.io.FileNotFoundException) {
-            Result.failure()
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         } catch (_: SecurityException) {
             Result.failure()
         } catch (e: Exception) {

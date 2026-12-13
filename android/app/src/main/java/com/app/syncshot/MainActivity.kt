@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import androidx.core.content.ContextCompat
 import com.app.syncshot.data.ImageAccess
 import com.app.syncshot.data.FirebaseRepo
@@ -82,9 +85,11 @@ class MainActivity : ComponentActivity() {
                         val uid = owner
                         if (uid != null) key(uid) {
                             com.app.syncshot.ui.AccountGate { verifiedAccess ->
-                                LaunchedEffect(verifiedAccess) {
+                                LifecycleResumeEffect(verifiedAccess) {
                                     if (verifiedAccess) SyncService.start(ctx)
+                                    onPauseOrDispose { }
                                 }
+                                val lifecycle = LocalLifecycleOwner.current.lifecycle
                                 // Ask for runtime permissions only once the user is in, so
                                 // they don't clutter the sign-in (Truecaller consent) screen.
                                 RequestPermissions(onMediaPermissionGranted = { granted ->
@@ -92,7 +97,9 @@ class MainActivity : ComponentActivity() {
                                     // MediaStore observing. Starting it again lets its
                                     // onStartCommand attach the observer now that access is
                                     // available; this is a no-op when it was already attached.
-                                    if (granted && verifiedAccess) SyncService.start(ctx)
+                                    if (granted && verifiedAccess && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                        SyncService.start(ctx)
+                                    }
                                 })
                                 RootScreen(uid, onSignedOut = { owner = null })
                             }

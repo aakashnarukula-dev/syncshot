@@ -13,6 +13,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
+internal class IncompleteScreenshotException : IOException("Screenshot is not a complete, readable image.")
+
 /**
  * Canonical names for full-resolution image cache files.
  *
@@ -77,7 +79,7 @@ object ImageFiles {
             require(total <= maxBytes) { sizeError }
             output.write(buffer, 0, read)
         }
-        if (total == 0L) throw IOException("Image is empty")
+        if (total == 0L) throw IncompleteScreenshotException()
     }
 
     private val extensionByMime = mapOf(

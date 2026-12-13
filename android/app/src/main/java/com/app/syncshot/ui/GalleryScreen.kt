@@ -188,8 +188,10 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
             val info = gridState.layoutInfo
             val total = info.totalItemsCount
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && last >= total - 8
-        }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) ScreenshotPaging.loadMore() }
+            total.takeIf { total > 0 && last >= total - 8 }
+        }.distinctUntilChanged().collect { nearEndCount ->
+            if (nearEndCount != null) ScreenshotPaging.loadMore()
+        }
     }
 
     SharedTransitionLayout(Modifier.fillMaxSize()) {
@@ -645,8 +647,12 @@ private fun FullScreenViewer(
                                 scope.launch {
                                     try {
                                         FirebaseRepo.setScreenshotPinned(item, !item.pinned)
-                                    } catch (error: com.google.firebase.firestore.FirebaseFirestoreException) {
-                                        Toast.makeText(ctx, "Couldn't update pin", Toast.LENGTH_SHORT).show()
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        if (FirebaseRepo.uid == item.deviceUid) {
+                                            Toast.makeText(ctx, "Couldn't update pin", Toast.LENGTH_SHORT).show()
+                                        }
                                     } finally {
                                         updatingPin = null
                                     }
@@ -691,6 +697,7 @@ private fun FullScreenViewer(
                                 val f = withContext(Dispatchers.IO) {
                                     runCatching { ImageActions.ensureFile(ctx, item.sha256, path, item.mime) }.getOrNull()
                                 }
+                                if (FirebaseRepo.uid != item.deviceUid) return@launch
                                 if (f != null) ImageActions.share(ctx, f)
                                 else Toast.makeText(ctx, if (path == null) "Original is still uploading. Try again shortly." else "Couldn't load image", Toast.LENGTH_SHORT).show()
                             }

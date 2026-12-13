@@ -20,11 +20,11 @@ import com.google.firebase.storage.storage
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.tasks.await
 import java.io.File
 
@@ -113,7 +113,7 @@ object FirebaseRepo {
         check(uid == owner) { "Account changed during upload" }
         val size = full.length()
         require(size <= ImageFiles.MAX_UPLOAD_BYTES) { "Choose an image of 25 MB or smaller." }
-        require(size >= 12) { "Screenshot is not a complete, readable image" }
+        if (size < 12) throw IncompleteScreenshotException()
         val header = ByteArray(12)
         java.io.DataInputStream(full.inputStream()).use { it.readFully(header) }
         val type = detectImageType(header)
@@ -121,7 +121,7 @@ object FirebaseRepo {
         val prefs = Prefs(ctx)
         if (!manual && prefs.isScreenshotDeleted(uid, sha)) return
         val thumb = kotlinx.coroutines.withContext(Dispatchers.Default) { Thumbs.make(full) }
-            ?: throw IllegalArgumentException("Screenshot is not a complete, readable image")
+            ?: throw IncompleteScreenshotException()
         check(requireUid() == uid) { "Account changed during upload" }
         val dao = AppDb.get(ctx).screenshots()
         // Show the local original before access checks or Firestore round trips.
@@ -148,7 +148,7 @@ object FirebaseRepo {
             screenshots.whereEqualTo("sha256", sha).get(Source.SERVER).await().documents.map {
                 ScreenshotUploads.Existing(it.id, it.getString("status") == "full" && !it.getString("fullPath").isNullOrBlank())
             }
-        }, upload = { id -> coroutineScope {
+        }, upload = { id -> supervisorScope {
             val docRef = screenshots.document(id)
             val thumbPath = "users/$uid/screenshots/$id/thumb.webp"
             val fullPath = "users/$uid/screenshots/$id/full.${type.ext}"
@@ -267,11 +267,16 @@ object FirebaseRepo {
         }
     }
 
-    /** A screenshot listener emission plus whether it came from the local cache.
-     *  Deletes must only be reconciled from authoritative server snapshots
-     *  ([fromCache] = false) — a partial cache emission while a larger page is still
-     *  loading would otherwise look like "the collection shrank". */
-    data class ScreenshotPage(val docs: List<ScreenshotDoc>, val fromCache: Boolean)
+    /** Keep the raw result size for pagination even if a legacy row cannot be decoded. */
+    data class ScreenshotPage(
+        val docs: List<ScreenshotDoc>,
+        val serverCount: Int,
+        val fromCache: Boolean,
+        val hasPendingWrites: Boolean,
+    ) {
+        val authoritative get() = !fromCache && !hasPendingWrites
+        fun hasMore(limit: Long) = serverCount >= limit
+    }
 
     /** Realtime screenshot snapshots, newest first, capped at [limit]. The cap is
      *  paged: the grid grows it (SyncService re-subscribes) as the user scrolls,
@@ -287,7 +292,9 @@ object FirebaseRepo {
                 if (snap != null) trySend(
                     ScreenshotPage(
                         snap.documents.mapNotNull { ScreenshotDoc.from(it) },
+                        snap.size(),
                         snap.metadata.isFromCache,
+                        snap.metadata.hasPendingWrites(),
                     )
                 )
             }
@@ -299,7 +306,7 @@ object FirebaseRepo {
             .whereEqualTo("pinned", true)
             .addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
                 if (error != null) close(error)
-                if (snap != null && !snap.metadata.isFromCache) {
+                if (snap != null && !snap.metadata.isFromCache && !snap.metadata.hasPendingWrites()) {
                     trySend(snap.documents.mapNotNull { ScreenshotDoc.from(it) })
                 }
             }
@@ -313,8 +320,9 @@ object FirebaseRepo {
     }
 
     suspend fun setScreenshotPinned(item: ScreenshotEntity, pinned: Boolean) {
-        check(item.deviceUid == requireUid())
-        col("screenshots").document(item.id).update(
+        val owner = requireUid()
+        check(item.deviceUid == owner) { "Account changed while updating the screenshot" }
+        db.collection("users").document(owner).collection("screenshots").document(item.id).update(
             "pinned", pinned,
             "pinnedAt", if (pinned) FieldValue.serverTimestamp() else null,
         ).await()

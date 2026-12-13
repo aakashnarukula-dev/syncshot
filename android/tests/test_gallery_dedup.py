@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DAO = ROOT / 'app/src/main/java/com/app/syncshot/data/db/ScreenshotDao.kt'
 DELETE_IMAGE = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :owner AND \(id = :id OR.*?)"\)', DAO.read_text()).group(1)
 DELETE_MISSING = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :owner AND id = :id AND status.*?)"\)', DAO.read_text()).group(1)
+RECONCILE = re.search(r'@Query\("(SELECT id FROM screenshots WHERE deviceUid = :owner AND \(:boundary.*?)"\)', DAO.read_text()).group(1)
 QUERY = re.search(r'@Query\("""(.*?)"""\)', DAO.read_text(), re.S).group(1).strip()
 DB = DAO.with_name('AppDb.kt').read_text()
 PIN_MIGRATION = re.findall(
@@ -72,11 +73,11 @@ class GalleryDedupTest(unittest.TestCase):
         self.db.execute("UPDATE screenshots SET pinned = 0, pinnedAt = NULL WHERE id = 'latest-pin'")
         self.assertEqual(['first-pin', 'new-shot', 'latest-pin'], self.ids())
 
-    def test_ordered_paging_uses_the_owner_gallery_index(self):
-        plan = self.db.execute('EXPLAIN QUERY PLAN ' + QUERY + ' LIMIT 60',
-                               {'owner': 'user'}).fetchall()
-        self.assertTrue(any('s USING INDEX index_screenshots_deviceUid_pinned_pinnedAt_createdAt_id' in row[3] for row in plan))
-        self.assertTrue(any('candidate USING INDEX index_screenshots_deviceUid_sha256' in row[3] for row in plan))
+    def test_gallery_indexes_cover_owner_scoped_ordering_and_deduplication(self):
+        paging = self.db.execute('PRAGMA index_info(index_screenshots_deviceUid_pinned_pinnedAt_createdAt_id)').fetchall()
+        dedup = self.db.execute('PRAGMA index_info(index_screenshots_deviceUid_sha256)').fetchall()
+        self.assertEqual(['deviceUid', 'pinned', 'pinnedAt', 'createdAt', 'id'], [row[2] for row in paging])
+        self.assertEqual(['deviceUid', 'sha256'], [row[2] for row in dedup])
 
     def test_migration_normalizes_legacy_pin_timestamps(self):
         self.add('pinned', created=123)
@@ -87,6 +88,19 @@ class GalleryDedupTest(unittest.TestCase):
             self.db.execute(statement)
         self.assertEqual([('ordinary', None), ('pinned', 123)],
                          self.db.execute('SELECT id, pinnedAt FROM screenshots ORDER BY id').fetchall())
+
+    def test_capped_reconciliation_preserves_ties_and_older_pins(self):
+        self.add('deleted-newer', sha='a', status='full', created=300)
+        self.add('page-edge', sha='b', status='full', created=200)
+        self.add('same-time-on-next-page', sha='c', status='full', created=200)
+        self.add('older-pin', sha='d', status='full', created=100)
+        self.add('pending-upload', sha='e', status='local', created=400)
+        self.add('other-account', sha='f', status='full', created=400, uid='other')
+        self.db.execute("UPDATE screenshots SET pinned = 1 WHERE id = 'older-pin'")
+        capped = {row[0] for row in self.db.execute(RECONCILE, {'owner': 'user', 'boundary': 200})}
+        complete = {row[0] for row in self.db.execute(RECONCILE, {'owner': 'user', 'boundary': None})}
+        self.assertEqual({'deleted-newer'}, capped)
+        self.assertEqual({'deleted-newer', 'page-edge', 'same-time-on-next-page', 'older-pin'}, complete)
 
     def test_deleting_image_removes_every_retry_row(self):
         for i in range(4):

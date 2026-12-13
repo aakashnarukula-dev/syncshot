@@ -23,6 +23,7 @@ object AccountAccess {
         }
     }
     private val checkMutex = Mutex()
+    private val cacheLock = Any()
     @Volatile private var verified: Verified? = null
 
     private fun cachedFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "library-access"))
@@ -33,12 +34,14 @@ object AccountAccess {
         val current = verified?.takeIf { it.owner == owner }
         if (current != null) return current.expiresAt.takeIf { now < it }
         val cached = withContext(Dispatchers.IO) {
-            try {
-                DataInputStream(cachedFile(context).openRead()).use {
-                    Verified(it.readUTF(), it.readLong(), it.readLong())
+            synchronized(cacheLock) {
+                try {
+                    DataInputStream(cachedFile(context).openRead()).use {
+                        Verified(it.readUTF(), it.readLong(), it.readLong())
+                    }
+                } catch (_: IOException) {
+                    null
                 }
-            } catch (_: IOException) {
-                null
             }
         }
         if (FirebaseRepo.uid != owner) return null
@@ -49,8 +52,10 @@ object AccountAccess {
     }
 
     fun clear(context: Context) {
-        verified = null
-        cachedFile(context).delete()
+        synchronized(cacheLock) {
+            verified = null
+            cachedFile(context).delete()
+        }
     }
 
     suspend fun check(context: Context): Boolean = checkMutex.withLock {
@@ -60,7 +65,6 @@ object AccountAccess {
             return@withLock now < it.expiresAt
         }
         val data = Firebase.functions.getHttpsCallable("getAccess").call().await().getData() as? Map<*, *>
-        check(FirebaseRepo.uid == owner) { "Account changed while verifying access" }
         val expiresAt = when (data?.get("state")) {
             "licensed" -> Long.MAX_VALUE
             "expired" -> 0L
@@ -68,29 +72,34 @@ object AccountAccess {
             else -> error("Could not verify account access")
         }
         val access = Verified(owner, expiresAt, System.currentTimeMillis())
-        verified = access
+        synchronized(cacheLock) {
+            check(FirebaseRepo.uid == owner) { "Account changed while verifying access" }
+            verified = access
+        }
         withContext(Dispatchers.IO) {
-            if (FirebaseRepo.uid != owner) return@withContext
-            val file = cachedFile(context)
-            if (access.expiresAt <= access.checkedAt) {
-                file.delete()
-                return@withContext
-            }
-            try {
-                val output = file.startWrite()
-                try {
-                    DataOutputStream(output).apply {
-                        writeUTF(access.owner)
-                        writeLong(access.expiresAt)
-                        writeLong(access.checkedAt)
-                        flush()
-                    }
-                    file.finishWrite(output)
-                } catch (error: IOException) {
-                    file.failWrite(output)
+            synchronized(cacheLock) {
+                if (FirebaseRepo.uid != owner || verified !== access) return@synchronized
+                val file = cachedFile(context)
+                if (access.expiresAt <= access.checkedAt) {
+                    file.delete()
+                    return@synchronized
                 }
-            } catch (_: IOException) {
-                // The server result is still usable without the launch cache.
+                try {
+                    val output = file.startWrite()
+                    try {
+                        DataOutputStream(output).apply {
+                            writeUTF(access.owner)
+                            writeLong(access.expiresAt)
+                            writeLong(access.checkedAt)
+                            flush()
+                        }
+                        file.finishWrite(output)
+                    } catch (_: IOException) {
+                        file.failWrite(output)
+                    }
+                } catch (_: IOException) {
+                    // The server result is still usable without the launch cache.
+                }
             }
         }
         System.currentTimeMillis() < expiresAt

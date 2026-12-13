@@ -13,11 +13,13 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.room.withTransaction
 import com.app.syncshot.data.FirebaseRepo
+import com.app.syncshot.data.ImageFiles
 import com.app.syncshot.data.Prefs
 import com.app.syncshot.data.ScreenshotPaging
 import com.app.syncshot.data.ScreenshotDoc
 import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.data.db.ScreenshotEntity
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Collections
 import com.google.firebase.auth.FirebaseAuth
 
@@ -108,28 +112,34 @@ class SyncService : Service() {
                 }
             }
             var appliedDocs = emptyMap<String, ScreenshotDoc>()
+            var pinnedDocs = emptyMap<String, ScreenshotDoc>()
+            val mirrorLock = Mutex()
             var authoritative = false
             var oldestInWindow: Long? = null
             var appliedLimit = 0L
             // Keep pins beyond the current gallery page in Room. A vanished
             // pin can still be an ordinary screenshot, so resolve it by ID.
             launch {
-                var appliedPins = emptyMap<String, ScreenshotDoc>()
                 FirebaseRepo.pinnedScreenshotSnapshots(owner).retryWhen { _, _ ->
                     delay(5_000)
                     FirebaseRepo.uid == owner
                 }.collect { pins ->
                     if (FirebaseRepo.uid != owner) return@collect
                     val ids = pins.mapTo(mutableSetOf()) { it.id }
-                    val removed = dao.pinnedIds(owner).filterNot(ids::contains)
-                    val changed = pins.filter { appliedPins[it.id] != it }
-                    if (changed.isNotEmpty()) dao.upsertAll(changed.map(ScreenshotEntity::of))
-                    appliedPins = pins.associateBy { it.id }
+                    val removed = mirrorLock.withLock {
+                        val changed = pins.filter { it.id !in appliedDocs && pinnedDocs[it.id] != it }
+                        if (changed.isNotEmpty()) dao.upsertAll(changed.map(ScreenshotEntity::of))
+                        pinnedDocs = pins.associateBy { it.id }
+                        dao.pinnedIds(owner).filter { it !in ids && it !in appliedDocs }
+                    }
                     for (id in removed) {
                         try {
                             val screenshot = FirebaseRepo.getScreenshot(owner, id)
-                            if (screenshot == null) dao.deleteMissingPin(owner, id)
-                            else dao.upsertAll(listOf(ScreenshotEntity.of(screenshot)))
+                            mirrorLock.withLock {
+                                if (FirebaseRepo.uid != owner || id in appliedDocs) return@withLock
+                                if (screenshot == null) dao.deleteMissingPin(owner, id)
+                                else dao.upsertAll(listOf(ScreenshotEntity.of(screenshot)))
+                            }
                         } catch (error: com.google.firebase.firestore.FirebaseFirestoreException) {
                             android.util.Log.w("SyncShot", "Could not refresh a former pin", error)
                         }
@@ -137,7 +147,8 @@ class SyncService : Service() {
                 }
             }
             // Paging and manual refresh share one listener and one reconciliation path.
-            ScreenshotPaging.request.collectLatest { (limit, refreshId) ->
+            ScreenshotPaging.request.collectLatest { request ->
+                val limit = request.limit
                 FirebaseRepo.screenshotSnapshots(owner, limit).retryWhen { _, _ ->
                     delay(5_000)
                     FirebaseRepo.uid == owner
@@ -145,36 +156,47 @@ class SyncService : Service() {
                     if (FirebaseRepo.uid != owner) return@collect
                     val docs = page.docs
                     val current = docs.associateBy { it.id }
-                    val changed = docs.filter { appliedDocs[it.id] != it }
-                    val oldest = docs.minOfOrNull { it.createdAt }
-                    val needsReconcile = !page.fromCache &&
-                        (!authoritative || appliedLimit != limit || current.keys != appliedDocs.keys || oldest != oldestInWindow)
-                    if (changed.isNotEmpty() || needsReconcile) {
-                        db.withTransaction {
-                            if (changed.isNotEmpty()) {
-                                dao.upsertAll(changed.map(ScreenshotEntity::of))
-                                changed.filter { it.status == "full" }.forEach {
-                                    dao.removeLocalDuplicates(owner, it.sha256, it.id)
-                                }
+                    mirrorLock.withLock {
+                        val changed = docs.filter { appliedDocs[it.id] != it }
+                        val oldest = docs.minOfOrNull { it.createdAt }
+                        val canReconcile = page.authoritative && current.size == page.serverCount
+                        val needsReconcile = canReconcile &&
+                            (!authoritative || appliedLimit != limit || current.keys != appliedDocs.keys || oldest != oldestInWindow)
+                        val boundary = oldest?.takeIf { page.hasMore(limit) }
+                        // A pin can move outside Recent while its own listener's data stays unchanged.
+                        val retainedPins = if (needsReconcile && boundary != null) {
+                            pinnedDocs.values.filter { pin ->
+                                pin.id !in current && pin.createdAt <= boundary &&
+                                    appliedDocs[pin.id]?.let { !authoritative || it.pinned } == true
                             }
-                            if (needsReconcile) {
-                                if (oldest == null) {
-                                    dao.clearSynced(owner)
-                                } else {
-                                    // A full page only proves what's in its time window.
-                                    val minimum = if (docs.size < limit) Long.MIN_VALUE else oldest
-                                    val stale = dao.syncedIds(owner, minimum).filterNot(current::containsKey)
-                                    for (batch in stale.chunked(500)) dao.removeSynced(owner, batch)
+                        } else emptyList()
+                        if (changed.isNotEmpty() || retainedPins.isNotEmpty() || needsReconcile) {
+                            db.withTransaction {
+                                if (changed.isNotEmpty()) {
+                                    dao.upsertAll(changed.map(ScreenshotEntity::of))
+                                    changed.filter { it.status == "full" }.forEach {
+                                        dao.removeLocalDuplicates(owner, it.sha256, it.id)
+                                    }
+                                }
+                                if (retainedPins.isNotEmpty()) dao.upsertAll(retainedPins.map(ScreenshotEntity::of))
+                                if (needsReconcile) {
+                                    if (oldest == null) {
+                                        dao.clearSynced(owner)
+                                    } else {
+                                        // Millisecond timestamps can tie across the paging boundary.
+                                        val stale = dao.syncedIds(owner, boundary).filterNot(current::containsKey)
+                                        for (batch in stale.chunked(500)) dao.removeSynced(owner, batch)
+                                    }
                                 }
                             }
                         }
+                        appliedDocs = current
+                        authoritative = canReconcile
+                        oldestInWindow = oldest
+                        appliedLimit = limit
                     }
-                    appliedDocs = current
-                    authoritative = !page.fromCache
-                    oldestInWindow = oldest
-                    appliedLimit = limit
-                    if (page.fromCache) return@collect
-                    ScreenshotPaging.completeRefresh(refreshId)
+                    if (!page.authoritative) return@collect
+                    ScreenshotPaging.pageApplied(request, page.hasMore(limit))
                     val baseline = incomingCutoff
                     if (baseline == null) {
                         incomingCutoff = docs.maxOfOrNull { it.createdAt } ?: 0L
@@ -231,6 +253,8 @@ class SyncService : Service() {
             if (observer == null && scope.isActive) {
                 lastSeenId = latest
                 registerObserver()
+                // A screenshot can arrive between reading the watermark and registering.
+                mediaChanges.trySend(Unit)
             }
         }
     }
@@ -288,20 +312,21 @@ class SyncService : Service() {
         UploadWorker.enqueue(this, uri, owner)
         scope.launch {
             try {
-                var staged: java.io.File? = null
                 for (attempt in 0 until 4) {
-                    staged = try { com.app.syncshot.data.ImageFiles.stageUpload(this@SyncService, uri) }
-                        catch (_: java.io.IOException) { null }
-                    if (staged != null) break
-                    delay(75L * (attempt + 1))
+                    try {
+                        val image = ImageFiles.stageUpload(this@SyncService, uri)
+                        try {
+                            FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
+                        } finally {
+                            image.delete()
+                        }
+                        UploadWorker.complete(this@SyncService, uri, owner)
+                        return@launch
+                    } catch (error: IOException) {
+                        if (attempt == 3) throw error
+                        delay(75L * (attempt + 1))
+                    }
                 }
-                val image = staged ?: error("Screenshot is not readable yet")
-                try {
-                    FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
-                } finally {
-                    image.delete()
-                }
-                UploadWorker.complete(this@SyncService, uri, owner)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IllegalArgumentException) {

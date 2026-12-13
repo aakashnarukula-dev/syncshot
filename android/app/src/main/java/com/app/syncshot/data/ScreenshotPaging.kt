@@ -4,7 +4,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Shared cursor for the paged screenshot listener. The grid (UI) bumps the cap as
@@ -20,18 +19,49 @@ object ScreenshotPaging {
     private val requests = MutableStateFlow(Request())
     private val completedRefresh = MutableStateFlow(0L)
     val request = requests.asStateFlow()
+    private var waitingForPage = true
+    private var hasMore = false
+    private var nextPageRequested = false
 
     /** Pull the next page in (scrolled near the end). */
-    fun loadMore() = requests.update { it.copy(limit = it.limit + PAGE) }
+    @Synchronized
+    fun loadMore() {
+        if (waitingForPage) {
+            nextPageRequested = true
+        } else if (hasMore) {
+            waitingForPage = true
+            requests.update { it.copy(limit = it.limit + PAGE) }
+        }
+    }
 
     /** Keep the current page while waiting for a server snapshot and its Room transaction. */
     suspend fun refresh(): Boolean {
-        val id = requests.updateAndGet { it.copy(refreshId = it.refreshId + 1) }.refreshId
+        val id = synchronized(this) {
+            waitingForPage = true
+            requests.update { it.copy(refreshId = it.refreshId + 1) }
+            requests.value.refreshId
+        }
         return withTimeoutOrNull(8_000) { completedRefresh.first { it >= id } } != null
     }
 
-    fun completeRefresh(id: Long) = completedRefresh.update { maxOf(it, id) }
+    @Synchronized
+    fun pageApplied(applied: Request, more: Boolean) {
+        if (requests.value != applied) return
+        waitingForPage = false
+        hasMore = more
+        completedRefresh.update { maxOf(it, applied.refreshId) }
+        if (nextPageRequested) {
+            nextPageRequested = false
+            loadMore()
+        }
+    }
 
     /** Start a new service session from the first page. */
-    fun reset() = requests.update { it.copy(limit = PAGE) }
+    @Synchronized
+    fun reset() {
+        waitingForPage = true
+        hasMore = false
+        nextPageRequested = false
+        requests.update { Request(refreshId = it.refreshId + 1) }
+    }
 }

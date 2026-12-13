@@ -30,6 +30,7 @@ fun AccountGate(content: @Composable (verifiedAccess: Boolean) -> Unit) {
         val deadline = accessUntil ?: return@LaunchedEffect
         if (deadline == Long.MAX_VALUE) return@LaunchedEffect
         delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+        if (accessUntil != deadline) return@LaunchedEffect
         accessUntil = null
         verifiedAccess = false
         context.stopService(Intent(context, SyncService::class.java))
@@ -45,6 +46,7 @@ fun AccountGate(content: @Composable (verifiedAccess: Boolean) -> Unit) {
                 error = if (verified) null else "Your trial has ended. Lifetime access is ₹999 in India or $9 internationally. Checkout is currently a demo and does not activate access."
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
+                verifiedAccess = false
                 accessUntil = AccountAccess.cachedLibraryUntil(context)
                 error = "Could not verify your account. Check your connection and try again."
             } finally { checking = false }
