@@ -11,7 +11,7 @@ const choices = {
 export function AppearanceControl() {
   const current = useAppearance();
   return (
-    <div role="group" aria-label="Appearance" className="inline-flex w-full max-w-sm rounded-full border border-input">
+    <div role="group" aria-label="Appearance" className="inline-flex w-full rounded-full border border-input">
       {appearances.map((mode) => {
         const { label, icon } = choices[mode];
         return (

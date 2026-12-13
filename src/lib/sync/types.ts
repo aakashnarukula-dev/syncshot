@@ -44,6 +44,8 @@ export interface ScreenshotDoc {
   /** Token URL stored after full upload. Opens editor without URL lookup. */
   fullUrl?: string | null;
   status: "thumb" | "full";
+  pinned?: boolean;
+  pinnedAt?: number | null;
 }
 
 /**
@@ -56,7 +58,21 @@ export interface ClipboardDoc {
   createdAt: number | null;
   device: DeviceRef;
   pinned: boolean;
+  pinnedAt?: number | null;
   charCount: number;
+}
+
+/** Keep pins outside the history window and preserve the order of ordinary items. */
+export function mergePinnedItems<T extends {
+  id: string;
+  createdAt: number | null;
+  pinned?: boolean;
+  pinnedAt?: number | null;
+}>(recent: T[], pinned: T[]): T[] {
+  const recentIds = new Set(recent.map((item) => item.id));
+  const pins = [...recent.filter((item) => item.pinned), ...pinned.filter((item) => !recentIds.has(item.id))];
+  pins.sort((a, b) => (b.pinnedAt ?? b.createdAt ?? 0) - (a.pinnedAt ?? a.createdAt ?? 0) || b.id.localeCompare(a.id));
+  return [...pins, ...recent.filter((item) => !item.pinned)];
 }
 
 /**
@@ -72,7 +88,7 @@ export function screenshotsSignature(
 ): string {
   let sig = hasMore ? "1" : "0";
   for (const i of items) {
-    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}`;
+    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}`;
   }
   return sig;
 }
@@ -88,7 +104,7 @@ export function screenshotsSignature(
 export function clipboardSignature(items: ClipboardDoc[]): string {
   let sig = "";
   for (const i of items) {
-    sig += `|${i.id}:${i.pinned ? 1 : 0}:${i.createdAt ?? ""}`;
+    sig += `|${i.id}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}:${i.createdAt ?? ""}`;
   }
   return sig;
 }

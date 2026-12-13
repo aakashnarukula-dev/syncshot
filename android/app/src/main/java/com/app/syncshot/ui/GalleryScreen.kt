@@ -312,6 +312,15 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifi
         } else {
             Icon(painterResource(R.drawable.symbol_photo_library), description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (item.pinned) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp)
+                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.symbol_push_pin_fill1), "Pinned", Modifier.size(14.dp), tint = Color.White)
+            }
+        }
     }
 }
 
@@ -348,6 +357,7 @@ private fun FullScreenViewer(
         if (pagerState.settledPage >= items.lastIndex - 4) onNearEnd()
     }
     var confirmDelete by remember { mutableStateOf<ScreenshotEntity?>(null) }
+    var updatingPin by remember { mutableStateOf<String?>(null) }
 
     BackHandler {
         if (showDetails) showDetails = false else onClose()
@@ -366,7 +376,7 @@ private fun FullScreenViewer(
         }
     }
 
-    confirmDelete?.let { deleting -> AlertDialog(
+    confirmDelete?.let { request -> items.firstOrNull { it.id == request.id && !it.pinned } }?.let { deleting -> AlertDialog(
         onDismissRequest = { confirmDelete = null },
         title = { Text("Delete screenshot?") },
         text = { Text("Removes it from this device and every paired device. This can't be undone.") },
@@ -618,7 +628,28 @@ private fun FullScreenViewer(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 PressIcon(painterResource(R.drawable.symbol_arrow_back), "Back", onClose)
-                PressIcon(painterResource(R.drawable.symbol_info), "Screenshot details") { showDetails = true }
+                Row {
+                    current?.takeIf { it.status != "local" }?.let { item ->
+                        PressIcon(
+                            painterResource(if (item.pinned) R.drawable.symbol_push_pin_fill1 else R.drawable.symbol_push_pin),
+                            if (item.pinned) "Unpin screenshot" else "Pin screenshot",
+                        ) {
+                            if (updatingPin == null) {
+                                updatingPin = item.id
+                                scope.launch {
+                                    try {
+                                        FirebaseRepo.setScreenshotPinned(item, !item.pinned)
+                                    } catch (error: com.google.firebase.firestore.FirebaseFirestoreException) {
+                                        Toast.makeText(ctx, "Couldn't update pin", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        updatingPin = null
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PressIcon(painterResource(R.drawable.symbol_info), "Screenshot details") { showDetails = true }
+                }
             }
         }
 
@@ -665,8 +696,10 @@ private fun FullScreenViewer(
                                 writePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                             } else save(item)
                         }
-                        BottomAction(painterResource(R.drawable.symbol_delete), "Delete") {
-                            confirmDelete = current
+                        if (current != null && !current.pinned && updatingPin != current.id) {
+                            BottomAction(painterResource(R.drawable.symbol_delete), "Delete") {
+                                confirmDelete = current
+                            }
                         }
                     }
                 }

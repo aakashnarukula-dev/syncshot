@@ -3,7 +3,8 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { Check, Copy, Download, ImageOff, Link2, Loader2, Trash2 } from "lucide-react";
+import { Check, Copy, Download, ImageOff, Link2, Loader2, Pin, PinOff, Trash2 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { useSyncStore } from "@/stores/syncStore";
 import { getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
@@ -245,8 +246,15 @@ interface VirtualThumbListProps {
   onDragStateChange?: (active: boolean) => void;
 }
 
-function VirtualThumbList({ paths, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
+function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
+  const pinnedIds = useSyncStore(useShallow((state) => state.screenshots.filter((item) => item.pinned).map((item) => item.id)));
+  const paths = useMemo(() => {
+    if (pinnedIds.length === 0) return sourcePaths;
+    const ranks = new Map(pinnedIds.map((id, index) => [id, index]));
+    const rank = (path: string) => ranks.get(cloudScreenshotId(path) ?? localIds[path]) ?? pinnedIds.length;
+    return [...sourcePaths].sort((a, b) => rank(a) - rank(b));
+  }, [sourcePaths, pinnedIds, localIds]);
   const stagingById = useMemo(() => {
     const aliases = new Map<string, string>();
     for (const [local, id] of Object.entries(localIds)) if (!aliases.has(id)) aliases.set(id, local);
@@ -516,6 +524,9 @@ function iconForDrag(image: HTMLImageElement | null): string {
 export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, onEdit, onRemove, readOnly, onDragStateChange }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
+  const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
+  const pinned = useSyncStore((state) => !!pinId && state.screenshots.some((item) => item.id === pinId && item.pinned));
+  const [pinBusy, setPinBusy] = useState(false);
   // New Mac/Android uploads persist a tokenized thumbnail URL in Firestore.
   // Select only this primitive so unrelated realtime snapshots do not rerender
   // the tile. Rendering it immediately removes Firebase metadata + native IPC
@@ -545,6 +556,11 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const [isDownloading, setIsDownloading] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exitingRef = useRef(false);
+  useEffect(() => {
+    if (!pinned) return;
+    exitingRef.current = false;
+    setIsExiting(false);
+  }, [pinned]);
   const readyRef = useRef(false);
   const dragImageRef = useRef<HTMLImageElement>(null);
   const remoteFallbackRef = useRef<Promise<string | null> | null>(null);
@@ -1037,16 +1053,34 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   });
 
   const slideOutAndRemove = () => {
-    if (exitingRef.current) return;
+    if (pinned || pinBusy || exitingRef.current) return;
     exitingRef.current = true;
     setIsExiting(true);
     setTimeout(() => onRemove(path), 220);
   };
 
+  const togglePin = async (button: HTMLButtonElement) => {
+    const uid = useSyncStore.getState().uid;
+    if (!uid || !pinId || pinBusy || exitingRef.current) return;
+    const list = button.closest("[data-thumb-scroll]");
+    setPinBusy(true);
+    try {
+      const { setScreenshotPinned } = await import("@/lib/sync/screenshots");
+      if (useSyncStore.getState().uid !== uid) return;
+      const saving = setScreenshotPinned(uid, pinId, !pinned);
+      if (!pinned) list?.scrollTo({ top: 0 });
+      await saving;
+    } catch {
+      toast.error("Couldn't update pin");
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
   return (
     <div
       className={`group relative h-full w-full overflow-visible transition-all duration-200 ease-in ${
-        isExiting ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
+        isExiting && !pinned ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
       }`}
     >
       <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot" className="relative block size-full cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-white"
@@ -1204,7 +1238,25 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       {/* Tile actions are hover/focus-gated and use a SOLID scrim, not
           backdrop-blur: four always-composited blur layers per tile on a
           transparent NSWindow is pure WindowServer tax. */}
-      {!readOnly && !isUploading ? (
+      {!readOnly && !isUploading && pinId ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            void togglePin(event.currentTarget);
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          disabled={pinBusy}
+          aria-pressed={pinned}
+          aria-label={pinned ? "Unpin screenshot" : "Pin screenshot"}
+          title={pinned ? "Unpin screenshot" : "Pin screenshot"}
+          className={`absolute top-1.5 left-1.5 z-10 flex size-6 items-center justify-center rounded-full bg-neutral-900/80 text-white shadow-md transition-opacity hover:bg-blue-600/90 focus-visible:opacity-100 disabled:cursor-wait ${pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+        >
+          {pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
+        </button>
+      ) : null}
+
+      {!readOnly && !isUploading && !pinned && !pinBusy ? (
         <button
           type="button"
           onClick={(e) => {
@@ -1214,7 +1266,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           onPointerDown={(e) => e.stopPropagation()}
           aria-label="Delete"
           title="Delete"
-          className="absolute top-1.5 left-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-red-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+          className={`absolute top-1.5 ${pinId ? "left-8" : "left-1.5"} size-6 rounded-full bg-neutral-900/80 hover:bg-red-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity`}
         >
           <Trash2 className="size-3" aria-hidden="true" />
         </button>

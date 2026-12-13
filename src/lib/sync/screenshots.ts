@@ -45,6 +45,7 @@ import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
 import {
   SCREENSHOTS_PAGE_SIZE,
   imageSizeError,
+  mergePinnedItems,
   type DeviceRef,
   type ScreenshotDoc,
 } from "./types";
@@ -91,6 +92,8 @@ function mapDoc(id: string, data: DocumentData): ScreenshotDoc {
     fullPath: data.fullPath ?? null,
     fullUrl: data.fullUrl ?? null,
     status: data.status === "full" ? "full" : "thumb",
+    pinned: data.pinned === true,
+    pinnedAt: tsToMillis(data.pinnedAt),
   };
 }
 
@@ -139,6 +142,22 @@ export function subscribeScreenshots(
   let lastSize = 0;
   let growing = false;
   let unsub: (() => void) | null = null;
+  let recent: ScreenshotDoc[] | null = null;
+  let pinned: ScreenshotDoc[] = [];
+  let fromCache = true;
+  const emit = () => {
+    if (!recent) return;
+    const hasMore = lastSize >= windowSize;
+    onChange(mergePinnedItems(recent, hasMore || fromCache ? pinned : []), hasMore, fromCache);
+  };
+  const unsubPinned = onSnapshot(
+    query(screenshotsCol(uid), where("pinned", "==", true)),
+    (snap) => {
+      pinned = snap.docs.map((d) => mapDoc(d.id, d.data({ serverTimestamps: "estimate" })));
+      if (!growing) emit();
+    },
+    onError,
+  );
 
   const subscribe = () => {
     unsub?.();
@@ -153,13 +172,9 @@ export function subscribeScreenshots(
       (snap) => {
         lastSize = snap.size;
         growing = false;
-        // A full window implies more (older) docs may exist beyond it.
-        const hasMore = snap.size >= windowSize;
-        onChange(
-          snap.docs.map((d) => mapDoc(d.id, d.data())),
-          hasMore,
-          snap.metadata.fromCache,
-        );
+        recent = snap.docs.map((d) => mapDoc(d.id, { ...d.data(), pinnedAt: d.get("pinnedAt", { serverTimestamps: "estimate" }) }));
+        fromCache = snap.metadata.fromCache;
+        emit();
       },
       (err) => {
         growing = false;
@@ -174,6 +189,7 @@ export function subscribeScreenshots(
     unsubscribe: () => {
       unsub?.();
       unsub = null;
+      unsubPinned();
     },
     loadMore: () => {
       // Nothing left to fetch if the last window wasn't even full (we already
@@ -184,6 +200,11 @@ export function subscribeScreenshots(
       subscribe();
     },
   };
+}
+
+export async function setScreenshotPinned(uid: string, id: string, pinned: boolean, pinnedAt?: number | null): Promise<void> {
+  const timestamp = pinnedAt == null ? serverTimestamp() : Timestamp.fromMillis(pinnedAt);
+  await updateDoc(doc(screenshotsCol(uid), id), { pinned, pinnedAt: pinned ? timestamp : null });
 }
 
 /**

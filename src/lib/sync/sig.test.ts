@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ClipboardDoc, ScreenshotDoc } from "./types";
-import { clipboardSignature, screenshotsSignature } from "./types";
+import { clipboardSignature, mergePinnedItems, screenshotsSignature } from "./types";
 
 function makeDoc(overrides: Partial<ScreenshotDoc> = {}): ScreenshotDoc {
   return {
@@ -32,6 +32,11 @@ describe("screenshotsSignature", () => {
     expect(screenshotsSignature(a, false)).not.toBe(screenshotsSignature(b, false));
   });
 
+  it("changes when a screenshot is pinned or unpinned", () => {
+    const pinned = makeDoc({ pinned: true, pinnedAt: 2000 });
+    expect(screenshotsSignature([makeDoc()], false)).not.toBe(screenshotsSignature([pinned], false));
+  });
+
   it("changes when createdAt resolves from null to a server timestamp", () => {
     const a = [makeDoc({ createdAt: null })];
     const b = [makeDoc({ createdAt: 123 })];
@@ -46,6 +51,23 @@ describe("screenshotsSignature", () => {
     expect(screenshotsSignature(two, true)).not.toBe(
       screenshotsSignature([...two].reverse(), true),
     );
+  });
+});
+
+describe("mergePinnedItems", () => {
+  it("moves the latest pin first and keeps older pins outside the history page", () => {
+    const ordinary = makeDoc({ id: "recent", createdAt: 100 });
+    const latestPin = makeDoc({ id: "latest-pin", createdAt: 50, pinned: true, pinnedAt: 110 });
+    const olderPin = makeDoc({ id: "old-pin", createdAt: 10, pinned: true, pinnedAt: 102 });
+    expect(mergePinnedItems([ordinary, latestPin], [olderPin, latestPin]))
+      .toEqual([latestPin, olderPin, ordinary]);
+  });
+
+  it("uses an unpin from the recent page ahead of a stale pin query", () => {
+    const ordinary = makeDoc({ id: "recent", createdAt: 100 });
+    const unpinned = makeDoc({ id: "old-pin", createdAt: 50, pinned: false });
+    expect(mergePinnedItems([ordinary, unpinned], [{ ...unpinned, pinned: true }]))
+      .toEqual([ordinary, unpinned]);
   });
 });
 

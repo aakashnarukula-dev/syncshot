@@ -17,11 +17,12 @@ interface ScreenshotDao {
         WHERE s.deviceUid = :owner AND (s.sha256 = '' OR s.id = (
             SELECT candidate.id FROM screenshots AS candidate
             WHERE candidate.sha256 = s.sha256 AND candidate.deviceUid = s.deviceUid
-            ORDER BY CASE candidate.status WHEN 'full' THEN 2 WHEN 'thumb' THEN 1 ELSE 0 END DESC,
+            ORDER BY candidate.pinned DESC, CASE candidate.status WHEN 'full' THEN 2 WHEN 'thumb' THEN 1 ELSE 0 END DESC,
                 candidate.createdAt DESC, candidate.id DESC
             LIMIT 1
         ))
-        ORDER BY s.createdAt DESC, s.id DESC
+        ORDER BY s.pinned DESC, CASE WHEN s.pinned THEN COALESCE(s.pinnedAt, s.createdAt) END DESC,
+            s.createdAt DESC, s.id DESC
     """)
     fun pagingSource(owner: String): PagingSource<Int, ScreenshotEntity>
 
@@ -42,6 +43,12 @@ interface ScreenshotDao {
 
     @Query("SELECT * FROM screenshots WHERE deviceUid = :owner AND id = :id")
     suspend fun byId(owner: String, id: String): ScreenshotEntity?
+
+    @Query("SELECT id FROM screenshots WHERE deviceUid = :owner AND pinned = 1")
+    suspend fun pinnedIds(owner: String): List<String>
+
+    @Query("DELETE FROM screenshots WHERE deviceUid = :owner AND id = :id AND pinned = 1")
+    suspend fun deleteMissingPin(owner: String, id: String)
 
     @Query("DELETE FROM screenshots WHERE deviceUid = :owner AND id = :id AND status = 'local' AND (thumbPath IS NULL OR thumbPath = '') AND (fullPath IS NULL OR fullPath = '')")
     suspend fun deleteMissingLocal(owner: String, id: String)

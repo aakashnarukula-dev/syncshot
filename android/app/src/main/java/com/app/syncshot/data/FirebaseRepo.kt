@@ -222,10 +222,12 @@ object FirebaseRepo {
      *  doc is what stops every device's listener from re-syncing the shot. */
     suspend fun deleteScreenshot(ctx: Context, item: ScreenshotEntity) {
         val uid = requireUid()
+        require(item.deviceUid == uid && !item.pinned)
         screenshotUploads.withImage(uid, item.sha256) {
             val screenshots = db.collection("users").document(uid).collection("screenshots")
             val copies = if (item.sha256.isBlank()) emptyList() else
                 screenshots.whereEqualTo("sha256", item.sha256).get(Source.SERVER).await().documents
+            check(copies.none { it.getBoolean("pinned") == true }) { "Unpin the screenshot before deleting it" }
             val pathsById = copies.associate { doc ->
                 doc.id to listOfNotNull(doc.getString("thumbPath"), doc.getString("fullPath"))
             }.toMutableMap()
@@ -268,6 +270,32 @@ object FirebaseRepo {
                 )
             }
         awaitClose { reg.remove() }
+    }
+
+    fun pinnedScreenshotSnapshots(owner: String): Flow<List<ScreenshotDoc>> = callbackFlow {
+        val reg = db.collection("users").document(owner).collection("screenshots")
+            .whereEqualTo("pinned", true)
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
+                if (error != null) close(error)
+                if (snap != null && !snap.metadata.isFromCache) {
+                    trySend(snap.documents.mapNotNull { ScreenshotDoc.from(it) })
+                }
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun getScreenshot(owner: String, id: String): ScreenshotDoc? {
+        val snapshot = db.collection("users").document(owner).collection("screenshots")
+            .document(id).get(Source.SERVER).await()
+        return ScreenshotDoc.from(snapshot)
+    }
+
+    suspend fun setScreenshotPinned(item: ScreenshotEntity, pinned: Boolean) {
+        check(item.deviceUid == requireUid())
+        col("screenshots").document(item.id).update(
+            "pinned", pinned,
+            "pinnedAt", if (pinned) FieldValue.serverTimestamp() else null,
+        ).await()
     }
 
     // --- Devices (Profile / per-device revocation) ----------------------------
@@ -349,11 +377,25 @@ object FirebaseRepo {
     } == true
 
     fun clipboardSnapshots(): Flow<List<ClipItem>> = callbackFlow {
+        var recent = emptyList<ClipItem>()
+        var pins = emptyList<ClipItem>()
         val reg = clipboardQuery()
             .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
-                if (snap != null) trySend(snap.documents.mapNotNull { ClipItem.from(it) })
+                if (snap != null) {
+                    recent = snap.documents.mapNotNull { ClipItem.from(it) }
+                    trySend((recent + pins).distinctBy { it.id })
+                }
             }
-        awaitClose { reg.remove() }
+        val pinned = col("clipboard").whereEqualTo("pinned", true).addSnapshotListener { snap, _ ->
+            if (snap != null) {
+                pins = snap.documents.mapNotNull { ClipItem.from(it) }
+                trySend((recent + pins).distinctBy { it.id })
+            }
+        }
+        awaitClose {
+            reg.remove()
+            pinned.remove()
+        }
     }
 
     /** Best-effort: store this device's FCM token + heartbeat on its device doc so
@@ -373,7 +415,10 @@ object FirebaseRepo {
     }
 
     suspend fun setClipPinned(id: String, pinned: Boolean) {
-        col("clipboard").document(id).update("pinned", pinned).await()
+        col("clipboard").document(id).update(
+            "pinned", pinned,
+            "pinnedAt", if (pinned) FieldValue.serverTimestamp() else null,
+        ).await()
     }
 
     suspend fun deleteClip(id: String) {

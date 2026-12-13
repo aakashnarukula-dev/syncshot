@@ -185,13 +185,13 @@ function handleScreenshots(
   }
 }
 
-function handleClipboard(items: ClipboardDoc[]): void {
+function handleClipboard(items: ClipboardDoc[], recentHash: string | null): void {
   const sig = clipboardSignature(items);
   if (sig !== lastClipboardSig) {
     lastClipboardSig = sig;
     store().setClipboard(items);
   }
-  recentClipHash = items[0]?.hash ?? null;
+  recentClipHash = recentHash;
 }
 
 function stopListeners(): void {

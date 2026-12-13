@@ -20,6 +20,8 @@ data class ScreenshotDoc(
     val thumbPath: String?,
     val fullPath: String?,
     val status: String,
+    val pinned: Boolean = false,
+    val pinnedAt: Long? = null,
 ) {
     companion object {
         /** Uses ESTIMATE for the server timestamp so optimistic local writes sort
@@ -44,6 +46,8 @@ data class ScreenshotDoc(
                 thumbPath = doc.getString("thumbPath"),
                 fullPath = doc.getString("fullPath"),
                 status = doc.getString("status") ?: "thumb",
+                pinned = doc.getBoolean("pinned") ?: false,
+                pinnedAt = doc.getDate("pinnedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.time,
             )
         }
     }
@@ -84,6 +88,7 @@ data class ClipItem(
     val deviceName: String,
     val pinned: Boolean,
     val charCount: Int,
+    val pinnedAt: Long? = null,
 ) {
     companion object {
         fun from(doc: DocumentSnapshot): ClipItem? {
@@ -99,6 +104,7 @@ data class ClipItem(
                 deviceName = device["name"] as? String ?: "",
                 pinned = doc.getBoolean("pinned") ?: false,
                 charCount = (doc.getLong("charCount") ?: text.length.toLong()).toInt(),
+                pinnedAt = doc.getDate("pinnedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.time,
             )
         }
     }

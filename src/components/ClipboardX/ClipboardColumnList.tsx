@@ -89,11 +89,14 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
     }
   };
 
-  const togglePin = async () => {
+  const togglePin = async (button: HTMLButtonElement) => {
     if (busy || !uid) return;
+    const list = button.closest("[data-thumb-scroll]");
     setBusy(true);
     try {
-      await setClipboardPinned(uid, entry.id, !entry.pinned);
+      const saving = setClipboardPinned(uid, entry.id, !entry.pinned);
+      if (!entry.pinned) list?.scrollTo({ top: 0 });
+      await saving;
     } catch (err) {
       toast.error("Couldn't update pin", {
         description: err instanceof Error ? err.message : String(err),
@@ -104,7 +107,7 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
   };
 
   const remove = async () => {
-    if (!uid) return;
+    if (!uid || busy || entry.pinned) return;
     try {
       await deleteClipboardEntry(uid, entry.id);
     } catch (err) {
@@ -144,10 +147,11 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
 
       {/* Solid scrim, not backdrop-blur: two always-composited blur layers per
           card on the transparent NSWindow were pure WindowServer tax. */}
-      <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className={cn("absolute top-1.5 right-1.5 flex items-center gap-0.5 transition-opacity", !entry.pinned && "opacity-0 group-hover:opacity-100 focus-within:opacity-100")}>
         <button
           type="button"
-          onClick={togglePin}
+          onClick={(event) => void togglePin(event.currentTarget)}
+          disabled={busy}
           aria-label={entry.pinned ? "Unpin entry" : "Pin entry"}
           aria-pressed={entry.pinned}
           className={cn(
@@ -161,14 +165,14 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
             <Pin className="size-3" aria-hidden="true" />
           )}
         </button>
-        <button
+        {!entry.pinned && !busy && <button
           type="button"
           onClick={remove}
           aria-label="Delete entry"
           className="flex size-5 items-center justify-center rounded bg-secondary text-secondary-foreground hover:bg-destructive hover:text-destructive-foreground cursor-pointer"
         >
           <Trash2 className="size-3" aria-hidden="true" />
-        </button>
+        </button>}
       </div>
     </li>
   );

@@ -63,8 +63,11 @@ fun ClipboardScreen(embedded: Boolean = false) {
         else flowOf(emptyList<ClipItem>())
     }
     val clips by clipsFlow.collectAsState(initial = emptyList())
-    // Pinned first, then newest.
-    val sorted = remember(clips) { clips.sortedWith(compareByDescending<ClipItem> { it.pinned }.thenByDescending { it.createdAt }) }
+    val sorted = remember(clips) {
+        clips.sortedWith(compareByDescending<ClipItem> { it.pinned }
+            .thenByDescending { if (it.pinned) it.pinnedAt ?: it.createdAt else it.createdAt }
+            .thenByDescending { it.id })
+    }
 
     fun recopy(item: ClipItem) {
         ctx.getSystemService(ClipboardManager::class.java)
@@ -187,8 +190,10 @@ private fun ClipRow(item: ClipItem, onCopy: () -> Unit, onPin: () -> Unit, onDel
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onDelete) {
-                Icon(painterResource(R.drawable.symbol_delete), "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!item.pinned) {
+                IconButton(onClick = onDelete) {
+                    Icon(painterResource(R.drawable.symbol_delete), "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

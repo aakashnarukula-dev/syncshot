@@ -991,8 +991,8 @@ pub(crate) async fn open_preferences_window(app: tauri::AppHandle) -> tauri::Res
 
             let builder = WebviewWindowBuilder::new(&app, "preferences", url)
                 .title("SyncShot Preferences")
-                .inner_size(980.0, 540.0)
-                .min_inner_size(680.0, 480.0)
+                .inner_size(560.0, 740.0)
+                .min_inner_size(400.0, 480.0)
                 .center()
                 .visible(false)
                 .accept_first_mouse(true)

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import com.app.syncshot.data.ImageFiles
 import com.app.syncshot.data.db.AppDb
@@ -21,6 +22,34 @@ import java.util.UUID
 
 class GalleryInteractionTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun pinnedScreenshotAppearsFirstAndProtectsTheDeleteAction() {
+        val ctx = ui.activity
+        val owner = "pin-test-${UUID.randomUUID()}"
+        val dao = AppDb.get(ctx).screenshots()
+        val older = ScreenshotEntity("older", "older", 1, owner, "Pinned capture", "android",
+            16, 16, 0, "image/png", null, null, "full", pinned = true, pinnedAt = 5)
+        val newer = older.copy(id = "newer", sha256 = "newer", createdAt = 2,
+            deviceName = "Recent capture", pinned = false, pinnedAt = null)
+        val tiles = hasContentDescription("capture", substring = true)
+        try {
+            runBlocking { dao.upsertAll(listOf(newer, older)) }
+            ui.setContent { SsxTheme { RootScreen(owner, onSignedOut = {}) } }
+            ui.waitUntil(15000) { ui.onAllNodes(tiles).fetchSemanticsNodes().size == 2 }
+            ui.onAllNodes(tiles).onFirst().performClick()
+            ui.onNodeWithContentDescription("Unpin screenshot").assertIsDisplayed()
+            ui.onNodeWithText("Delete").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Back").performClick()
+            ui.onNodeWithContentDescription("Recent capture", substring = true).performClick()
+            ui.onNodeWithContentDescription("Pin screenshot").assertIsDisplayed()
+            ui.onNodeWithText("Delete").assertIsDisplayed()
+        } finally {
+            runBlocking {
+                dao.deleteImage(owner, older.sha256, older.id)
+                dao.deleteImage(owner, newer.sha256, newer.id)
+            }
+        }
+    }
 
     @Test fun localOriginalOpensSavesAndReturnsToGallery() {
         val ctx = ui.activity

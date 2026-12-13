@@ -105,6 +105,28 @@ class SyncService : Service() {
             }
             var appliedPage: FirebaseRepo.ScreenshotPage? = null
             var appliedLimit = 0L
+            // Keep pins beyond the current gallery page in Room. A vanished
+            // pin can still be an ordinary screenshot, so resolve it by ID.
+            launch {
+                FirebaseRepo.pinnedScreenshotSnapshots(owner).retryWhen { _, _ ->
+                    delay(5_000)
+                    FirebaseRepo.uid == owner
+                }.collect { pins ->
+                    if (FirebaseRepo.uid != owner) return@collect
+                    val ids = pins.mapTo(mutableSetOf()) { it.id }
+                    val removed = dao.pinnedIds(owner).filterNot(ids::contains)
+                    dao.upsertAll(pins.map(ScreenshotEntity::of))
+                    for (id in removed) {
+                        try {
+                            val screenshot = FirebaseRepo.getScreenshot(owner, id)
+                            if (screenshot == null) dao.deleteMissingPin(owner, id)
+                            else dao.upsertAll(listOf(ScreenshotEntity.of(screenshot)))
+                        } catch (error: com.google.firebase.firestore.FirebaseFirestoreException) {
+                            android.util.Log.w("SyncShot", "Could not refresh a former pin", error)
+                        }
+                    }
+                }
+            }
             // Paging and manual refresh share one listener and one reconciliation path.
             ScreenshotPaging.request.collectLatest { (limit, refreshId) ->
                 FirebaseRepo.screenshotSnapshots(owner, limit).retryWhen { _, _ ->

@@ -24,7 +24,7 @@ export function ClipboardPanel({ paired, uid, onOpenPairing }: ClipboardPanelPro
       ? entries.filter((e) => e.text.toLowerCase().includes(q))
       : entries;
     // Pinned first, otherwise preserve the createdAt-desc order from Firestore.
-    return [...matched].sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    return matched;
   }, [entries, search]);
 
   return (

@@ -1,5 +1,6 @@
 package com.app.syncshot.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import com.app.syncshot.data.ScreenshotDoc
@@ -21,6 +22,8 @@ data class ScreenshotEntity(
     val thumbPath: String?,
     val fullPath: String?,
     val status: String,
+    @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
+    val pinnedAt: Long? = null,
 ) {
     companion object {
         fun of(d: ScreenshotDoc) = ScreenshotEntity(
@@ -37,6 +40,8 @@ data class ScreenshotEntity(
             thumbPath = d.thumbPath,
             fullPath = d.fullPath,
             status = d.status,
+            pinned = d.pinned,
+            pinnedAt = d.pinnedAt,
         )
     }
 }

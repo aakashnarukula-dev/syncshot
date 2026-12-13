@@ -5,18 +5,7 @@ import { Keyboard, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 
-export interface KeyboardShortcut {
-  id: string;
-  action: string;
-  shortcut: string;
-  enabled: boolean;
-}
-
-const DEFAULT_SHORTCUTS: KeyboardShortcut[] = [
-  { id: "region", action: "Capture Region", shortcut: "CommandOrControl+Shift+2", enabled: true },
-  { id: "fullscreen", action: "Capture Screen", shortcut: "CommandOrControl+Shift+F", enabled: false },
-  { id: "window", action: "Capture Window", shortcut: "CommandOrControl+Shift+D", enabled: false },
-];
+import { DEFAULT_SHORTCUTS, withDefaultShortcuts, type KeyboardShortcut } from "@/lib/keyboardShortcuts";
 
 function formatShortcut(shortcut: string): string {
   return shortcut
@@ -89,16 +78,7 @@ export function KeyboardShortcutManager() {
       try {
         const store = await Store.load("settings.json");
         const saved = await store.get<KeyboardShortcut[]>("keyboardShortcuts");
-        if (saved && saved.length > 0) {
-          // Merge saved shortcuts with defaults, preserving all saved values
-          // Only add missing default shortcuts that don't exist in saved
-          const savedIds = new Set(saved.map((s) => s.id));
-          const missingDefaults = DEFAULT_SHORTCUTS.filter((d) => !savedIds.has(d.id));
-          const mergedShortcuts = [...saved, ...missingDefaults];
-          setShortcuts(mergedShortcuts);
-        } else {
-          setShortcuts(DEFAULT_SHORTCUTS);
-        }
+        setShortcuts(withDefaultShortcuts(saved));
       } catch (err) {
         console.error("Failed to load shortcuts:", err);
         setShortcuts(DEFAULT_SHORTCUTS);
@@ -239,7 +219,7 @@ export function KeyboardShortcutManager() {
 
       <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
         {shortcuts.map((shortcut) => (
-          <li key={shortcut.id} className="flex min-h-16 items-center gap-3 px-4 py-2">
+          <li key={shortcut.id} className="flex min-h-14 items-center gap-3 px-4 py-2">
             {editingId === shortcut.id && isRecording ? (
               <>
                 <button type="button" ref={recordingRef}

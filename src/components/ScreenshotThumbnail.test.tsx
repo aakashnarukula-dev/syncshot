@@ -31,6 +31,9 @@ vi.mock("@/lib/sync/screenshots", () => ({
 }));
 
 import { ScreenshotThumbnail, ThumbnailItem } from "./ScreenshotThumbnail";
+import { cloudScreenshotPath } from "@/lib/sync/order";
+import { useSyncStore } from "@/stores/syncStore";
+import type { ScreenshotDoc } from "@/lib/sync/types";
 
 const columnProps = {
   paths: [] as string[],
@@ -133,6 +136,28 @@ describe("ThumbnailItem", () => {
     startDragMock.mockClear();
     prepareDragMock.mockClear();
     releaseDragMock.mockClear();
+  });
+
+  it("removes Delete while a screenshot is pinned and restores it after unpinning", () => {
+    const item: ScreenshotDoc = {
+      id: "pinned-shot", sha256: "abc", createdAt: 1000,
+      device: { uid: "test", deviceId: "mac", name: "Mac", platform: "mac" },
+      width: 10, height: 10, bytes: 123, mime: "image/png", thumbPath: "",
+      fullPath: null, status: "thumb", pinned: true,
+    };
+    const previous = useSyncStore.getState().screenshots;
+    useSyncStore.setState({ screenshots: [item] });
+    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)} onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    try {
+      expect(view.getByRole("button", { name: "Unpin screenshot" })).toBeTruthy();
+      expect(view.queryByRole("button", { name: /^Delete$/ })).toBeNull();
+      act(() => useSyncStore.setState({ screenshots: [{ ...item, pinned: false }] }));
+      expect(view.getByRole("button", { name: "Pin screenshot" })).toBeTruthy();
+      expect(view.getByRole("button", { name: /^Delete$/ })).toBeTruthy();
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ screenshots: previous });
+    }
   });
 
   it("drags a newly visible tile on its first press, before its preview exists", async () => {

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { Store } from "@tauri-apps/plugin-store";
-import type { KeyboardShortcut } from "./components/preferences/KeyboardShortcutManager";
+import { DEFAULT_SHORTCUTS, withDefaultShortcuts, type KeyboardShortcut } from "@/lib/keyboardShortcuts";
 import { toast } from "sonner";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -159,12 +159,6 @@ function LoadingFallback() {
     </div>
   );
 }
-
-const DEFAULT_SHORTCUTS: KeyboardShortcut[] = [
-  { id: "region", action: "Capture Region", shortcut: "CommandOrControl+Shift+2", enabled: true },
-  { id: "fullscreen", action: "Capture Screen", shortcut: "CommandOrControl+Shift+F", enabled: false },
-  { id: "window", action: "Capture Window", shortcut: "CommandOrControl+Shift+D", enabled: false },
-];
 
 // AppKit places and centers the rail in the same coordinate space it uses
 // when the pointer moves displays or the Dock changes the usable bounds.
@@ -695,11 +689,7 @@ function MainApp() {
   // Initial app setup
   useEffect(() => {
     const listeners = nativeListeners();
-    const applyShortcuts = (saved?: KeyboardShortcut[]) => {
-      const shortcuts = saved ?? [];
-      const ids = new Set(shortcuts.map(({ id }) => id));
-      setShortcuts([...shortcuts, ...DEFAULT_SHORTCUTS.filter(({ id }) => !ids.has(id))]);
-    };
+    const applyShortcuts = (saved?: KeyboardShortcut[]) => setShortcuts(withDefaultShortcuts(saved));
     const initializeApp = async () => {
       const [desktopRes, rootRes] = await Promise.allSettled([
         invoke<string>("get_desktop_directory"),
@@ -1135,7 +1125,7 @@ function MainApp() {
               const { uid } = useSyncStore.getState();
               if (uid !== owner) throw new Error("Account changed during save");
               if (uid) {
-                const [{ deleteScreenshotByPath, findDocForCachePath, publishScreenshotReplacement, waitForScreenshotPublish }, { getDevice }] = await Promise.all([
+                const [{ deleteScreenshotByPath, findDocForCachePath, publishScreenshotReplacement, setScreenshotPinned, waitForScreenshotPublish }, { getDevice }] = await Promise.all([
                   import("@/lib/sync/screenshots"),
                   import("@/lib/sync/engine"),
                 ]);
@@ -1146,9 +1136,13 @@ function MainApp() {
                 const result = await publishScreenshotReplacement(uid, device, newPath);
                 await uploadsRef.current.get(originalPath);
                 await waitForScreenshotPublish(originalPath);
+                const original = originalPath ? findDocForCachePath(originalPath) : null;
                 const originalDocId = originalPath
-                  ? findDocForCachePath(originalPath)?.id ?? cloudScreenshotId(originalPath) ?? useSyncStore.getState().localCaptureDocIds[originalPath]
+                  ? original?.id ?? cloudScreenshotId(originalPath) ?? useSyncStore.getState().localCaptureDocIds[originalPath]
                   : null;
+                if (original?.pinned && result && result.docId !== originalDocId) {
+                  await setScreenshotPinned(uid, result.docId, true, original.pinnedAt ?? original.createdAt);
+                }
                 if (result?.docId === originalDocId) {
                   // An unchanged export reuses the old cloud object.
                   pendingRemovalPathsRef.current.delete(originalPath);
@@ -1401,6 +1395,9 @@ function MainApp() {
   }, [openPairing, saveDir]);
 
   const handleThumbnailItemRemove = useCallback(async (path: string) => {
+    const { screenshots, localCaptureDocIds } = useSyncStore.getState();
+    const id = cloudScreenshotId(path) ?? localCaptureDocIds[path];
+    if (screenshots.some((item) => item.id === id && item.pinned)) return;
     if (!isManagedScreenshotPath(path, saveDir, captureOutboxRef.current)) {
       toast.info("Desktop screenshots are shown read-only");
       return;

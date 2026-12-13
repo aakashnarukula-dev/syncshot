@@ -134,7 +134,7 @@ export function ClipboardEntry({ uid, entry }: ClipboardEntryProps) {
           )}
         </button>
 
-        <AlertDialog>
+        {!entry.pinned && <AlertDialog>
           <AlertDialogTrigger asChild>
             <button
               type="button"
@@ -161,7 +161,7 @@ export function ClipboardEntry({ uid, entry }: ClipboardEntryProps) {
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
-        </AlertDialog>
+        </AlertDialog>}
       </div>
     </li>
   );

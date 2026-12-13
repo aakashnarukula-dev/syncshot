@@ -30,41 +30,39 @@ export function PreferencesPage() {
   }
 
   return (
-    <main className="min-h-0 flex-1 overflow-y-auto px-6 py-6 font-sans md:px-8">
-      <h1 className="mb-6 text-3xl font-medium text-balance">Preferences</h1>
+    <main className="min-h-0 flex-1 overflow-y-auto px-6 py-5 font-sans">
+      <h1 className="mb-5 text-3xl font-medium">Preferences</h1>
 
-      <div className="grid items-start gap-4 md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
-        <div className="grid min-w-0 gap-4">
-          <Section title="Appearance" icon={SunMoon} id="appearance">
-            <AppearanceControl />
-          </Section>
-
-          {account && (
-            <Section title="Account" icon={CircleUserRound} id="account">
-              <div className="flex items-center justify-between gap-3">
-                <p className="min-w-0 break-all text-sm text-muted-foreground">{account.email ?? account.phoneNumber ?? "Signed in"}</p>
-                <Button type="button" variant="outline" size="sm" onClick={handleLogout} disabled={loggingOut}>
-                  {loggingOut ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <LogOut className="size-4" aria-hidden="true" />}
-                  Log out
-                </Button>
-              </div>
-              {!hasGoogleProvider(account) && (
-                <Button type="button" variant="secondary" size="sm" onClick={async () => {
-                  try {
-                    setAccount(await startBrowserSignIn());
-                    toast.success("Google account connected");
-                  } catch (error) {
-                    toast.error(error instanceof Error ? error.message : "Could not connect Google");
-                  }
-                }}>
-                  Connect Google account
-                </Button>
-              )}
-            </Section>
-          )}
-        </div>
+      <div className="flex flex-col gap-4">
+        <Section title="Appearance" icon={SunMoon} id="appearance">
+          <AppearanceControl />
+        </Section>
 
         <KeyboardShortcutManager />
+
+        {account && (
+          <Section title="Account" icon={CircleUserRound} id="account">
+            <div className="flex items-center justify-between gap-3">
+              <p className="min-w-0 break-all text-sm text-muted-foreground">{account.email ?? account.phoneNumber ?? "Signed in"}</p>
+              <Button type="button" variant="outline" size="sm" onClick={handleLogout} disabled={loggingOut}>
+                {loggingOut ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <LogOut className="size-4" aria-hidden="true" />}
+                Log out
+              </Button>
+            </div>
+            {!hasGoogleProvider(account) && (
+              <Button type="button" variant="secondary" size="sm" onClick={async () => {
+                try {
+                  setAccount(await startBrowserSignIn());
+                  toast.success("Google account connected");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not connect Google");
+                }
+              }}>
+                Connect Google account
+              </Button>
+            )}
+          </Section>
+        )}
       </div>
     </main>
   );

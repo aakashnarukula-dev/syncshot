@@ -19,6 +19,7 @@ import {
   query,
   serverTimestamp,
   updateDoc,
+  where,
   Timestamp,
   type DocumentData,
 } from "firebase/firestore";
@@ -27,6 +28,7 @@ import { sha256Text } from "./hash";
 import {
   CLIPBOARD_LIMIT,
   CLIPBOARD_MAX_BYTES,
+  mergePinnedItems,
   type ClipboardDoc,
   type DeviceRef,
 } from "./types";
@@ -68,6 +70,7 @@ function mapDoc(id: string, data: DocumentData): ClipboardDoc {
     createdAt: tsToMillis(data.createdAt),
     device: (data.device ?? { uid: "", name: "", platform: "mac" }) as DeviceRef,
     pinned: data.pinned === true,
+    pinnedAt: tsToMillis(data.pinnedAt),
     charCount: data.charCount ?? (data.text ? String(data.text).length : 0),
   };
 }
@@ -78,7 +81,7 @@ function mapDoc(id: string, data: DocumentData): ClipboardDoc {
  */
 export function subscribeClipboard(
   uid: string,
-  onChange: (items: ClipboardDoc[]) => void,
+  onChange: (items: ClipboardDoc[], recentHash: string | null) => void,
   onError?: (err: Error) => void,
 ): () => void {
   const q = query(
@@ -86,11 +89,29 @@ export function subscribeClipboard(
     orderBy("createdAt", "desc"),
     limit(CLIPBOARD_LIMIT),
   );
-  return onSnapshot(
+  let recent: ClipboardDoc[] = [];
+  let pinned: ClipboardDoc[] = [];
+  const emit = () => onChange(mergePinnedItems(recent, pinned), recent[0]?.hash ?? null);
+  const unsubscribeRecent = onSnapshot(
     q,
-    (snap) => onChange(snap.docs.map((d) => mapDoc(d.id, d.data()))),
-    (err) => onError?.(err),
+    (snap) => {
+      recent = snap.docs.map((d) => mapDoc(d.id, { ...d.data(), pinnedAt: d.get("pinnedAt", { serverTimestamps: "estimate" }) }));
+      emit();
+    },
+    onError,
   );
+  const unsubscribePinned = onSnapshot(
+    query(clipboardCol(uid), where("pinned", "==", true)),
+    (snap) => {
+      pinned = snap.docs.map((d) => mapDoc(d.id, d.data({ serverTimestamps: "estimate" })));
+      emit();
+    },
+    onError,
+  );
+  return () => {
+    unsubscribeRecent();
+    unsubscribePinned();
+  };
 }
 
 /**
@@ -142,7 +163,7 @@ export async function setClipboardPinned(
   id: string,
   pinned: boolean,
 ): Promise<void> {
-  await updateDoc(doc(clipboardCol(uid), id), { pinned });
+  await updateDoc(doc(clipboardCol(uid), id), { pinned, pinnedAt: pinned ? serverTimestamp() : null });
 }
 
 /** Delete a clipboard entry. */

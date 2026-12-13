@@ -10,12 +10,17 @@ DELETE_IMAGE = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :
 DELETE_MISSING = re.search(r'@Query\("(DELETE FROM screenshots WHERE deviceUid = :owner AND id = :id AND status.*?)"\)', DAO.read_text()).group(1)
 QUERY = re.search(r'@Query\("""(.*?)"""\)', DAO.read_text(), re.S).group(1).strip()
 DB = DAO.with_name('AppDb.kt').read_text()
+PIN_MIGRATION = re.findall(
+    r'db.execSQL\("(ALTER TABLE screenshots ADD COLUMN.*?)"\)', DB
+)
 
 
 class GalleryDedupTest(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
         self.db.execute('CREATE TABLE screenshots (id TEXT, sha256 TEXT, deviceUid TEXT, createdAt INTEGER, status TEXT, thumbPath TEXT, fullPath TEXT, PRIMARY KEY(deviceUid, id))')
+        for statement in PIN_MIGRATION:
+            self.db.execute(statement)
 
     def tearDown(self):
         self.db.close()
@@ -51,6 +56,16 @@ class GalleryDedupTest(unittest.TestCase):
         self.add('older', sha='different', created=100)
         self.assertEqual(['dup3'], self.ids(' LIMIT 1 OFFSET 0'))
         self.assertEqual(['older'], self.ids(' LIMIT 1 OFFSET 1'))
+
+    def test_pins_sort_first_by_pin_time_and_unpin_returns_to_creation_order(self):
+        self.add('new-shot', sha='a', status='full', created=300)
+        self.add('first-pin', sha='b', status='full', created=200)
+        self.add('latest-pin', sha='c', status='full', created=100)
+        self.db.execute("UPDATE screenshots SET pinned = 1, pinnedAt = 400 WHERE id = 'first-pin'")
+        self.db.execute("UPDATE screenshots SET pinned = 1, pinnedAt = 500 WHERE id = 'latest-pin'")
+        self.assertEqual(['latest-pin', 'first-pin', 'new-shot'], self.ids())
+        self.db.execute("UPDATE screenshots SET pinned = 0, pinnedAt = NULL WHERE id = 'latest-pin'")
+        self.assertEqual(['first-pin', 'new-shot', 'latest-pin'], self.ids())
 
     def test_deleting_image_removes_every_retry_row(self):
         for i in range(4):
@@ -103,6 +118,9 @@ class GalleryDedupTest(unittest.TestCase):
             self.assertEqual(row, existing.execute(f'SELECT {columns} FROM screenshots').fetchone())
             existing.execute("INSERT INTO screenshots SELECT id, sha256, createdAt, 'bob', deviceName, platform, width, height, bytes, mime, thumbPath, fullPath, status FROM screenshots")
             self.assertEqual(2, existing.execute('SELECT COUNT(*) FROM screenshots').fetchone()[0])
+            for statement in PIN_MIGRATION:
+                existing.execute(statement)
+            self.assertEqual([(0, None), (0, None)], existing.execute('SELECT pinned, pinnedAt FROM screenshots').fetchall())
 
 
 if __name__ == '__main__':
