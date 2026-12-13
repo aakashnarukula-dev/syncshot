@@ -1,7 +1,7 @@
 {
-  "versionCode": 29,
-  "versionName": "2.0.27",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.27-ee8891999f2f38c91949a320b50e87ff1fa8fd2c31479dc1883cb56a09081c2c.apk?alt=media",
-  "sha256": "ee8891999f2f38c91949a320b50e87ff1fa8fd2c31479dc1883cb56a09081c2c",
-  "notes": "Refreshes Android navigation, profile, appearance, and screenshot actions with rounded Material Symbols."
+  "versionCode": 30,
+  "versionName": "2.0.28",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.28-7b034d58d284376888d73e2e5b967d959bf08b8ad11dd1ffdd0faaf94aeab6d2.apk?alt=media",
+  "sha256": "7b034d58d284376888d73e2e5b967d959bf08b8ad11dd1ffdd0faaf94aeab6d2",
+  "notes": "Fixes the pull-to-refresh animation on Screenshots and Clipboard and adds a wavy Material 3 loader for update installation."
 }

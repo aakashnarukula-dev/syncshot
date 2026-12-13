@@ -66,14 +66,14 @@ internal fun UpdateBannerContent(
                 is UpdateState.Confirming -> Button(onClick = onConfirm) { Text("Continue") }
                 is UpdateState.Error -> Button(onClick = if (state.release == null) onCheck else onInstall) { Text("Retry") }
                 is UpdateState.Downloading -> {
-                    val size = Modifier.size(24.dp)
+                    val size = Modifier.size(32.dp)
                     if (state.percent >= 0) {
                         CircularProgressIndicator(progress = { state.percent / 100f }, modifier = size, strokeWidth = 3.dp)
                     } else {
-                        CircularProgressIndicator(modifier = size, strokeWidth = 3.dp)
+                        WavyLoadingIndicator(size)
                     }
                 }
-                is UpdateState.Installing -> CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+                is UpdateState.Installing -> WavyLoadingIndicator(Modifier.size(32.dp))
                 else -> Unit
             }
         }

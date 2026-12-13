@@ -2,6 +2,9 @@ package com.app.syncshot.update
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -38,5 +41,19 @@ class UpdateBannerTest {
         compose.onNodeWithText("Confirm update").assertIsDisplayed()
         compose.onNodeWithText("Continue").performClick()
         compose.runOnIdle { assertEquals(1, confirmations) }
+    }
+
+    @Test fun installingShowsAccessibleIndeterminateProgress() {
+        val release = UpdateRelease(23, "2.0.21", "", "ab".repeat(32))
+        compose.setContent {
+            MaterialTheme {
+                UpdateBannerContent(UpdateState.Installing(release), {}, {}, {})
+            }
+        }
+
+        compose.onNodeWithText("Installing update").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate,
+        )).assertIsDisplayed()
     }
 }

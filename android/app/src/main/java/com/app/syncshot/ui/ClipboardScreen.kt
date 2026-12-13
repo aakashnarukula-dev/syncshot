@@ -22,22 +22,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.painterResource
 import com.app.syncshot.R
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,13 +47,11 @@ import kotlinx.coroutines.launch
 /** @param embedded true when shown under the shared header + Screenshots|Text pill
  *  (RootScreen) — it then drops its own status-bar inset and "ClipboardX" title to
  *  avoid a duplicate header. Standalone (false) keeps the old self-contained chrome. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClipboardScreen(embedded: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var refreshing by remember { mutableStateOf(false) }
     val clipsFlow = remember {
         if (FirebaseRepo.signedIn) FirebaseRepo.clipboardSnapshots()
         else flowOf(emptyList<ClipItem>())
@@ -110,18 +104,10 @@ fun ClipboardScreen(embedded: Boolean = false) {
 
         ClipboardOnboarding(onSyncClipboard = ::syncCurrentClipboard)
 
-        PullToRefreshBox(
-            isRefreshing = refreshing,
+        RefreshableContent(
             onRefresh = {
-                if (!refreshing) {
-                    refreshing = true
-                    scope.launch {
-                        try {
-                            if (!FirebaseRepo.refreshClipboard()) {
-                                Toast.makeText(ctx, "Couldn't refresh clipboard. Try again.", Toast.LENGTH_SHORT).show()
-                            }
-                        } finally { refreshing = false }
-                    }
+                if (!FirebaseRepo.refreshClipboard()) {
+                    Toast.makeText(ctx, "Couldn't refresh clipboard. Try again.", Toast.LENGTH_SHORT).show()
                 }
             },
             modifier = Modifier.weight(1f),

@@ -65,7 +65,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -169,7 +168,6 @@ private fun imageModels(
 @Composable
 fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val pager = remember(owner) {
         Pager(PagingConfig(pageSize = 60, enablePlaceholders = false)) {
             AppDb.get(ctx).screenshots().pagingSource(owner)
@@ -181,7 +179,6 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
     // Keep the last page identifiable throughout the return animation.
     var selected by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
-    var refreshing by remember { mutableStateOf(false) }
 
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -208,18 +205,10 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
             if (!showViewer) {
                 Column(Modifier.fillMaxSize()) {
                     header()
-                    PullToRefreshBox(
-                        isRefreshing = refreshing,
+                    RefreshableContent(
                         onRefresh = {
-                            if (!refreshing) {
-                                refreshing = true
-                                scope.launch {
-                                    try {
-                                        if (!ScreenshotPaging.refresh()) {
-                                            Toast.makeText(ctx, "Couldn't refresh screenshots. Try again.", Toast.LENGTH_SHORT).show()
-                                        }
-                                    } finally { refreshing = false }
-                                }
+                            if (!ScreenshotPaging.refresh()) {
+                                Toast.makeText(ctx, "Couldn't refresh screenshots. Try again.", Toast.LENGTH_SHORT).show()
                             }
                         },
                         modifier = Modifier.weight(1f),

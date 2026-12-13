@@ -393,18 +393,21 @@ object FirebaseRepo {
         return true
     }
 
-    private fun clipboardQuery() = col("clipboard")
+    private fun clipboardQuery(owner: String = requireUid()) = db.collection("users").document(owner).collection("clipboard")
         .orderBy("createdAt", Query.Direction.DESCENDING)
         .limit(200)
 
-    suspend fun refreshClipboard(): Boolean = kotlinx.coroutines.withTimeoutOrNull(8_000) {
-        try {
-            clipboardQuery().get(Source.SERVER).await()
-            true
-        } catch (_: com.google.firebase.firestore.FirebaseFirestoreException) {
-            false
-        }
-    } == true
+    suspend fun refreshClipboard(): Boolean {
+        val owner = auth.currentUser?.takeUnless { it.isAnonymous }?.uid ?: return false
+        return kotlinx.coroutines.withTimeoutOrNull(8_000) {
+            try {
+                clipboardQuery(owner).get(Source.SERVER).await()
+                true
+            } catch (_: com.google.firebase.firestore.FirebaseFirestoreException) {
+                false
+            }
+        } == true
+    }
 
     fun clipboardSnapshots(): Flow<List<ClipItem>> = callbackFlow {
         var recent = emptyList<ClipItem>()
