@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Keep the appearance controls usable in the current window when the webview
   cannot load or save its appearance preference.
+- Observe local screenshot files through gallery state on Android, keeping the
+  initial cache lookup and later file updates in the same subscription.
 
 ### Changed
 

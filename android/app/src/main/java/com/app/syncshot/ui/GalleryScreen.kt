@@ -67,11 +67,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -110,6 +112,8 @@ import com.app.syncshot.data.db.AppDb
 import com.app.syncshot.data.db.ScreenshotEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,11 +133,16 @@ private fun localFile(ctx: Context, sha: String, mime: String): File? =
     ImageFiles.findReceivedFile(ctx, sha, mime) ?: ImageFiles.findSharedFile(ctx, sha, mime)
 
 @Composable
-private fun screenshotFile(ctx: Context, item: ScreenshotEntity) = produceState<File?>(null, item.sha256, item.mime, item.status) {
-    suspend fun resolve() = withContext(Dispatchers.IO) { localFile(ctx, item.sha256, item.mime) }
-    ImageFiles.receivedChanges.onSubscription { value = resolve() }.collect { sha ->
-        if (sha == item.sha256) value = resolve()
+private fun screenshotFile(ctx: Context, item: ScreenshotEntity): State<File?> {
+    val sha = item.sha256
+    val mime = item.mime
+    val files = remember(ctx, sha, mime, item.status) {
+        ImageFiles.receivedChanges
+            .onSubscription { emit(sha) }
+            .filter { it == sha }
+            .map { withContext(Dispatchers.IO) { localFile(ctx, sha, mime) } }
     }
+    return key(files) { files.collectAsState(initial = null) }
 }
 
 /** Grid decodes small thumbnails. A missing thumbnail can recover from a finished original. */
