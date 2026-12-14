@@ -76,3 +76,7 @@ Opinionated constraints for building better interfaces with agents.
 ## Install and verify SyncShot
 
 SyncShot has a desktop app, an Android app, Firebase Functions and a landing site. Use [the README's install and usage steps](README.md) for a released app. For a source build, follow [the development setup](CONTRIBUTING.md), including the desktop system prerequisites. From the root, run `pnpm install`, then use `pnpm tauri dev` for the desktop app and `pnpm test` for the JavaScript suite. Follow the README for the Android build and pairing flow. Confirm a test capture transfers on a disposable pair. Installer publishing and Firebase deploys are separate release steps.
+
+## Set up and verify SyncShot
+
+Start with [the source build guide](README.md#build-from-source) for Node, pnpm, Rust and macOS tooling. From the root use `pnpm install --frozen-lockfile` and `pnpm tauri dev`. Use `pnpm lint:ci`, `pnpm test:rust` and `pnpm tauri build` for relevant release checks. Use the [main README](README.md) for device pairing, Android, the landing site and release installers. Verify cross-device workflows with fixture screenshots and the intended Firebase environment.
