@@ -134,7 +134,9 @@ async function showNormalWindow(
   // wrong: restore normal macOS Space management before showing the decorated
   // view. The native command is a no-op on other platforms.
   try { await invoke("set_pill_all_spaces", { enable: false }); } catch (e) { console.error("restore normal Space behavior failed:", e); }
-  if (opts.alwaysOnTop !== undefined) await tweak(() => w.setAlwaysOnTop(opts.alwaysOnTop!));
+  // Let the browser come forward during sign-in instead of inheriting the
+  // rail's floating window level.
+  await tweak(() => w.setAlwaysOnTop(opts.alwaysOnTop ?? false));
   await tweak(() => w.setContentProtected(false));
   if (opts.resizable !== undefined) await tweak(() => w.setResizable(opts.resizable!));
   await tweak(() => w.setDecorations(opts.decorations ?? true));
@@ -1488,7 +1490,14 @@ function MainApp() {
     // The shared native window is transparent (for the column overlay) — the
     // pairing UI needs its own opaque backdrop or the desktop shows through.
     return (
-      <div className="h-dvh w-full overflow-hidden bg-background text-foreground">
+      <div className="relative h-dvh w-full overflow-hidden bg-background text-foreground">
+        <div
+          data-tauri-drag-region
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 z-10 flex h-6 cursor-grab items-center justify-center active:cursor-grabbing"
+        >
+          <div className="pointer-events-none h-1 w-8 rounded-full bg-muted-foreground/50" />
+        </div>
         <Suspense fallback={<LoadingFallback />}>
           <SignInView autoStart={pairingAutoStart} />
         </Suspense>
