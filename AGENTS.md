@@ -72,3 +72,7 @@ Opinionated constraints for building better interfaces with agents.
 - MUST give empty states one clear next action
 - SHOULD limit accent color usage to one per view
 - SHOULD use existing theme or Tailwind CSS color tokens before introducing new ones
+
+## Install and verify SyncShot
+
+SyncShot has a desktop app, an Android app, Firebase Functions and a landing site. Use [the README's install and usage steps](README.md) for a released app. For a source build, follow [the development setup](CONTRIBUTING.md), including the desktop system prerequisites. From the root, run `npm ci`, then use `npm run tauri dev` for the desktop app and `npm test` for the JavaScript suite. Follow the README for the Android build and pairing flow. Confirm a test capture transfers on a disposable pair. Installer publishing and Firebase deploys are separate release steps.
