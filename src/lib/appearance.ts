@@ -12,8 +12,12 @@ let transition: ViewTransition | undefined;
 let revision = 0;
 
 function readPreference(): Appearance {
-  const saved = localStorage.getItem(key);
-  return saved === "dark" || saved === "light" ? saved : "system";
+  try {
+    const saved = window.localStorage.getItem(key);
+    return saved === "dark" || saved === "light" ? saved : "system";
+  } catch {
+    return "system";
+  }
 }
 
 function resolveDark(value: Appearance) {
@@ -63,7 +67,11 @@ export function selectAppearance(next: Appearance, x: number, y: number) {
   const change = () => {
     if (request !== revision) return;
     apply(next);
-    localStorage.setItem(key, next);
+    try {
+      window.localStorage.setItem(key, next);
+    } catch {
+      // The appearance still works for this session when storage is unavailable.
+    }
     setNative(next);
   };
   if (resolveDark(next) === dark || !document.startViewTransition ||

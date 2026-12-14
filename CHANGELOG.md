@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep the appearance controls usable in the current window when the webview
+  cannot load or save its appearance preference.
+
 ### Changed
 
 - **Release workflow**: `release.yml` now builds what the previews shipped by hand: an Apple Silicon Mac ZIP, a release-signed Android APK, and `SHA256SUMS.txt`. `v*` tags publish a release and `preview-*` tags publish a prerelease. Intel Mac and DMG builds are no longer produced. Android signing reads the release key from repository secrets and fails rather than publishing an unsigned APK.

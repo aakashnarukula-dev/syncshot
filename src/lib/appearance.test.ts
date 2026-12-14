@@ -8,8 +8,24 @@ beforeEach(() => {
   os = Object.assign(new EventTarget(), { matches: false });
   reduced = false;
   vi.stubGlobal("matchMedia", (query: string) => query.includes("color-scheme") ? os : { matches: reduced });
-  localStorage.clear();
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
   dispose = initializeAppearance();
+});
+
+it("follows the system and can switch appearance when preferences cannot be saved", () => {
+  dispose();
+  const fail = () => { throw new DOMException("Storage is unavailable", "SecurityError"); };
+  vi.stubGlobal("localStorage", { getItem: fail, setItem: fail });
+  os.matches = true;
+  dispose = initializeAppearance();
+  expect(document.documentElement.style.colorScheme).toBe("dark");
+  reduced = true;
+  selectAppearance("light", 5, 6);
+  expect(document.documentElement.style.colorScheme).toBe("light");
 });
 afterEach(() => {
   dispose();
