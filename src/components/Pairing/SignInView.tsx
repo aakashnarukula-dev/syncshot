@@ -6,6 +6,8 @@ import { hasRealFirebaseConfig } from "@/lib/sync/firebaseConfig";
 import { startBrowserSignIn } from "@/lib/sync/firebase";
 import { useAuthState, useSyncStore } from "@/stores/syncStore";
 
+// Tauri checks the exact mouse target. Mark each empty backdrop so dragging
+// works while connecting, signing in, or waiting, without capturing controls.
 // Google OAuth runs in the system browser. Auth state dismisses this view.
 export function SignInView({ autoStart = false }: { autoStart?: boolean }) {
   const authState = useAuthState();
@@ -52,7 +54,7 @@ export function SignInView({ autoStart = false }: { autoStart?: boolean }) {
 
   if (!ready) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+      <div data-tauri-drag-region className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
         {authState === "loading" && hasRealFirebaseConfig ? (
           <Loader2 className="size-6 animate-spin text-muted-foreground" aria-hidden="true" />
         ) : (
@@ -72,7 +74,7 @@ export function SignInView({ autoStart = false }: { autoStart?: boolean }) {
   // Keep the waiting state until the callback arrives or times out.
   if (busy) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+      <div data-tauri-drag-region className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
         <Loader2 className="size-6 animate-spin text-muted-foreground" aria-hidden="true" />
         <p className="max-w-sm text-pretty text-sm text-muted-foreground">
           Waiting for your browser — choose your Google account there and we'll bring you back here.
@@ -83,7 +85,7 @@ export function SignInView({ autoStart = false }: { autoStart?: boolean }) {
 
   // Idle: initial call-to-action, or a retry after an error.
   return (
-    <div className="mx-auto flex h-full w-full max-w-md flex-col justify-center gap-4 p-6">
+    <div data-tauri-drag-region className="mx-auto flex h-full w-full max-w-md flex-col justify-center gap-4 p-6">
       {error && (
         <p
           role="alert"

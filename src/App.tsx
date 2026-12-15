@@ -1490,13 +1490,13 @@ function MainApp() {
     // The shared native window is transparent (for the column overlay) — the
     // pairing UI needs its own opaque backdrop or the desktop shows through.
     return (
-      <div className="relative h-dvh w-full overflow-hidden bg-background text-foreground">
+      <div data-tauri-drag-region className="relative h-dvh w-full overflow-hidden bg-background text-foreground">
         <div
           data-tauri-drag-region
           aria-hidden="true"
-          className="absolute inset-x-0 top-0 z-10 flex h-6 cursor-grab items-center justify-center active:cursor-grabbing"
+          className="absolute inset-x-0 top-0 z-10 flex h-10 cursor-grab select-none items-center justify-center active:cursor-grabbing"
         >
-          <div className="pointer-events-none h-1 w-8 rounded-full bg-muted-foreground/50" />
+          <div className="pointer-events-none h-1 w-12 rounded-full bg-muted-foreground/70" />
         </div>
         <Suspense fallback={<LoadingFallback />}>
           <SignInView autoStart={pairingAutoStart} />
