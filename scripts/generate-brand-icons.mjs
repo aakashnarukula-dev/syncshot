@@ -50,7 +50,10 @@ const temp = await mkdtemp(path.join(tmpdir(), 'syncshot-brand-'));
 try {
   const iconset = path.join(temp, 'SyncShot.iconset');
   await mkdir(iconset);
-  for (const size of [16, 32, 128, 256, 512]) {
+  // macOS adds a second white tile to 16/32 px ICNS bitmaps in System
+  // Settings. Scale down from 64 px there. Keep other platforms unchanged.
+  await writeFile(path.join(iconset, 'icon_32x32@2x.png'), await render('mac', 64));
+  for (const size of [128, 256, 512]) {
     for (const scale of [1, 2]) {
       await writeFile(path.join(iconset, `icon_${size}x${size}${scale === 2 ? '@2x' : ''}.png`), await render('mac', size * scale));
     }
