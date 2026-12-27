@@ -2349,16 +2349,31 @@ pub async fn play_screenshot_sound() -> Result<(), String> {
     // macOS system screenshot sound path
     let sound_path = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
 
-    // Use afplay to play the sound asynchronously (non-blocking)
+    // Only the worker waits. Dropping a spawned Child would leave one zombie per capture.
     std::thread::spawn(move || {
-        let _ = Command::new("afplay")
-            .arg(sound_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        let _ = run_sound_player(Command::new("/usr/bin/afplay").arg(sound_path));
     });
 
     Ok(())
+}
+
+fn run_sound_player(player: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    player
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
+#[cfg(test)]
+#[test]
+fn screenshot_player_collects_even_a_failed_child() {
+    for code in [0, 1, 2] {
+        let status = run_sound_player(Command::new("/bin/sh").args(["-c", &format!("exit {code}")]))
+            .unwrap();
+        assert_eq!(status.code(), Some(code));
+    }
+    assert!(run_sound_player(&mut Command::new("/missing/sound-player")).is_err());
 }
 
 /// Get the current mouse cursor position (for determining which screen to open editor on).
