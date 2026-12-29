@@ -152,10 +152,12 @@ int main(int argc, const char **argv) {
         syncshot_set_rail_mouse_monitor(raw, true);
         SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
         assert(syncshot_place_rail(raw, 40, 38, false));
+        CGFloat collapsedWidth = NSWidth(mouse.launcher) + mouse.handle.joinWidth;
+        assert(NSWidth(view.bounds) == collapsedWidth);
         // An icon press is consumed without sending a toggle to WebKit.
         evaluate(view, @"window.pillClicks=0;window.addEventListener('syncshot-rail-pill',()=>window.pillClicks++);true");
-        NSPoint button = [mouse.handle convertPoint:NSMakePoint(NSMidX(mouse.handle.bounds),
-                                                              NSMidY(mouse.handle.bounds)) toView:nil];
+        NSRect iconBounds = mouse.handle.iconBounds;
+        NSPoint button = [mouse.handle convertPoint:NSMakePoint(NSMidX(iconBounds), NSMidY(iconBounds)) toView:nil];
         for (NSUInteger i = 0; i < 2; i++) {
             NSEvent *press = [NSEvent mouseEventWithType:i == 0 ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp
                 location:button modifierFlags:0 timestamp:0 windowNumber:window.windowNumber
@@ -175,6 +177,8 @@ int main(int argc, const char **argv) {
         assert(syncshot_place_rail(raw, 1024, 214, false));
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             assert(mouse.genie);
+            NSPoint anchorInWindow = [mouse.genie convertPoint:NSMakePoint(mouse.genie.anchor, 0) toView:nil];
+            assert([window convertPointToScreen:anchorInWindow].x == NSMidX(mouse.launcher));
             waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress > .25; });
             assert(mouse.genie.snapshot);
             assert(view.alphaValue == 0);
@@ -187,7 +191,7 @@ int main(int argc, const char **argv) {
             assert(mouse.genie && !mouse.genie.closing);
             waitFor(^BOOL{ return !mouse.genie; });
         } else assert(!mouse.genie);
-        assert(view.alphaValue == 1 && NSWidth(view.bounds) > 40);
+        assert(view.alphaValue == 1 && NSWidth(view.bounds) > collapsedWidth);
         assert(syncshot_place_rail(raw, 40, 38, false));
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress < .65; });
@@ -206,20 +210,20 @@ int main(int argc, const char **argv) {
             assert(syncshot_place_rail(raw, 40, 38, false));
         }
         waitFor(^BOOL{ return !mouse.genie; });
-        assert(NSWidth(view.bounds) == 40 && view.alphaValue == 1);
+        assert(NSWidth(view.bounds) == collapsedWidth && view.alphaValue == 1);
         // Picker cancellation restores the same excluded window and launcher.
         uint32_t number = syncshot_capture_window_number(raw, false);
         assert(number && window.isVisible);
         assert(syncshot_capture_window_number(raw, true) == number && !window.isVisible);
         assert(syncshot_place_rail(raw, 40, 38, true));
-        assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == 40);
+        assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == collapsedWidth);
         assert(syncshot_capture_window_number(raw, false) == number);
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             view.suspended = YES;
             assert(syncshot_place_rail(raw, 1024, 214, false));
             assert(mouse.genie && view.pending);
             waitFor(^BOOL{ return !mouse.genie; });
-            assert(view.alphaValue == 1 && NSWidth(view.bounds) > 40);
+            assert(view.alphaValue == 1 && NSWidth(view.bounds) > collapsedWidth);
             assert(syncshot_place_rail(raw, 40, 38, true));
             view.suspended = NO;
             // Simulate a display link that stopped before its next frame.
@@ -243,7 +247,7 @@ int main(int argc, const char **argv) {
         for (int attempt = 0; attempt < 2; attempt++) {
             assert(syncshot_place_rail(raw, 1024, 214, false));
             assert(syncshot_place_rail(raw, 40, 38, false));
-            assert(NSWidth(view.bounds) == 40 && !mouse.genie && view.alphaValue == 1);
+            assert(NSWidth(view.bounds) == collapsedWidth && !mouse.genie && view.alphaValue == 1);
         }
         assert(syncshot_place_rail(raw, 1024, 214, false));
         syncshot_set_rail_mouse_monitor(raw, false);

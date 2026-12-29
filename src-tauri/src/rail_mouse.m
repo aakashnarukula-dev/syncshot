@@ -34,26 +34,36 @@ static NSRect notchLeftArea(NSScreen *screen) {
     return NSZeroRect;
 }
 
-static NSRect launcherForScreen(NSScreen *screen) {
-    return launcherFrame(screen.frame, screen.visibleFrame, notchLeftArea(screen));
+static CGFloat launcherJoinWidth(NSRect launcher, NSRect leftArea) {
+    if (NSIsEmptyRect(leftArea)) return 0;
+    return MIN(18, MAX(0, NSMaxX(leftArea) - NSMaxX(launcher)));
 }
 
-static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat height) {
-    if (width <= NSWidth(launcher)) return launcher;
+static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat joinWidth, CGFloat width, CGFloat height) {
+    if (width <= NSWidth(launcher)) {
+        launcher.size.width += joinWidth;
+        return launcher;
+    }
     CGFloat w = MIN(width, NSWidth(usable) - 16);
     CGFloat x = floor(NSMidX(usable) - w / 2);
     CGFloat h = MIN(height, NSMinY(launcher) - NSMinY(usable) - 8);
     return NSMakeRect(x, NSMinY(launcher) - h, w, h + NSHeight(launcher));
 }
 
-static NSBezierPath *launcherBackgroundPath(NSRect bounds, BOOL joinsNotch) {
+static NSBezierPath *launcherBackgroundPath(NSRect bounds, CGFloat joinWidth) {
     const CGFloat radius = 10;
     const CGFloat left = NSMinX(bounds), right = NSMaxX(bounds);
     const CGFloat bottom = NSMinY(bounds), top = NSMaxY(bounds);
     NSBezierPath *path = [NSBezierPath bezierPath];
     [path moveToPoint:NSMakePoint(left + radius, bottom)];
-    if (joinsNotch) {
-        [path lineToPoint:NSMakePoint(right, bottom)];
+    if (joinWidth > 0) {
+        // Fill beneath the adjacent rounded corner. The curve only overlaps
+        // the bottom of the menu bar, below the neighboring controls.
+        const CGFloat height = 7;
+        [path lineToPoint:NSMakePoint(right + joinWidth, bottom)];
+        [path curveToPoint:NSMakePoint(right, bottom + height)
+            controlPoint1:NSMakePoint(right + joinWidth * .45, bottom)
+            controlPoint2:NSMakePoint(right, bottom + height * .45)];
     } else {
         [path lineToPoint:NSMakePoint(right - radius, bottom)];
         [path appendBezierPathWithArcWithCenter:NSMakePoint(right - radius, bottom + radius)
@@ -70,15 +80,30 @@ static NSBezierPath *launcherBackgroundPath(NSRect bounds, BOOL joinsNotch) {
 
 @interface SyncShotLauncher : NSView
 @property BOOL hovered;
-@property BOOL joinsNotch;
+@property CGFloat joinWidth;
+- (NSRect)iconBounds;
 @end
 
 @implementation SyncShotLauncher
 - (NSView *)hitTest:(NSPoint)point { return nil; }
+- (NSRect)iconBounds {
+    NSRect bounds = self.bounds;
+    bounds.size.width -= self.joinWidth;
+    return bounds;
+}
 - (void)drawRect:(NSRect)dirty {
-    CGFloat mid = NSMidX(self.bounds), y = NSMidY(self.bounds);
-    [[NSColor colorWithWhite:self.hovered ? .15 : 0 alpha:1] setFill];
-    [launcherBackgroundPath(self.bounds, self.joinsNotch) fill];
+    NSRect iconBounds = self.iconBounds;
+    CGFloat mid = NSMidX(iconBounds), y = NSMidY(iconBounds);
+    NSBezierPath *background = launcherBackgroundPath(iconBounds, self.joinWidth);
+    [NSColor.blackColor setFill];
+    [background fill];
+    if (self.hovered) {
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(iconBounds);
+        [[NSColor colorWithWhite:.15 alpha:1] setFill];
+        [background fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
     // SyncShot's white crop mark, drawn at display scale.
     [NSColor.whiteColor setStroke];
     NSBezierPath *icon = [NSBezierPath bezierPath];
@@ -144,7 +169,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @end
 
 @implementation SyncShotRailMouse
-- (void)placeHandle:(NSRect)launcher joinsNotch:(BOOL)joinsNotch {
+- (void)placeHandle:(NSRect)launcher joinWidth:(CGFloat)joinWidth {
     NSWindow *window = self.view.window;
     NSView *host = window.contentView;
     if (!host) return;
@@ -154,12 +179,14 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         self.handle.wantsLayer = YES;
         [host addSubview:self.handle positioned:NSWindowAbove relativeTo:nil];
     }
-    if (self.handle.joinsNotch != joinsNotch) {
-        self.handle.joinsNotch = joinsNotch;
+    if (self.handle.joinWidth != joinWidth) {
+        self.handle.joinWidth = joinWidth;
         self.handle.needsDisplay = YES;
     }
     self.launcher = launcher;
-    self.handle.frame = [host convertRect:local fromView:nil];
+    NSRect paintRect = local;
+    paintRect.size.width += joinWidth;
+    self.handle.frame = [host convertRect:paintRect fromView:nil];
     NSString *script = [NSString stringWithFormat:
         @"(()=>{const root=document.documentElement;root.setAttribute('data-native-pill','');"
          "root.style.setProperty('--notch-center','%ldpx');root.style.setProperty('--notch-height','%ldpx')})()",
@@ -168,15 +195,17 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 }
 - (BOOL)isPillPoint:(NSPoint)point {
     NSPoint local = [self.view convertPoint:point toView:self.handle];
-    return self.handle && NSPointInRect(local, self.handle.bounds);
+    return self.handle && NSPointInRect(local, self.handle.iconBounds);
 }
 - (void)placeOnScreen:(NSScreen *)screen {
     NSWindow *window = self.view.window;
-    NSRect launcher = launcherForScreen(screen);
-    NSRect target = shelfFrame(screen.visibleFrame, launcher, self.preferredWidth, self.preferredHeight);
+    NSRect leftArea = notchLeftArea(screen);
+    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea);
+    CGFloat joinWidth = launcherJoinWidth(launcher, leftArea);
+    NSRect target = shelfFrame(screen.visibleFrame, launcher, joinWidth, self.preferredWidth, self.preferredHeight);
     window.level = NSStatusWindowLevel + 2;
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:NO];
-    [self placeHandle:launcher joinsNotch:!NSIsEmptyRect(notchLeftArea(screen))];
+    [self placeHandle:launcher joinWidth:joinWidth];
     [window displayIfNeeded];
 }
 - (void)stopGenie {
@@ -205,7 +234,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     self.genie = genie;
     genie.progress = closing ? 1 : 0;
     genie.closing = closing;
-    genie.anchor = NSMidX(self.handle.frame) - NSMinX(genie.frame);
+    genie.anchor = NSMinX(self.handle.frame) + NSMidX(self.handle.iconBounds) - NSMinX(genie.frame);
     genie.wantsLayer = YES;
     [host addSubview:genie positioned:NSWindowBelow relativeTo:self.handle];
     __weak SyncShotRailMouse *weakMouse = self;
@@ -304,7 +333,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         self.handle.hovered = overHandle;
         self.handle.needsDisplay = YES;
     }
-    if (!inside || overHandle || self.genie || NSWidth(self.view.bounds) <= 40) [self clearRailHover];
+    if (!inside || overHandle || self.genie || self.preferredWidth <= 40) [self clearRailHover];
     if (!inside) {
         [self setPointingCursor:NO];
         return;
@@ -314,7 +343,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         return;
     }
     WKWebView *view = self.view;
-    if (self.genie || NSWidth(view.bounds) <= 40) {
+    if (self.genie || self.preferredWidth <= 40) {
         [self setPointingCursor:NO];
         return;
     }
@@ -396,9 +425,11 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     NSRect frame = window.frame;
     NSScreen *screen = railPlacementScreen(window.screen, railScreenAtPoint(pointer), self.preferredWidth > 40);
     if (!screen) return;
-    NSRect launcher = launcherForScreen(screen);
-    NSRect target = shelfFrame(screen.visibleFrame, launcher, self.preferredWidth, self.preferredHeight);
-    if (!NSEqualRects(frame, target) || !NSEqualRects(launcher, self.launcher)) {
+    NSRect leftArea = notchLeftArea(screen);
+    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea);
+    CGFloat joinWidth = launcherJoinWidth(launcher, leftArea);
+    NSRect target = shelfFrame(screen.visibleFrame, launcher, joinWidth, self.preferredWidth, self.preferredHeight);
+    if (!NSEqualRects(frame, target) || !NSEqualRects(launcher, self.launcher) || self.handle.joinWidth != joinWidth) {
         if (self.genie.closing) self.preferredWidth = 40;
         [self stopGenie];
         [self placeOnScreen:screen];
