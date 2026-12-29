@@ -147,6 +147,18 @@ html.bs-transparent body {
   color: var(--secondary-foreground);
 }
 
+/* AppKit paints the macOS handle during the same frame as the resize.
+   Keep the actual button focusable without showing stale WebKit pixels. */
+html[data-native-pill] .bs-edge-pill {
+  background: transparent;
+  border-color: transparent;
+  color: transparent;
+}
+html[data-native-pill] .bs-edge-pill > * { visibility: hidden; }
+html[data-native-pill] .bs-edge-pill:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
 .bs-edge-pill:hover {
   background: var(--accent);
   color: var(--accent-foreground);

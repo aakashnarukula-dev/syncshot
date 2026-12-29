@@ -1177,8 +1177,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           //     Tauri's asset protocol supplies CORS headers.
           crossOrigin={/^(blob:|data:|https?:\/\/)/i.test(src) ? undefined : "anonymous"}
           decoding="async"
-          className={`relative block h-full w-full object-cover select-none rounded-md transition-opacity duration-200 ${
-            ready ? "opacity-100" : "opacity-0"
+          className={`relative block h-full w-full object-cover select-none rounded-md ${
+            src.startsWith("data:") ? "opacity-100" : ready ? "opacity-100 transition-opacity duration-200" : "opacity-0"
           }`}
           // WebKit's HTML drag negotiation can consume the first gesture in
           // an inactive window and emits pointercancel during the handoff.
@@ -1228,7 +1228,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </div>
       ) : null}
 
-      {isUploading ? (
+      {isUploading && !path.startsWith("syncshot-import://capture-") ? (
         <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-neutral-900/80 text-white shadow-md z-10">
           <Loader2 className="size-3 animate-spin" aria-hidden="true" />
           <span className="sr-only">Uploading image</span>

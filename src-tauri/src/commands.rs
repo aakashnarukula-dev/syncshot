@@ -636,6 +636,38 @@ pub async fn save_image_to_downloads(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fullscreen_preview_survives_delayed_channel_and_ignores_invalid_buffers() {
+        let mut preview = CapturePreview { channel: None, data_url: None };
+        let ctx = std::ptr::from_mut(&mut preview).cast();
+        let bytes = [0xff, 0xd8, 0xff];
+        unsafe {
+            receive_preview(ctx, std::ptr::null(), 3);
+            receive_preview(ctx, bytes.as_ptr(), 0);
+            assert!(preview.data_url.is_none());
+            receive_preview(ctx, bytes.as_ptr(), bytes.len());
+        }
+        assert_eq!(preview.data_url.as_deref(), Some("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fast_png_preserves_original_pixels_separately_from_preview() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::env::temp_dir().join(format!("syncshot-fidelity-{}.part", std::process::id()));
+        let native = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut pixels = [0u8, 40, 240, 255, 99, 45, 15, 255];
+        assert!(unsafe {
+            syncshot_write_fullscreen_png(native.as_ptr(), pixels.as_mut_ptr(), 2, 1, std::ptr::null(), 0)
+        });
+        let png = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.as_raw().as_slice(), pixels);
+    }
+
     #[test]
     fn remote_cache_shares_image_buffers_and_evicts_by_bytes() {
         clear_remote_image_cache();
@@ -2098,6 +2130,12 @@ pub enum CaptureMode {
 pub struct CapturedScreenshot {
     path: String,
     rail_revealed: bool,
+    preview_data_url: Option<String>,
+}
+
+struct CapturePreview {
+    channel: Option<tauri::ipc::Channel<String>>,
+    data_url: Option<String>,
 }
 
 /// Complete capture and restore the native window as one operation. A hidden
@@ -2109,6 +2147,7 @@ pub async fn capture_screenshot(
     mode: CaptureMode,
     rail_size: Option<[f64; 2]>,
     restore_size: Option<[f64; 2]>,
+    on_preview: tauri::ipc::Channel<String>,
 ) -> Result<CapturedScreenshot, String> {
     if window.label() != "main" {
         return Err("Capture requires the main SyncShot window".into());
@@ -2118,8 +2157,14 @@ pub async fn capture_screenshot(
             .try_lock()
             .map_err(|_| "Screenshot already in progress".to_string())?;
 
+        let mut preview = CapturePreview {
+            channel: rail_size.map(|_| on_preview),
+            data_url: None,
+        };
         let result = match mode {
-            CaptureMode::Fullscreen => native_capture_fullscreen_blocking(&save_dir, &window),
+            CaptureMode::Fullscreen => {
+                native_capture_fullscreen_blocking(&save_dir, &window, &mut preview)
+            }
             CaptureMode::Region | CaptureMode::Window => {
                 capture_window_number(&window, true)?;
                 match mode {
@@ -2152,6 +2197,7 @@ pub async fn capture_screenshot(
         result.map(|path| CapturedScreenshot {
             path,
             rail_revealed: size.is_some() && reveal.is_ok(),
+            preview_data_url: preview.data_url,
         })
     })
     .await
@@ -2197,16 +2243,37 @@ fn wait_for_window_to_hide(number: u32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn receive_preview(context: *mut std::ffi::c_void, data: *const u8, size: usize) {
+    use base64::Engine;
+    if !context.is_null() && !data.is_null() && (1..=1024 * 1024).contains(&size) {
+        let bytes = std::slice::from_raw_parts(data, size);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let preview = &mut *context.cast::<CapturePreview>();
+        let url = format!("data:image/jpeg;base64,{encoded}");
+        if let Some(channel) = &preview.channel {
+            let _ = channel.send(url.clone());
+            capture_diagnostic("fullscreen preview-sent");
+        }
+        // The command may finish before the webview handles its channel.
+        preview.data_url = Some(url);
+    }
+}
+
 fn native_capture_fullscreen_blocking(
     save_dir: &str,
     window: &tauri::WebviewWindow,
+    preview: &mut CapturePreview,
 ) -> Result<String, String> {
     let start = std::time::Instant::now();
     // Keep the rail and WebKit running during ScreenCaptureKit capture. The
     // capture filter excludes the rail by ID, including when it is visible.
     let window_number = capture_window_number(window, false)?;
 
-    let permission = PermissionCheck::start()?;
+    // The shortcut already obtained consent. Also guard direct invocations.
+    if current_permission_plan() == PermissionPlan::RequestFirst {
+        check_and_activate_permission()?;
+    }
 
     let filename = generate_filename("screenshot", "png")?;
     let screenshot_path = PathBuf::from(save_dir).join(&filename);
@@ -2223,13 +2290,19 @@ fn native_capture_fullscreen_blocking(
                 window_to_exclude: u32,
                 path: *const std::ffi::c_char,
                 pixels_ready_ms: *mut u64,
+                context: *mut std::ffi::c_void,
+                receive: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
             ) -> bool;
         }
-        // A stale grant can still work in the CLI/fresh permission helper.
-        if screen_recording_allowed() {
+        // CGPreflight can stay false for the process lifetime after consent.
+        // ScreenCaptureKit checks current authorization itself on every shot.
+        // A stale preflight must not force a hide + CLI launch. If the OS
+        // refuses the capture, the fallback independently rechecks permission.
+        if window_number != 0 {
             use std::os::unix::ffi::OsStrExt;
-            if let Ok(native_path) = std::ffi::CString::new(screenshot_path.as_os_str().as_bytes())
-            {
+            // Keep partial encodes out of the outbox scanner.
+            let staging = screenshot_path.with_extension("part");
+            if let Ok(native_path) = std::ffi::CString::new(staging.as_os_str().as_bytes()) {
                 let mut pixels_ready_ms = 0;
                 if unsafe {
                     syncshot_capture_display_png(
@@ -2237,8 +2310,14 @@ fn native_capture_fullscreen_blocking(
                         window_number,
                         native_path.as_ptr(),
                         &mut pixels_ready_ms,
+                        std::ptr::from_mut(preview).cast(),
+                        receive_preview,
                     )
                 } {
+                    if let Err(error) = fs::rename(&staging, &screenshot_path) {
+                        let _ = fs::remove_file(&staging);
+                        return Err(format!("Could not save screenshot: {error}"));
+                    }
                     capture_diagnostic(&format!(
                         "fullscreen screencapturekit pixels-ms={} file-ready-ms={}",
                         pixels_ready_ms,
@@ -2246,11 +2325,17 @@ fn native_capture_fullscreen_blocking(
                     ));
                     return Ok(path_str);
                 }
-                let _ = fs::remove_file(&screenshot_path);
+                let _ = fs::remove_file(&staging);
+                if preview.data_url.is_some() {
+                    // Never replace an already displayed frame with a later one.
+                    return Err("Failed to save screenshot".into());
+                }
+                capture_diagnostic("fullscreen screencapturekit-unavailable");
             }
         }
         cmd.arg(format!("-R{x},{y},{w},{h}"));
     }
+    let permission = PermissionCheck::start()?;
     // The CLI cannot exclude a window, so order it out only for the fallback.
     let hidden_number = capture_window_number(window, true)?;
     #[cfg(target_os = "macos")]

@@ -40,6 +40,8 @@ export interface ScreenshotDoc {
   thumbPath: string;
   /** Token URL stored at upload time. Avoids a Storage metadata RPC per tile. */
   thumbUrl?: string | null;
+  /** Bounded inline preview for first paint without a Storage round trip. */
+  preview?: string | null;
   fullPath: string | null;
   /** Token URL stored after full upload. Opens editor without URL lookup. */
   fullUrl?: string | null;
@@ -88,7 +90,7 @@ export function screenshotsSignature(
 ): string {
   let sig = hasMore ? "1" : "0";
   for (const i of items) {
-    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}`;
+    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.preview?.length ?? 0}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}`;
   }
   return sig;
 }

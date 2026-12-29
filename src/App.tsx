@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
@@ -906,6 +906,8 @@ function MainApp() {
     // restores the pill instead of leaving the whole Tauri window hidden.
     const wasCollapsedBeforeCapture = isCollapsedRef.current;
     const wasRail = modeRef.current === "thumbnail";
+    let previewPath = "";
+    let finished = false;
 
     try {
       // macOS owns consent UI. A missing grant must not open a second app
@@ -949,22 +951,45 @@ function MainApp() {
       const restoreSize = wasCollapsedBeforeCapture
         ? [COLLAPSED_WIDTH, COLLAPSED_HEIGHT]
         : railSize;
-      const { path: finalPath, railRevealed } = await invoke<{ path: string; railRevealed: boolean }>(
+      // A preview can arrive before PNG compression finishes. Reuse the
+      // in-memory staging tile, so no action ever opens an incomplete file.
+      const onPreview = new Channel<string>();
+      if (wasRail && captureMode === "fullscreen") onPreview.onmessage = (url) => {
+        if (finished || previewPath || modeRef.current !== "thumbnail" ||
+            useSyncStore.getState().uid !== captureAccount.uid) return;
+        previewPath = importScreenshotPath("capture");
+        cacheThumbDataUrl(previewPath, url);
+        const staging = previewPath;
+        flushSync(() => {
+          updateThumbs((previous) => [staging, ...previous]);
+          setColumnViewBoth("screenshots");
+          isCollapsedRef.current = false;
+          setIsCollapsed(false);
+          setOpenSignal((signal) => signal + 1);
+        });
+        void setRailFrame(railSize[0], railSize[1], true).catch(console.error);
+      };
+      const { path: finalPath, railRevealed, previewDataUrl } = await invoke<{
+        path: string; railRevealed: boolean; previewDataUrl?: string | null;
+      }>(
         "capture_screenshot",
-        { mode: captureMode, saveDir, railSize: wasRail ? railSize : null, restoreSize: wasRail ? restoreSize : null },
+        { mode: captureMode, saveDir, onPreview, railSize: wasRail ? railSize : null, restoreSize: wasRail ? restoreSize : null },
       );
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
 
+      finished = true;
+      if (previewDataUrl) cacheThumbDataUrl(finalPath, previewDataUrl);
       // Native code has already ordered the window front. Paint the new tile
       // before starting clipboard, upload, or drag preparation.
       flushSync(() => {
-        updateThumbs((previous) => [finalPath, ...previous.filter((path) => path !== finalPath)]);
+        updateThumbs((previous) => [finalPath, ...previous.filter((path) => path !== finalPath && path !== previewPath)]);
         setColumnViewBoth("screenshots");
         setMode("thumbnail");
         isCollapsedRef.current = false;
         setIsCollapsed(false);
-        if (railRevealed) setOpenSignal((signal) => signal + 1);
+        if (railRevealed && !previewPath) setOpenSignal((signal) => signal + 1);
       });
+      if (previewPath) dropThumb(previewPath);
       if (!railRevealed) {
         void (async () => {
           if (!wasRail) await restoreRailStyle();
@@ -1018,10 +1043,16 @@ function MainApp() {
         reportError(errorMessage);
       }
     } finally {
+      if (!finished && previewPath) {
+        updateThumbs((previous) => previous.filter((path) => path !== previewPath));
+        dropThumb(previewPath);
+        if (wasCollapsedBeforeCapture) setRailCollapsed(true);
+      }
+      finished = true;
       isCapturingRef.current = false;
       recordRailActivity();
     }
-  }, [updateThumbs, reportError, openPairing, openThumbnailWindow, recordRailActivity, setColumnViewBoth]);
+  }, [updateThumbs, reportError, openPairing, openThumbnailWindow, recordRailActivity, setColumnViewBoth, setRailCollapsed]);
 
   // Setup hotkeys whenever settings change
   useEffect(() => {

@@ -38,9 +38,10 @@ import {
 } from "./order";
 import { db, storage } from "./firebase";
 import { sha256Hex } from "./hash";
+import { retryWatch } from "./retryWatch";
 import { makeThumb } from "./thumbs";
 import { createDownloadUrlCache } from "./downloadUrlCache";
-import { cacheThumbBlob, requestRemoteThumbUrl } from "@/lib/thumbCache";
+import { cacheThumbBlob, cacheThumbDataUrl, getCachedThumbUrl, requestRemoteThumbUrl } from "@/lib/thumbCache";
 import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
 import {
   SCREENSHOTS_PAGE_SIZE,
@@ -74,6 +75,19 @@ function tsToMillis(value: unknown): number | null {
   return value instanceof Timestamp ? value.toMillis() : null;
 }
 
+// New clients carry small previews in the owner-only realtime snapshot.
+// Keep large previews and legacy clients on the existing Storage path.
+export function inlinePreview(value: unknown): string | null {
+  return typeof value === "string" && value.length <= 22_000 &&
+    /^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : null;
+}
+
+async function encodePreview(thumb: Blob): Promise<string | null> {
+  if (!thumb.size || thumb.size > 16_384) return null;
+  const bytes = new Uint8Array(await readBlobArrayBuffer(thumb));
+  return inlinePreview(`data:${thumb.type};base64,${btoa(String.fromCharCode(...bytes))}`);
+}
+
 function mapDoc(id: string, data: DocumentData): ScreenshotDoc {
   return {
     id,
@@ -89,6 +103,7 @@ function mapDoc(id: string, data: DocumentData): ScreenshotDoc {
     mime: typeof data.mime === "string" && data.mime ? data.mime : "image/png",
     thumbPath: data.thumbPath ?? "",
     thumbUrl: data.thumbUrl ?? null,
+    preview: inlinePreview(data.preview),
     fullPath: data.fullPath ?? null,
     fullUrl: data.fullUrl ?? null,
     status: data.status === "full" ? "full" : "thumb",
@@ -150,14 +165,15 @@ export function subscribeScreenshots(
     const hasMore = lastSize >= windowSize;
     onChange(mergePinnedItems(recent, hasMore || fromCache ? pinned : []), hasMore, fromCache);
   };
-  const unsubPinned = onSnapshot(
+  const unsubPinned = retryWatch((healthy, failed) => onSnapshot(
     query(screenshotsCol(uid), where("pinned", "==", true)),
     (snap) => {
+      if (!snap.metadata.fromCache) healthy();
       pinned = snap.docs.map((d) => mapDoc(d.id, d.data({ serverTimestamps: "estimate" })));
       if (!growing) emit();
     },
-    onError,
-  );
+    failed,
+  ), onError);
 
   const subscribe = () => {
     unsub?.();
@@ -166,10 +182,11 @@ export function subscribeScreenshots(
       orderBy("createdAt", "desc"),
       limit(windowSize),
     );
-    unsub = onSnapshot(
+    unsub = retryWatch((healthy, failed) => onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snap) => {
+        if (!snap.metadata.fromCache) healthy();
         lastSize = snap.size;
         growing = false;
         recent = snap.docs.map((d) => mapDoc(d.id, { ...d.data(), pinnedAt: d.get("pinnedAt", { serverTimestamps: "estimate" }) }));
@@ -178,9 +195,9 @@ export function subscribeScreenshots(
       },
       (err) => {
         growing = false;
-        onError?.(err);
+        failed(err);
       },
-    );
+    ), onError);
   };
 
   subscribe();
@@ -348,6 +365,7 @@ async function publishForHash(
     bytes: blob.size,
     mime,
     thumbPath: thumbRef.fullPath,
+    preview: await encodePreview(thumb).catch(() => null),
     thumbUrl,
     fullPath: null,
     fullUrl: null,
@@ -624,7 +642,7 @@ export function backfillScreenshotThumbUrls(uid: string, items: ScreenshotDoc[])
   // later scrolling can render its direct URL immediately instead of repeating
   // a slow Storage metadata lookup for each remounted tile.
   for (const item of items) {
-    const needsThumb = !!item.thumbPath && !item.thumbUrl;
+    const needsThumb = !!item.thumbPath && !item.thumbUrl && !item.preview;
     if (!needsThumb || pendingThumbUrlBackfills.has(item.id)) continue;
     pendingThumbUrlBackfills.add(item.id);
     void storageDownloadUrl(item.thumbPath, item.sha256)
@@ -697,6 +715,12 @@ export async function resolveScreenshotFullImageUrl(
 }
 
 async function primeCloudThumbnail(item: ScreenshotDoc): Promise<void> {
+  const path = cloudScreenshotPath(item.id, item.sha256);
+  if (getCachedThumbUrl(path)) return;
+  if (item.preview) {
+    cacheThumbDataUrl(path, item.preview);
+    return;
+  }
   const url = await resolveScreenshotThumbnailUrl(item);
   if (!url) return;
   const request = requestRemoteThumbUrl(

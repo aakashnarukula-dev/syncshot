@@ -24,8 +24,40 @@ static bool writeFastPNG(CGImageRef image, const char *path) {
     return saved;
 }
 
+// Create the rail preview while the display pixels are resident. Returning a
+// small JPEG avoids a second full-resolution PNG read and decode in WebKit.
+static void makePreview(CGImageRef image, void *context,
+                        void (*receive)(void *, const uint8_t *, size_t)) {
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    if (!w || !h || !receive) return;
+    double scale = MIN(1.0, 512.0 / MAX(w, h));
+    w = MAX(1, lround(w * scale));
+    h = MAX(1, lround(h * scale));
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, w, h, 8, 0, color,
+        (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(color);
+    if (!bitmap) return;
+    CGContextSetInterpolationQuality(bitmap, kCGInterpolationLow);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, w, h), image);
+    CGImageRef small = CGBitmapContextCreateImage(bitmap);
+    CGContextRelease(bitmap);
+    if (!small) return;
+    NSMutableData *bytes = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)bytes, CFSTR("public.jpeg"), 1, NULL);
+    if (dest) {
+        NSDictionary *properties = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.88};
+        CGImageDestinationAddImage(dest, small, (__bridge CFDictionaryRef)properties);
+        if (CGImageDestinationFinalize(dest)) receive(context, bytes.bytes, bytes.length);
+        CFRelease(dest);
+    }
+    CGImageRelease(small);
+}
+
 // Called only on the capture blocking pool. No capture stream stays alive.
-bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, const char *path, uint64_t *pixelsReadyMs) {
+bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, const char *path, uint64_t *pixelsReadyMs,
+                                  void *context, void (*receive)(void *, const uint8_t *, size_t)) {
     if (@available(macOS 14.0, *)) {
         @autoreleasepool {
             double start = NSProcessInfo.processInfo.systemUptime;
@@ -73,6 +105,8 @@ bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, 
 
             *pixelsReadyMs = (uint64_t)((NSProcessInfo.processInfo.systemUptime - start) * 1000);
             CGImageRef screenshot = (__bridge CGImageRef)image;
+            // Never pass borrowed Rust pointers to asynchronous completion blocks.
+            makePreview(screenshot, context, receive);
             if (writeFastPNG(screenshot, path)) return true;
 
             // Keep ImageIO as a fallback for unsupported bitmap layouts.

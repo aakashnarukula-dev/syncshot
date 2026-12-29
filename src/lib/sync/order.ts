@@ -22,8 +22,8 @@ export const IMPORT_SCREENSHOT_PREFIX = "syncshot-import://";
 /** Short-lived in-memory rail identity used while a manually selected image
  * uploads. It never names a file on disk and is replaced by a cloud identity
  * only after the full Firebase object is ready for edit/copy/delete actions. */
-export function importScreenshotPath(): string {
-  return `${IMPORT_SCREENSHOT_PREFIX}${crypto.randomUUID()}`;
+export function importScreenshotPath(kind: "capture" | "import" = "import"): string {
+  return `${IMPORT_SCREENSHOT_PREFIX}${kind === "capture" ? "capture-" : ""}${crypto.randomUUID()}`;
 }
 
 export function isImportScreenshotPath(path: string): boolean {

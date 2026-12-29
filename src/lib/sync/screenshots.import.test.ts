@@ -97,7 +97,7 @@ describe("publishImportedImage", () => {
     );
     expect(mocks.setDoc).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ mime: "image/jpeg", status: "full", fullPath: "users/u1/screenshots/sha256-sha-import/full.jpg" }),
+      expect.objectContaining({ preview: "data:image/webp;base64,dGh1bWI=", mime: "image/jpeg", status: "full", fullPath: "users/u1/screenshots/sha256-sha-import/full.jpg" }),
     );
     expect(swaps).toEqual([[staging, "syncshot-cloud://sha256-sha-import?v=sha-import"]]);
     expect(result.cloudPath).toBe("syncshot-cloud://sha256-sha-import?v=sha-import");

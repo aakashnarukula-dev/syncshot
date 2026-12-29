@@ -22,11 +22,64 @@ static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGF
     return NSMakeRect(NSMinX(usable), center - height / 2, MIN(width, NSWidth(usable)), height);
 }
 
+// A fixed CSS element moves with the old WebKit surface for one or more
+// frames while the window expands upwards. Paint the handle in the same
+// AppKit layout pass as the window. The web button still handles accessibility,
+// keyboard activation and focus, and the existing monitor handles mouse presses.
+@interface SyncShotEdgePill : NSView
+@property BOOL hovered;
+@property BOOL expanded;
+@end
+
+static NSColor *pillColor(unsigned rgb) {
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
+                               green:((rgb >> 8) & 255) / 255.0
+                                blue:(rgb & 255) / 255.0 alpha:1];
+}
+
+@implementation SyncShotEdgePill
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; self.needsDisplay = YES; }
+- (void)drawRect:(NSRect)dirty {
+    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+    // Match the rail's secondary, hover and border colors in index.css.
+    unsigned fill = self.hovered ? (dark ? 0x15477f : 0xd8e6ff) : (dark ? 0x39485c : 0xdce5f6);
+    unsigned ink = self.hovered ? (dark ? 0xd8e6ff : 0x092c58) : (dark ? 0xdce5f6 : 0x263449);
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(-24, .5, 47.5, 71)
+                                                         xRadius:23.5 yRadius:23.5];
+    [pillColor(fill) setFill];
+    [shape fill];
+    [pillColor(dark ? 0x424853 : 0xc2c7d1) setStroke];
+    [shape stroke];
+    [pillColor(ink) set];
+    NSBezierPath *icon = [NSBezierPath bezierPath];
+    icon.lineWidth = 1.25;
+    icon.lineJoinStyle = NSLineJoinStyleRound;
+    icon.lineCapStyle = NSLineCapStyleRound;
+    if (self.expanded) {
+        [icon moveToPoint:NSMakePoint(13.5, 39)];
+        [icon lineToPoint:NSMakePoint(10.5, 36)];
+        [icon lineToPoint:NSMakePoint(13.5, 33)];
+    } else {
+        [icon appendBezierPathWithRoundedRect:NSMakeRect(9, 33, 8.5, 8.5) xRadius:1 yRadius:1];
+        [icon moveToPoint:NSMakePoint(6.5, 38)];
+        [icon lineToPoint:NSMakePoint(6.5, 30.5)];
+        [icon lineToPoint:NSMakePoint(14, 30.5)];
+        [icon moveToPoint:NSMakePoint(11, 35.5)];
+        [icon lineToPoint:NSMakePoint(13, 37)];
+        [icon lineToPoint:NSMakePoint(15.5, 35.5)];
+    }
+    [icon stroke];
+}
+@end
+
 // WebKit can consume a mouse-down to end scrolling or a previous native drag.
 // Observe events delivered to this rail window only. The webview still owns
 // hit testing and actions for each thumbnail, including its corner buttons.
 @interface SyncShotRailMouse : NSObject
 @property(weak) WKWebView *view;
+@property(strong) SyncShotEdgePill *handle;
 @property(strong) id token;
 @property(strong) NSTimer *followTimer;
 @property(strong) NSTrackingArea *cursorArea;
@@ -44,6 +97,23 @@ static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGF
 @end
 
 @implementation SyncShotRailMouse
+- (void)placeHandle {
+    NSView *host = self.view.window.contentView;
+    if (!host) return;
+    if (!self.handle) {
+        self.handle = [[SyncShotEdgePill alloc] initWithFrame:NSMakeRect(0, 0, 24, 72)];
+        self.handle.wantsLayer = YES;
+        self.handle.autoresizingMask = NSViewMinYMargin | NSViewMaxYMargin | NSViewMaxXMargin;
+        [host addSubview:self.handle positioned:NSWindowAbove relativeTo:nil];
+        [self.view evaluateJavaScript:@"document.documentElement.setAttribute('data-native-pill','')" completionHandler:nil];
+    }
+    self.handle.frame = NSMakeRect(0, NSMidY(host.bounds) - 36, 24, 72);
+    BOOL expanded = self.preferredWidth > 24;
+    if (expanded != self.handle.expanded) {
+        self.handle.expanded = expanded;
+        self.handle.needsDisplay = YES;
+    }
+}
 - (BOOL)isPillPoint:(NSPoint)point {
     NSRect bounds = self.view.bounds;
     return NSPointInRect(point, bounds) && point.x < 24 && fabs(point.y - NSMidY(bounds)) <= 36;
@@ -70,11 +140,17 @@ static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGF
     if (self.cursorSuppressedForDrag && (NSEvent.pressedMouseButtons & 1)) return;
     self.cursorSuppressedForDrag = NO;
     NSPoint point;
-    if (![self cursorPoint:&point]) {
+    BOOL inside = [self cursorPoint:&point];
+    BOOL overHandle = inside && [self isPillPoint:point];
+    if (overHandle != self.handle.hovered) {
+        self.handle.hovered = overHandle;
+        self.handle.needsDisplay = YES;
+    }
+    if (!inside) {
         [self setPointingCursor:NO];
         return;
     }
-    if ([self isPillPoint:point]) {
+    if (overHandle) {
         [self setPointingCursor:YES];
         return;
     }
@@ -138,7 +214,11 @@ static NSRect centeredRailFrame(NSRect screen, NSRect usable, CGFloat width, CGF
     if (!screen) return;
     NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame,
                                      self.preferredWidth, self.preferredHeight);
-    if (!NSEqualRects(frame, target)) [window setFrame:target display:YES];
+    if (!NSEqualRects(frame, target)) {
+        [window setFrame:target display:NO];
+        [self placeHandle];
+        [window displayIfNeeded];
+    }
 }
 - (NSEvent *)handle:(NSEvent *)event {
     WKWebView *view = self.view;
@@ -209,7 +289,9 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     mouse.preferredWidth = width;
     mouse.preferredHeight = height;
     NSRect target = centeredRailFrame(screen.frame, screen.visibleFrame, width, height);
-    if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES];
+    if (!NSEqualRects(window.frame, target)) [window setFrame:target display:NO];
+    [mouse placeHandle];
+    [window displayIfNeeded];
     if (reveal) [window orderFrontRegardless];
     return true;
 }
@@ -236,6 +318,10 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     SyncShotRailMouse *existing = objc_getAssociatedObject(view, &key);
     if (!enabled) {
         [existing setPointingCursor:NO];
+        if (existing.handle) {
+            [existing.handle removeFromSuperview];
+            [view evaluateJavaScript:@"document.documentElement.removeAttribute('data-native-pill')" completionHandler:nil];
+        }
         if (existing.cursorArea) [view removeTrackingArea:existing.cursorArea];
         objc_setAssociatedObject(view, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;

@@ -38,6 +38,7 @@ vi.mock("firebase/firestore", () => ({
 }));
 
 import {
+  inlinePreview, preloadScreenshotImages,
   downloadScreenshotToDownloads,
   invalidateStorageDownloadUrl,
   prepareScreenshotDragSource,
@@ -235,4 +236,18 @@ describe("editor/preload URL identity", () => {
 
     await expect(resolveScreenshotFullImageUrl(item)).resolves.toBe(item.fullUrl);
   });
+});
+
+
+it("renders bounded inline previews without a Storage lookup and rejects non-image payloads", async () => {
+  const { getCachedThumbUrl, clearThumbs } = await import("../thumbCache");
+  const preview = "data:image/webp;base64,dGh1bWI=";
+  expect(inlinePreview(preview)).toBe(preview);
+  expect(inlinePreview("data:image/svg+xml;base64,dGh1bWI=")).toBeNull();
+  expect(inlinePreview(preview + "x".repeat(22000))).toBeNull();
+  getDownloadURL.mockClear();
+  preloadScreenshotImages([makeDoc({preview})]);
+  expect(getCachedThumbUrl(cloudScreenshotPath("doc123", "abc"))).toBe(preview);
+  expect(getDownloadURL).not.toHaveBeenCalled();
+  clearThumbs();
 });
