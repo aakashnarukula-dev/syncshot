@@ -71,11 +71,10 @@ const hover = (detail: "icon" | "row" | "outside") =>
 const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 const expanded = { width: 1024, height: 214, reveal: false };
 
-it("opens on notch hover, survives the crossing, then closes on exit", async () => {
+it("requests the genie on entry without a timer, survives the crossing, then closes on exit", async () => {
   await act(async () => row().onToggleCollapsed());
   vi.mocked(invoke).mockClear();
-  hover("icon");
-  await advance(130);
+  await act(async () => { hover("icon"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
   hover("outside");
   await advance(50);
@@ -95,13 +94,14 @@ it("does not reopen after a manual close under a stationary pointer", async () =
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", expanded);
 });
 
-it("ignores a quick pass over the notch and leaves a held drag alone", async () => {
+it("reverses a brief pass over the notch and leaves a held drag alone", async () => {
   await act(async () => row().onToggleCollapsed());
   vi.mocked(invoke).mockClear();
-  hover("icon");
-  hover("outside");
+  await act(async () => { hover("icon"); hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
   await advance(250);
-  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", expanded);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+  vi.mocked(invoke).mockClear();
   await act(async () => row().onToggleCollapsed());
   hover("row");
   row().onDragStateChange(true);
@@ -127,8 +127,7 @@ it("ignores a late editor response after the user reopens the row", async () => 
 it("does not immediately reverse a hover open when the same gesture ends in a tap", async () => {
   await act(async () => row().onToggleCollapsed());
   vi.mocked(invoke).mockClear();
-  hover("icon");
-  await advance(130);
+  await act(async () => { hover("icon"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
   const tap = () => row().onToggleCollapsed(new Event("syncshot-rail-pill"));
   await act(async () => tap());

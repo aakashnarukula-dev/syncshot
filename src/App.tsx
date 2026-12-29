@@ -521,17 +521,14 @@ function MainApp() {
       const zone = (event as CustomEvent<string>).detail;
       if (zone !== "icon") hoverOpenTime.current = -Infinity;
       const token = ++revision;
-      const generation = railTransition.current.generation;
-      const current = () => token === revision && generation === railTransition.current.generation;
-      if (zone === "icon" && isCollapsedRef.current) {
-        // Allow a direct click to win, and ignore incidental passes.
-        pending = setTimeout(() => {
-          if (!current() || !isCollapsedRef.current || isCapturingRef.current) return;
-          hoverOpenTime.current = performance.now();
-          setColumnViewBoth("screenshots");
-          setRailCollapsed(false);
-        }, 90);
+      if (zone === "icon" && isCollapsedRef.current && !isCapturingRef.current) {
+        // Start the genie on entry. Only leaving needs a grace period.
+        hoverOpenTime.current = performance.now();
+        setColumnViewBoth("screenshots");
+        setRailCollapsed(false);
       } else if (zone === "outside" && !isCollapsedRef.current) {
+        const generation = railTransition.current.generation;
+        const current = () => token === revision && generation === railTransition.current.generation;
         pending = setTimeout(async () => {
           // Recheck the actual pointer and drag state, without the idle grace.
           if (!current() || await railInUse(0) || !current()) return;
