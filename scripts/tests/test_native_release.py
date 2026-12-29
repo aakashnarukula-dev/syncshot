@@ -135,6 +135,30 @@ class PublisherTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Reconcile"):
                 publisher.check_live_config({}, "1.0.0")
 
+    def test_mac_verification_waits_only_for_previous_redirect(self):
+        with (patch.object(publisher, "urlopen") as network, patch("time.sleep") as sleep):
+            previous, current = MagicMock(), MagicMock()
+            previous.__enter__.return_value.url = "previous"
+            current.__enter__.return_value.url = "new"
+            current.__enter__.return_value.read.side_effect = [b"ok", b""]
+            network.side_effect = [previous, current]
+            digest = hashlib.sha256(b"ok").hexdigest()
+            publisher.verify_download("/download/mac", "new", digest, "previous")
+            sleep.assert_called_once()
+            self.assertEqual([call.args[0].full_url for call in network.call_args_list],
+                             [publisher.SITE_URL + "/download/mac"] * 2)
+            previous.__enter__.return_value.read.assert_not_called()
+
+            network.side_effect = None
+            network.return_value = previous
+            with self.assertRaisesRegex(SystemExit, "previous"):
+                publisher.verify_download("/download/mac", "new", digest, "previous")
+            sleep.reset_mock()
+            previous.__enter__.return_value.url = "unexpected"
+            with self.assertRaisesRegex(SystemExit, "does not match"):
+                publisher.verify_download("/download/mac", "new", digest, "previous")
+            sleep.assert_not_called()
+
     def test_bad_redirect_or_bytes_cannot_pass_verification(self):
         with patch.object(publisher, "urlopen") as network:
             response = network.return_value.__enter__.return_value

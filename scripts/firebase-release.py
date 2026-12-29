@@ -12,6 +12,7 @@ import plistlib
 import re
 import subprocess
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -207,10 +208,19 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-def verify_download(path, url, digest):
-    with urlopen(Request(SITE_URL + path, headers={"Cache-Control": "no-cache"}), timeout=90) as response:
-        if response.url != url or checksum(response) != digest:
-            raise SystemExit(f"Live {path} does not match the verified installer.")
+def verify_download(path, url, digest, previous_url=None):
+    # Firebase can report success while an edge still serves the old 302.
+    # Check the public path as-is. Never retry unknown redirects or bad bytes.
+    for delay in (0, 1, 2, 4, 8, 15, 30):
+        if delay:
+            time.sleep(delay)
+        with urlopen(Request(SITE_URL + path, headers={"Cache-Control": "no-cache"}), timeout=90) as response:
+            if previous_url and response.url == previous_url and previous_url != url:
+                continue
+            if response.url != url or checksum(response) != digest:
+                raise SystemExit(f"Live {path} does not match the verified installer.")
+            return
+    raise SystemExit(f"Live {path} still serves the previous installer after deployment.")
 
 
 def check_live_config(redirects, new_mac_version):
@@ -246,6 +256,7 @@ def release(target, channel, notes):
     ship_android = target in ("android", "both")
     check_live_config(redirects, version if ship_mac else None)
     if ship_mac:
+        previous_mac_url = redirects["/download/mac"]["destination"]
         mac_url, mac_digest = macos(MAC_APP, version)
         redirects["/download/mac"]["destination"] = mac_url
     if ship_android:
@@ -254,7 +265,7 @@ def release(target, channel, notes):
     subprocess.run(["firebase", "deploy", "--only", "hosting:landing", "--project", PROJECT, "--non-interactive"],
                    cwd=SITE, check=True)
     if ship_mac:
-        verify_download("/download/mac", mac_url, mac_digest)
+        verify_download("/download/mac", mac_url, mac_digest, previous_mac_url)
     if ship_android:
         announce_android(channel)
     print(f"Verified {target} release at {SITE_URL}.")
