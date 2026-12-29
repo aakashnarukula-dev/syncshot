@@ -6,6 +6,7 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { Check, ChevronUp, Copy, Crop, Download, ImageOff, Link2, Loader2, Pin, PinOff, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 import { useSyncStore } from "@/stores/syncStore";
 import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
 import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
@@ -607,9 +608,9 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const [failed, setFailed] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
-  const [isCopied, setIsCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   const [isDownloading, setIsDownloading] = useState(false);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exitingRef = useRef(false);
   useEffect(() => {
     if (!pinned) return;
@@ -1048,33 +1049,25 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
   useEffect(() => {
     return () => {
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current);
     };
   }, []);
 
-  // Copies the ORIGINAL full-res image (not the downscaled column thumbnail).
-  // The checkmark is immediate, but success is reported only after native
-  // NSPasteboard confirms the write; this avoids a false "Copied" toast.
-  const copyImage = () => {
+  const copyImage = async () => {
+    if (copyStatus === "copying") return;
     onScreenshotAction?.();
-    setIsCopied(true);
-    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-    import("@/lib/sync/screenshots")
-      .then(({ copyScreenshotToClipboard }) => copyScreenshotToClipboard(path))
-      .then(() => {
-        toast.success("Copied to clipboard", { duration: 1500 });
-      })
-      .catch((err) => {
-        console.error("copy image failed:", err);
-        setIsCopied(false);
-        toast.error("Couldn't copy image", {
-          description: err instanceof Error ? err.message : String(err),
-          duration: 4000,
-        });
-      })
-      .finally(() => {
-        copiedTimerRef.current = setTimeout(() => setIsCopied(false), 1500);
-      });
+    setCopyStatus("copying");
+    clearTimeout(copyFeedbackTimerRef.current ?? undefined);
+    let copied = false;
+    try {
+      const { copyScreenshotToClipboard } = await import("@/lib/sync/screenshots");
+      copied = await copyScreenshotToClipboard(path);
+    } catch (error) {
+      console.error("copy image failed:", error);
+    }
+    if (!mountedRef.current) return;
+    setCopyStatus(copied ? "copied" : "failed");
+    copyFeedbackTimerRef.current = setTimeout(() => setCopyStatus("idle"), 1500);
   };
 
   const downloadImage = () => {
@@ -1153,6 +1146,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     }
   };
 
+  const copyFeedback = copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "";
   return (
     <div
       data-rail-thumbnail
@@ -1355,23 +1349,34 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </button>
       ) : null}
 
-      {!isUploading ? <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          copyImage();
-        }}
-        onPointerDown={(e) => e.stopPropagation()}
-        aria-label="Copy image"
-        title="Copy image"
-        className="absolute top-1.5 right-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-blue-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 rail-action focus-visible:opacity-100 transition-opacity"
-      >
-        {isCopied ? (
-          <Check className="size-3" aria-hidden="true" />
-        ) : (
-          <Copy className="size-3" aria-hidden="true" />
-        )}
-      </button> : null}
+      {!isUploading ? (
+        <>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              void copyImage();
+            }}
+            onPointerDown={(event) => event.stopPropagation()}
+            aria-label="Copy image"
+            aria-disabled={copyStatus === "copying"}
+            title={copyFeedback || (copyStatus === "copying" ? "Copying image" : "Copy image")}
+            className={cn(
+              "absolute top-1.5 right-1.5 z-10 flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-white shadow-md transition-opacity focus-visible:opacity-100",
+              copyStatus === "idle" && "rail-action size-6 bg-neutral-900/80 opacity-0 hover:bg-blue-600/90",
+              copyStatus === "copying" && "size-6 cursor-wait bg-neutral-900/80",
+              copyStatus === "copied" && "bg-blue-700 px-2",
+              copyStatus === "failed" && "bg-red-800 px-2",
+            )}
+          >
+            {copyStatus === "copying" ? <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" /> :
+             copyStatus === "copied" ? <Check className="size-3" aria-hidden="true" /> :
+             <Copy className="size-3" aria-hidden="true" />}
+            {copyFeedback && <span className="whitespace-nowrap text-xs font-medium" aria-hidden="true">{copyFeedback}</span>}
+          </button>
+          <span className="sr-only" role="status">{copyFeedback}</span>
+        </>
+      ) : null}
 
       {!readOnly && !isUploading ? (
         <button

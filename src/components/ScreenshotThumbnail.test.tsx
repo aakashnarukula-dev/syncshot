@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,12 +23,13 @@ vi.mock("@crabnebula/tauri-plugin-drag", () => ({
   startDrag: startDragMock,
 }));
 
-const { downloadScreenshotToDownloads } = vi.hoisted(() => ({
+const { copyScreenshotToClipboard, downloadScreenshotToDownloads } = vi.hoisted(() => ({
+  copyScreenshotToClipboard: vi.fn().mockResolvedValue(true),
   downloadScreenshotToDownloads: vi.fn().mockResolvedValue("/Users/test/Downloads/shot.png"),
 }));
 vi.mock("@/lib/sync/screenshots", () => ({
   preloadScreenshotPaths: vi.fn(),
-  copyScreenshotToClipboard: vi.fn().mockResolvedValue(undefined),
+  copyScreenshotToClipboard,
   setScreenshotPinned: vi.fn().mockResolvedValue(undefined),
   shareScreenshotLink: vi.fn().mockResolvedValue("https://example.test/shot"),
   downloadScreenshotToDownloads,
@@ -523,6 +525,41 @@ describe("ThumbnailItem", () => {
       view.unmount();
       useSyncStore.setState({ uid, screenshots });
     }
+  });
+
+  it("confirms the copy on the selected thumbnail only after the clipboard write", async () => {
+    vi.useFakeTimers();
+    const success = vi.spyOn(toast, "success");
+    let finish!: (copied: boolean) => void;
+    copyScreenshotToClipboard.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const view = render(<><ThumbnailItem path="/managed/one.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly />
+      <ThumbnailItem path="/managed/two.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly /></>);
+    const [copy, otherCopy] = view.getAllByRole("button", { name: "Copy image" });
+    await act(async () => {
+      fireEvent.click(copy);
+      await vi.dynamicImportSettled();
+    });
+    expect(copyScreenshotToClipboard).toHaveBeenLastCalledWith("/managed/one.png");
+    expect(copy).not.toHaveTextContent("Copied");
+    expect(copy).toHaveAttribute("aria-disabled", "true");
+    await act(async () => { finish(true); });
+    expect(copy).toHaveTextContent("Copied");
+    expect(otherCopy).not.toHaveTextContent("Copied");
+    expect(success).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1500));
+    expect(copy).not.toHaveTextContent("Copied");
+  });
+
+  it("shows a failed clipboard write only on the thumbnail", async () => {
+    const success = vi.spyOn(toast, "success");
+    const error = vi.spyOn(toast, "error");
+    copyScreenshotToClipboard.mockResolvedValueOnce(false);
+    const view = render(<ThumbnailItem path="/managed/one.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly />);
+    const copy = view.getByRole("button", { name: "Copy image" });
+    await act(async () => { fireEvent.click(copy); await vi.dynamicImportSettled(); });
+    expect(copy).toHaveTextContent("Copy failed");
+    expect(success).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
   });
 
   it("places four actions in their requested corners and downloads the image", async () => {
