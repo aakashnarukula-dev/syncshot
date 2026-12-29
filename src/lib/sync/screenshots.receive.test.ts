@@ -42,6 +42,7 @@ import {
   downloadScreenshotToDownloads,
   invalidateStorageDownloadUrl,
   prepareScreenshotDragSource,
+  promisedScreenshot,
   releaseScreenshotDragSource,
   resolveScreenshotFullImageUrl,
   resolveScreenshotThumbnailUrl,
@@ -71,6 +72,37 @@ describe("screenshot drag source", () => {
     getDownloadURL.mockReset();
     useSyncStore.getState().reset();
     invalidateStorageDownloadUrl("users/u1/screenshots/doc123/full.png");
+  });
+
+  it("holds the first cloud drag until the original is published", async () => {
+    const store = useSyncStore.getState();
+    store.setScreenshots([makeDoc({ status: "thumb" })], false);
+    const pending = promisedScreenshot(cloudScreenshotPath("doc123", "abc"));
+    expect(getDownloadURL).not.toHaveBeenCalled();
+    store.setScreenshots([makeDoc({ fullUrl: "https://example.test/image" })], false);
+    await expect(pending).resolves.toMatchObject({ url: "https://example.test/image?syncshotVersion=abc" });
+  });
+
+  it("cancels a pending original on edits, account changes and timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useSyncStore.getState();
+      const start = () => {
+        store.setScreenshots([makeDoc({ status: "thumb" })], false);
+        return promisedScreenshot(cloudScreenshotPath("doc123", "abc"));
+      };
+      const edited = start();
+      store.setScreenshots([makeDoc({ sha256: "different" })], false);
+      await expect(edited).resolves.toBeNull();
+      const switched = start();
+      useSyncStore.setState({ uid: "another" });
+      await expect(switched).resolves.toBeNull();
+      const stalled = start();
+      vi.advanceTimersByTime(15_000);
+      await expect(stalled).resolves.toBeNull();
+      expect(getDownloadURL).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps an existing own-device staging file after drag", async () => {
@@ -250,4 +282,10 @@ it("renders bounded inline previews without a Storage lookup and rejects non-ima
   expect(getCachedThumbUrl(cloudScreenshotPath("doc123", "abc"))).toBe(preview);
   expect(getDownloadURL).not.toHaveBeenCalled();
   clearThumbs();
+});
+
+it("notices a repaired preview even when the encoded length stays the same", async () => {
+  const { screenshotsSignature } = await import("./types");
+  const signature = (preview: string) => screenshotsSignature([makeDoc({ preview })], false);
+  expect(signature("data:image/png;base64,AAAA")).not.toBe(signature("data:image/png;base64,BBBB"));
 });

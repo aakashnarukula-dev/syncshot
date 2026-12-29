@@ -86,6 +86,13 @@ bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, 
                                 break;
                             }
                         }
+                        // Never silently capture our own rail when the window
+                        // list races a display or space transition. Let Rust
+                        // use its hide-and-capture fallback.
+                        if (!excluded.count) {
+                            dispatch_semaphore_signal(finished);
+                            return;
+                        }
                     }
                     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
                                                                        excludingWindows:excluded];

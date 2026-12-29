@@ -26,3 +26,16 @@ it("recovers terminal errors and cancels reconnects on account or page changes",
   expect(start).toHaveBeenCalledTimes(4);
   expect(detach).toHaveBeenCalledTimes(4);
 });
+
+it("retries a synchronous registration failure and ignores obsolete callbacks", () => {
+  vi.useFakeTimers();
+  const start = vi.fn((_healthy: () => void, _failed: (e: Error) => void) => () => {});
+  const error = new Error("registration failed");
+  start.mockImplementationOnce(() => { throw error; });
+  const stop = retryWatch(start);
+  vi.advanceTimersByTime(1000);
+  start.mock.calls[0][1](error);
+  vi.advanceTimersByTime(5000);
+  expect(start).toHaveBeenCalledTimes(2);
+  stop();
+});

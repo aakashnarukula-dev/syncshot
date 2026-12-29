@@ -7,8 +7,8 @@ import { Check, Copy, Download, ImageOff, Link2, Loader2, Pin, PinOff, Trash2 } 
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { useSyncStore } from "@/stores/syncStore";
-import { getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
-import { cloudScreenshotId, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
+import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
+import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
 import { computePreloadRange, computeWindowRange, RAIL_THUMB_BUFFER, shouldLoadMore, windowItemTop, windowTotalHeight, type WindowRange } from "@/lib/railWindow";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
 import type { ColumnView } from "@/App";
@@ -538,10 +538,16 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (!url || !item?.sha256 || url.includes("syncshotVersion=")) return url;
     return `${url}${url.includes("?") ? "&" : "?"}syncshotVersion=${encodeURIComponent(item.sha256)}`;
   });
+  const inlineSrc = useSyncStore((state) => {
+    if (!cloudId) return "";
+    const item = state.screenshots.find((shot) => shot.id === cloudId);
+    return item && path === cloudScreenshotPath(item.id, item.sha256) ? item.preview ?? "" : "";
+  });
+  const [rejected, setRejected] = useState("");
   // Cache-first: a tile whose thumbnail blob URL is already in the module
   // cache commits it in its INITIAL state — remounting (scroll-back, or a
   // future column remount) paints with zero IPC, zero effects-first flash.
-  const [src, setSrc] = useState<string>(() => getCachedThumbUrl(path) ?? directRemoteSrc);
+  const [src, setSrc] = useState<string>(() => getCachedThumbUrl(path) || inlineSrc || directRemoteSrc);
   // URL availability is not pixel availability. Keep the shimmer visible until
   // WebKit actually decodes and paints the image (onLoad), including direct
   // Firebase URLs restored from Firestore.
@@ -691,8 +697,14 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     // covers a thumb that landed in the cache (via another tile's shared
     // request) between this tile's first render and this effect.
     const cached = getCachedThumbUrl(path);
-    if (cached) {
-      setSrc(cached);
+    // An inline hint may be truncated or stale. Let the ordinary URL/file
+    // pipeline run after a decode error, even if a preloader reseeded it.
+    if (cached && cached === rejected) dropThumb(path);
+    const preview = inlineSrc || cached;
+    const usable = cached?.startsWith("blob:") ? cached : preview;
+    if (usable && usable !== rejected) {
+      if (cached && cached !== usable) dropThumb(path);
+      setSrc(usable);
       setFailed(false);
       return;
     }
@@ -817,7 +829,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       request.release();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [directRemoteSrc, path]);
+  }, [directRemoteSrc, inlineSrc, path, rejected]);
 
   const beginDrag = () => {
     if (dragActiveRef.current) return;
@@ -924,6 +936,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           throw error;
         }
       } catch (error) {
+        if (!started && (finished || !pointerHeldRef.current)) return;
         console.error("startDrag failed:", error);
         dragDiagnostic("error");
         if (mountedRef.current) toast.error("Couldn't drag screenshot", {
@@ -1196,7 +1209,13 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             readyRef.current = false;
             setReady(false);
             const cached = getCachedThumbUrl(path);
-            if (cached && cached !== src) {
+            if (src.startsWith("data:") && src !== rejected) {
+              if (cached === src) dropThumb(path);
+              setRejected(src);
+              setSrc("");
+              return;
+            }
+            if (cached && cached !== src && cached !== rejected) {
               setSrc(cached);
               setFailed(false);
               return;

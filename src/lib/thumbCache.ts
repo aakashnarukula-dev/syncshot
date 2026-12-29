@@ -47,6 +47,9 @@ interface InflightEntry {
 }
 const inflight = new Map<string, InflightEntry>();
 
+let session = 0;
+export function thumbnailSession(): number { return session; }
+
 function requestBytes(
   path: string,
   load: () => Promise<ArrayBuffer>,
@@ -62,6 +65,7 @@ function requestBytes(
     const handle = gate.schedule(load);
     const promise = handle.promise.then(
       (bytes) => {
+        if (inflight.get(path) !== entry) return null;
         inflight.delete(path);
         if (bytes === null) return null;
         if (bytes.byteLength === 0) throw new ThumbLocalError("empty thumbnail");
@@ -70,6 +74,7 @@ function requestBytes(
         return url;
       },
       (err) => {
+        if (inflight.get(path) !== entry) return null;
         inflight.delete(path);
         throw err instanceof ThumbLocalError ? err : new ThumbLocalError(String(err));
       },
@@ -163,18 +168,26 @@ export async function cloneThumb(from: string, to: string): Promise<void> {
   // The publisher may already have seeded the destination with its compact
   // WebP. Keep that instead of copying a full-size optimistic import preview.
   if (cache.get(to)) return;
+  const started = session;
   const source = cache.get(from) ?? await primeThumb(from);
   if (!source) return;
   const blob = await fetch(source).then((response) => response.blob());
-  cache.set(to, URL.createObjectURL(blob));
+  if (session === started && !cache.get(to) && cache.get(from) === source) {
+    cache.set(to, URL.createObjectURL(blob));
+  }
 }
 
 /** Shot deleted — drop (and revoke) its cached thumbnail immediately. */
 export function dropThumb(path: string): void {
+  inflight.get(path)?.cancel();
+  inflight.delete(path);
   cache.delete(path);
 }
 
 /** Library wiped (sign-out) — drop and revoke everything. */
 export function clearThumbs(): void {
+  session++;
+  for (const request of inflight.values()) request.cancel();
+  inflight.clear();
   cache.clear();
 }

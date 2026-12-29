@@ -90,7 +90,7 @@ export function screenshotsSignature(
 ): string {
   let sig = hasMore ? "1" : "0";
   for (const i of items) {
-    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.preview?.length ?? 0}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}`;
+    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.preview ?? ""}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}`;
   }
   return sig;
 }

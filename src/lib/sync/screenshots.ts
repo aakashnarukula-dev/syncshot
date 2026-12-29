@@ -41,7 +41,7 @@ import { sha256Hex } from "./hash";
 import { retryWatch } from "./retryWatch";
 import { makeThumb } from "./thumbs";
 import { createDownloadUrlCache } from "./downloadUrlCache";
-import { cacheThumbBlob, cacheThumbDataUrl, getCachedThumbUrl, requestRemoteThumbUrl } from "@/lib/thumbCache";
+import { cacheThumbBlob, cacheThumbDataUrl, getCachedThumbUrl, requestRemoteThumbUrl, thumbnailSession } from "@/lib/thumbCache";
 import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
 import {
   SCREENSHOTS_PAGE_SIZE,
@@ -541,7 +541,7 @@ export async function shareScreenshotLink(
   device: DeviceRef,
   path: string,
 ): Promise<string> {
-  const cloudDoc = findDocForCachePath(path);
+  const cloudDoc = await originalForAction(path);
   if (cloudDoc?.status === "full" && cloudDoc.fullPath) return cloudDoc.fullUrl ?? downloadUrls.get(cloudDoc.fullPath);
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");
@@ -721,8 +721,9 @@ async function primeCloudThumbnail(item: ScreenshotDoc): Promise<void> {
     cacheThumbDataUrl(path, item.preview);
     return;
   }
+  const session = thumbnailSession();
   const url = await resolveScreenshotThumbnailUrl(item);
-  if (!url) return;
+  if (!url || thumbnailSession() !== session) return;
   const request = requestRemoteThumbUrl(
     cloudScreenshotPath(item.id, item.sha256),
     url,
@@ -774,10 +775,32 @@ export function clearPreloadedScreenshotImages(): void {
   void invoke("clear_remote_image_cache").catch(() => {});
 }
 
+// Inline pixels can arrive before Storage has the original. Only explicit
+// actions wait for the matching live document. Never poll, substitute a
+// preview for original bytes, or complete across an edit or account change.
+async function originalForAction(path: string): Promise<ScreenshotDoc | null> {
+  const item = findDocForCachePath(path);
+  if (!isCloudScreenshotPath(path) || item?.status !== "thumb") return item;
+  const owner = useSyncStore.getState().uid;
+  return new Promise((resolve) => {
+    const finish = (result: ScreenshotDoc | null) => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), 15_000);
+    const unsubscribe = useSyncStore.subscribe((state) => {
+      const next = findDocForCachePath(path);
+      if (state.uid !== owner || next?.id !== item.id || next.sha256 !== item.sha256) finish(null);
+      else if (next.status === "full" && next.fullPath) finish(next);
+    });
+  });
+}
+
 /** Copy full-resolution screenshot bytes to NSPasteboard without persisting a
  * Mac cache file. Local staging captures still use the existing file command. */
 export async function copyScreenshotToClipboard(path: string, expectedRevision?: number): Promise<boolean> {
-  const item = findDocForCachePath(path);
+  const item = await originalForAction(path);
   if (item?.fullPath) {
     const url = await resolveScreenshotFullImageUrl(item);
     if (!url) throw new Error("Screenshot is still uploading");
@@ -815,7 +838,7 @@ export async function downloadScreenshotToDownloads(path: string): Promise<strin
     });
   };
 
-  const item = findDocForCachePath(path);
+  const item = await originalForAction(path);
   if (item?.fullPath) return saveCloudItem(item);
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");
@@ -905,7 +928,7 @@ export async function ensureLocalScreenshot(path: string): Promise<string> {
   } catch {
     /* probe failed → treat as missing, try the cloud copy below */
   }
-  const docMatch = findDocForCachePath(path);
+  const docMatch = await originalForAction(path);
   if (docMatch?.fullPath) {
     const ownStagingPath = Object.entries(useSyncStore.getState().localCaptureDocIds)
       .find(([, id]) => id === docMatch.id)?.[0];
@@ -973,7 +996,7 @@ export async function retainCaptureForImmediateDrag(path: string): Promise<void>
 }
 
 export async function promisedScreenshot(path: string): Promise<{ url: string; name: string } | null> {
-  const item = findDocForCachePath(path);
+  const item = await originalForAction(path);
   if (!item) return null;
   const url = await resolveScreenshotFullImageUrl(item);
   return url ? { url, name: receivedCacheName(item) } : null;

@@ -9,6 +9,8 @@ const { startDragMock, prepareDragMock, releaseDragMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/thumbCache", () => ({
+  dropThumb: vi.fn(),
+  requestRemoteThumbUrl: vi.fn(() => ({ promise: Promise.resolve(null), release: vi.fn() })),
   getCachedThumbUrl: vi.fn(() => "data:image/png;base64,iVBORw0KGgo="),
   requestThumbUrl: vi.fn(() => ({
     promise: Promise.resolve(null),
@@ -136,6 +138,21 @@ describe("ThumbnailItem", () => {
     startDragMock.mockClear();
     prepareDragMock.mockClear();
     releaseDragMock.mockClear();
+  });
+
+  it("falls back to the versioned URL after an inline preview fails to decode", () => {
+    const item = { id: "bad", sha256: "abc", thumbUrl: "https://example.test/thumb",
+      preview: "data:image/png;base64,iVBORw0KGgo=" } as ScreenshotDoc;
+    const previous = useSyncStore.getState().screenshots;
+    useSyncStore.setState({ screenshots: [item] });
+    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)} onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    try {
+      fireEvent.error(view.getByAltText("Screenshot preview"));
+      expect(view.getByAltText("Screenshot preview").getAttribute("src")).toBe(item.thumbUrl + "?syncshotVersion=abc");
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ screenshots: previous });
+    }
   });
 
   it("removes Delete while a screenshot is pinned and restores it after unpinning", () => {

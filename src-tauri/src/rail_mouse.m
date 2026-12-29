@@ -39,10 +39,16 @@ static NSColor *pillColor(unsigned rgb) {
 
 @implementation SyncShotEdgePill
 - (NSView *)hitTest:(NSPoint)point { return nil; }
-- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; self.needsDisplay = YES; }
+- (void)viewDidChangeEffectiveAppearance {
+    if (@available(macOS 10.14, *)) [super viewDidChangeEffectiveAppearance];
+    self.needsDisplay = YES;
+}
 - (void)drawRect:(NSRect)dirty {
-    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
-        @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+    BOOL dark = NO;
+    if (@available(macOS 10.14, *)) {
+        dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
+            @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+    }
     // Match the rail's secondary, hover and border colors in index.css.
     unsigned fill = self.hovered ? (dark ? 0x15477f : 0xd8e6ff) : (dark ? 0x39485c : 0xdce5f6);
     unsigned ink = self.hovered ? (dark ? 0xd8e6ff : 0x092c58) : (dark ? 0xdce5f6 : 0x263449);
