@@ -132,15 +132,17 @@ private fun screenshotLabel(ctx: Context, item: ScreenshotEntity): String {
 private fun localFile(ctx: Context, sha: String, mime: String): File? =
     ImageFiles.findReceivedFile(ctx, sha, mime) ?: ImageFiles.findSharedFile(ctx, sha, mime)
 
+private data class LocalLookup(val file: File?)
+
 @Composable
-private fun screenshotFile(ctx: Context, item: ScreenshotEntity): State<File?> {
+private fun screenshotFile(ctx: Context, item: ScreenshotEntity): State<LocalLookup?> {
     val sha = item.sha256
     val mime = item.mime
-    val files = remember(ctx, sha, mime, item.status) {
+    val files = remember(ctx, sha, mime) {
         ImageFiles.receivedChanges
             .onSubscription { emit(sha) }
             .filter { it == sha }
-            .map { withContext(Dispatchers.IO) { localFile(ctx, sha, mime) } }
+            .map { withContext(Dispatchers.IO) { LocalLookup(localFile(ctx, sha, mime)) } }
     }
     return key(files) { files.collectAsState(initial = null) }
 }
@@ -155,7 +157,7 @@ private fun imageModels(
 ): List<ImageRequest> {
     val full = item.fullPath?.takeIf { item.status == "full" && it.isNotBlank() }
     val thumb = item.thumbPath?.takeIf { it.isNotBlank() }
-    val cacheKey = "${item.deviceUid}:${item.sha256}"
+    val cacheKey = "${item.deviceUid}:${item.sha256.ifBlank { item.id }}"
     fun request(source: Any, key: String, original: Boolean = false): ImageRequest {
         val builder = ImageRequest.Builder(ctx).data(source)
             .memoryCacheKey(key).diskCacheKey(key).setParameter("retry", retry, null)
@@ -166,8 +168,13 @@ private fun imageModels(
         return builder.build()
     }
     return buildList {
+        val preview = item.preview?.let {
+            runCatching { android.util.Base64.decode(it.substringAfter(";base64,"), android.util.Base64.DEFAULT) }.getOrNull()
+        }
+        if (!preferFull && preview != null) add(request(preview, "$cacheKey:thumb"))
         if (local != null) add(request(local, if (preferFull) "$cacheKey:local-full" else "$cacheKey:thumb", original = preferFull))
         if (preferFull && full != null) add(request(FirebaseRepo.storageRef(full), "$cacheKey:full", original = true))
+        if (preferFull && preview != null) add(request(preview, "$cacheKey:thumb"))
         if (thumb != null) add(request(FirebaseRepo.storageRef(thumb), "$cacheKey:thumb"))
         if (!preferFull && full != null) add(request(FirebaseRepo.storageRef(full), "$cacheKey:thumb"))
     }
@@ -298,9 +305,22 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
 @Composable
 private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifier, onClick: () -> Unit) {
     val local by screenshotFile(ctx, item)
-    val models = remember(item, local) { imageModels(ctx, item, local, preferFull = false) }
+    var retry by remember(item.id, item.sha256) { mutableIntStateOf(0) }
+    // Null means the disk lookup is still running. Don't start a cloud fetch
+    // for every locally cached tile during that first frame.
+    val models = remember(item, local, retry) {
+        if (local == null && item.preview == null) emptyList()
+        else imageModels(ctx, item, local?.file, preferFull = false, retry = retry)
+    }
     var attempt by remember(models) { mutableIntStateOf(0) }
     val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
+    val exhausted = models.isNotEmpty() && attempt >= models.size
+    LaunchedEffect(exhausted, retry) {
+        if (exhausted && retry < 3) {
+            kotlinx.coroutines.delay(1000L shl retry)
+            retry++
+        }
+    }
     Box(
         transition.testTag("screenshot_tile").aspectRatio(1f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -315,7 +335,7 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifi
                 modifier = Modifier.fillMaxSize(),
                 onError = { if (attempt < models.size) attempt++ },
             )
-        } else {
+        } else if (local != null) {
             Icon(painterResource(R.drawable.symbol_photo_library), description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (item.pinned) {
@@ -440,7 +460,7 @@ private fun FullScreenViewer(
             val isCurrent = page == pagerState.currentPage
             val local by screenshotFile(ctx, item)
             var retry by remember(item.id) { mutableIntStateOf(0) }
-            val models = remember(item, local, retry) { imageModels(ctx, item, local, preferFull = true, retry = retry) }
+            val models = remember(item, local, retry) { imageModels(ctx, item, local?.file, preferFull = true, retry = retry) }
             var attempt by remember(models) { mutableIntStateOf(0) }
             val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

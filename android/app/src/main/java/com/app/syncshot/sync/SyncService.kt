@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.room.withTransaction
+import androidx.work.await
 import com.app.syncshot.data.FirebaseRepo
 import com.app.syncshot.data.ImageFiles
 import com.app.syncshot.data.Prefs
@@ -35,6 +36,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Collections
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.google.firebase.auth.FirebaseAuth
 
 /** One foreground service does both directions:
@@ -44,10 +47,11 @@ import com.google.firebase.auth.FirebaseAuth
 class SyncService : Service() {
     @Volatile private var accessGranted = false
     @Volatile private var observer: ContentObserver? = null
-    private var lastSeenId: Long = 0
+    private val observerLock = Mutex()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val mediaChanges = Channel<Unit>(Channel.CONFLATED)
-    private val uploadsInFlight = Collections.synchronizedSet(mutableSetOf<Long>())
+    private val uploadsInFlight = Collections.synchronizedSet(mutableSetOf<Uri>())
+    private val processing = Semaphore(3)
     private var serviceOwner: String? = null
     private val authListener = FirebaseAuth.AuthStateListener { auth ->
         if (auth.currentUser?.uid != serviceOwner) stopSelf()
@@ -67,11 +71,32 @@ class SyncService : Service() {
             startForeground(1, notif)
         }
         scope.launch {
-            accessGranted = runCatching { com.app.syncshot.data.AccountAccess.check(this@SyncService) }.getOrDefault(false)
+            var retry = 1_000L
+            while (isActive && serviceOwner != null && FirebaseRepo.uid == serviceOwner) {
+                try {
+                    accessGranted = com.app.syncshot.data.AccountAccess.check(this@SyncService)
+                    break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Boot and OS restarts often precede network connectivity.
+                    delay(retry)
+                    retry = (retry * 2).coerceAtMost(60_000L)
+                }
+            }
             if (!accessGranted || FirebaseRepo.uid != serviceOwner) { stopSelf(); return@launch }
             launch {
                 for (change in mediaChanges) {
-                    try { checkForNewScreenshots() } catch (_: SecurityException) { /* Photo access was revoked. */ }
+                    try {
+                        val owner = serviceOwner ?: break
+                        MediaInbox.scan(this@SyncService, owner) { uri -> uploadImmediately(uri, owner) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep observing after provider failures. Cursor is unchanged.
+                        delay(1500)
+                        mediaChanges.trySend(Unit)
+                    }
                 }
             }
             startScreenshotObserverIfPermitted()
@@ -246,54 +271,16 @@ class SyncService : Service() {
      * grant it after this foreground service has started. Never query MediaStore
      * without the runtime grant, and make a later start command attach exactly
      * one observer. */
-    private fun startScreenshotObserverIfPermitted() {
-        if (observer != null || !hasImagePermission()) return
-        val latest = latestImageId()
+    private suspend fun startScreenshotObserverIfPermitted() = observerLock.withLock {
+        val owner = serviceOwner ?: return@withLock
+        if (!com.app.syncshot.data.ImageAccess.full(this) || FirebaseRepo.uid != owner) return@withLock
         synchronized(this) {
             if (observer == null && scope.isActive) {
-                lastSeenId = latest
                 registerObserver()
-                // A screenshot can arrive between reading the watermark and registering.
-                mediaChanges.trySend(Unit)
+                MediaChangeWorker.watch(this, owner)
             }
         }
-    }
-
-    private fun hasImagePermission() = com.app.syncshot.data.ImageAccess.granted(this)
-
-    private fun latestImageId(): Long {
-        val proj = arrayOf(MediaStore.Images.Media._ID)
-        contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, proj, null, null,
-            "${MediaStore.Images.Media._ID} DESC"
-        )?.use { c -> if (c.moveToFirst()) return c.getLong(0) }
-        return 0
-    }
-
-    private fun checkForNewScreenshots() {
-        val locationColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
-        val proj = arrayOf(
-            MediaStore.Images.Media._ID,
-            locationColumn,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-        )
-        val sel = "${MediaStore.Images.Media._ID} > ?"
-        contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, proj, sel,
-            arrayOf(lastSeenId.toString()), "${MediaStore.Images.Media._ID} ASC"
-        )?.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val pathCol = c.getColumnIndexOrThrow(locationColumn)
-            val bucketCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            while (c.moveToNext()) {
-                val id = c.getLong(idCol)
-                lastSeenId = maxOf(lastSeenId, id)
-                val where = (c.getString(pathCol) ?: "") + (c.getString(bucketCol) ?: "")
-                if (!where.contains("Screenshot", ignoreCase = true)) continue
-                val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
-                uploadImmediately(id, uri)
-            }
-        }
+        mediaChanges.trySend(Unit)
     }
 
     /**
@@ -304,28 +291,16 @@ class SyncService : Service() {
      * MediaStore may notify while the screenshot writer is still finalizing the
      * row. A few short retries cover that race without delaying the normal path.
      */
-    private fun uploadImmediately(id: Long, uri: Uri) {
-        val owner = serviceOwner?.takeIf { FirebaseRepo.uid == it } ?: return
-        if (!uploadsInFlight.add(id)) return
+    private suspend fun uploadImmediately(uri: Uri, owner: String) {
+        if (uri in uploadsInFlight) return
         // Persist the fallback before the foreground attempt, so process death
         // during the upload cannot leave a screenshot with no retry scheduled.
-        UploadWorker.enqueue(this, uri, owner)
+        UploadWorker.enqueue(this, uri, owner).await()
+        if (!uploadsInFlight.add(uri)) return
         scope.launch {
             try {
-                for (attempt in 0 until 4) {
-                    try {
-                        val image = ImageFiles.stageUpload(this@SyncService, uri)
-                        try {
-                            FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
-                        } finally {
-                            image.delete()
-                        }
-                        UploadWorker.complete(this@SyncService, uri, owner)
-                        return@launch
-                    } catch (error: IOException) {
-                        if (attempt == 3) throw error
-                        delay(75L * (attempt + 1))
-                    }
+                processing.withPermit {
+                    publishCapture(uri, owner)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -334,7 +309,25 @@ class SyncService : Service() {
             } catch (_: Exception) {
                 // WorkManager owns the retry when the fast path fails.
             } finally {
-                uploadsInFlight.remove(id)
+                uploadsInFlight.remove(uri)
+            }
+        }
+    }
+
+    private suspend fun publishCapture(uri: Uri, owner: String) {
+        for (attempt in 0 until 4) {
+            try {
+                val image = ImageFiles.stageUpload(this@SyncService, uri)
+                try {
+                    FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
+                } finally {
+                    image.delete()
+                }
+                UploadWorker.complete(this@SyncService, uri, owner)
+                return
+            } catch (error: IOException) {
+                if (attempt == 3) throw error
+                delay(75L * (attempt + 1))
             }
         }
     }
@@ -343,7 +336,7 @@ class SyncService : Service() {
         // Re-check on every explicit start so granting image access from the UI
         // after the service was already alive enables local screenshot uploads.
         if (accessGranted) scope.launch { startScreenshotObserverIfPermitted() }
-        return START_NOT_STICKY
+        return if (serviceOwner != null) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -359,7 +352,13 @@ class SyncService : Service() {
     companion object {
         fun start(ctx: Context) {
             val i = Intent(ctx, SyncService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+            try {
+                ctx.startForegroundService(i)
+            } catch (_: IllegalStateException) {
+                // A restricted background start (e.g. downgraded FCM) must
+                // not crash the process or disable system-triggered uploads.
+                FirebaseRepo.uid?.let { if (com.app.syncshot.data.ImageAccess.full(ctx)) MediaChangeWorker.watch(ctx, it) }
+            }
         }
     }
 }

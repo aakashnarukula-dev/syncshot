@@ -60,6 +60,7 @@ object FirebaseRepo {
 
     /** Sign this device out and clear local state, including downloaded images. */
     fun signOutLocal(ctx: Context) {
+        uid?.let { com.app.syncshot.sync.MediaChangeWorker.stop(ctx, it) }
         auth.signOut()
         AccountAccess.clear(ctx)
         Prefs(ctx).clear()
@@ -124,6 +125,9 @@ object FirebaseRepo {
             ?: throw IncompleteScreenshotException()
         check(requireUid() == uid) { "Account changed during upload" }
         val dao = AppDb.get(ctx).screenshots()
+        val preview = thumb.bytes.takeIf { it.size <= 16_384 }?.let {
+            "data:image/webp;base64," + android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)
+        }
         // Show the local original before access checks or Firestore round trips.
         // Never replace an already-synced row with an optimistic retry.
         runCatching {
@@ -135,7 +139,7 @@ object FirebaseRepo {
                     id = "sha256-$sha", sha256 = sha, createdAt = System.currentTimeMillis(),
                     deviceUid = uid, deviceName = Build.MODEL ?: "Android", platform = PLATFORM_ANDROID,
                     width = thumb.width, height = thumb.height, bytes = size,
-                    mime = type.mime, thumbPath = null, fullPath = null, status = "local",
+                    mime = type.mime, thumbPath = null, fullPath = null, status = "local", preview = preview,
                 ))
             }
         }
@@ -168,9 +172,13 @@ object FirebaseRepo {
             }
 
             val thumbRef = storage.getReference(thumbPath)
-            thumbRef
-                .putBytes(thumb.bytes, StorageMetadata.Builder().setContentType("image/webp").build())
-                .await()
+            val thumbUpload = async {
+                val task = thumbRef.putBytes(thumb.bytes, StorageMetadata.Builder().setContentType("image/webp").build())
+                try { task.await() } finally { if (!task.isComplete) task.cancel() }
+            }
+            // Inline pixels can travel in the transaction immediately. Older
+            // clients still receive the Storage paths and subsequent URL update.
+            if (preview == null) thumbUpload.await()
             val metadata = mapOf(
                     "sha256" to sha,
                     "device" to mapOf("uid" to uid, "deviceId" to Prefs(ctx).deviceId, "name" to (Build.MODEL ?: "Android"), "platform" to PLATFORM_ANDROID),
@@ -178,6 +186,7 @@ object FirebaseRepo {
                     "height" to thumb.height,
                     "mime" to type.mime,
                     "thumbPath" to thumbPath,
+                    "preview" to preview,
                     "thumbUrl" to null,
                     // The path is deterministic and safe to publish while bytes
                     // finish uploading. Status remains "thumb" until completion.
@@ -196,6 +205,7 @@ object FirebaseRepo {
                 }
             }.await()
 
+            thumbUpload.await()
             val thumbUrlUpdate = async {
                 runCatching {
                     docRef.update("thumbUrl", thumbRef.downloadUrl.await().toString()).await()

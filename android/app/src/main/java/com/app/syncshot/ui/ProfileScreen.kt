@@ -55,6 +55,11 @@ import kotlinx.coroutines.withContext
 fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
     if (onBack != null) BackHandler(onBack = onBack)
     val ctx = LocalContext.current
+    var fullAccess by remember { mutableStateOf(com.app.syncshot.data.ImageAccess.full(ctx)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(ctx) {
+        fullAccess = com.app.syncshot.data.ImageAccess.full(ctx)
+        onPauseOrDispose { }
+    }
     val scope = rememberCoroutineScope()
     val prefs = remember(ctx) { Prefs(ctx) }
     val auth = remember { com.google.firebase.auth.FirebaseAuth.getInstance() }
@@ -155,6 +160,14 @@ fun ProfileScreen(onSignedOut: () -> Unit, onBack: (() -> Unit)? = null) {
                     actionLabel = "Sign out",
                     onAction = { confirmSignOut = true },
                 )
+            }
+
+            if (!fullAccess && FirebaseRepo.signedIn) item {
+                Text("Allow access to all photos to sync new screenshots automatically. You can still upload individual screenshots manually.")
+                TextButton(onClick = {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${ctx.packageName}")))
+                }) { Text("Open app settings") }
             }
 
             if (FirebaseRepo.signedIn && !googleLinked) {

@@ -52,16 +52,16 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
     }
 
     companion object {
-        fun enqueue(ctx: Context, uri: Uri, owner: String) {
+        fun enqueue(ctx: Context, uri: Uri, owner: String, immediate: Boolean = false): androidx.work.Operation {
             val req = OneTimeWorkRequestBuilder<UploadWorker>()
                 .setInputData(workDataOf("uri" to uri.toString(), "uid" to owner))
                 .setConstraints(
                     Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
                 )
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-                .setInitialDelay(10, TimeUnit.SECONDS)
+                .setInitialDelay(if (immediate) 0 else 3, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(ctx).enqueueUniqueWork(
+            return WorkManager.getInstance(ctx).enqueueUniqueWork(
                 name(owner, uri),
                 ExistingWorkPolicy.KEEP,
                 req,
@@ -72,6 +72,6 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             WorkManager.getInstance(ctx).cancelUniqueWork(name(owner, uri))
         }
 
-        private fun name(owner: String, uri: Uri): String = "syncshot-upload-$owner-${uri.lastPathSegment ?: uri}"
+        private fun name(owner: String, uri: Uri): String = "syncshot-upload-$owner-$uri"
     }
 }

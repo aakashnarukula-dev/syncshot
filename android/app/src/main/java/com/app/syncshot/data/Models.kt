@@ -22,6 +22,7 @@ data class ScreenshotDoc(
     val status: String,
     val pinned: Boolean = false,
     val pinnedAt: Long? = null,
+    val preview: String? = null,
 ) {
     companion object {
         /** Uses ESTIMATE for the server timestamp so optimistic local writes sort
@@ -43,6 +44,9 @@ data class ScreenshotDoc(
                 height = (doc.getLong("height") ?: 0L).toInt(),
                 bytes = doc.getLong("bytes") ?: 0L,
                 mime = doc.getString("mime") ?: "image/png",
+                preview = (doc.get("preview") as? String)?.takeIf {
+                    it.length <= 22_000 && it.startsWith("data:image/") && it.contains(";base64,")
+                },
                 thumbPath = doc.getString("thumbPath"),
                 fullPath = doc.getString("fullPath"),
                 status = doc.getString("status") ?: "thumb",

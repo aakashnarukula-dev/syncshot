@@ -30,8 +30,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
-        versionName = "2.0.29"
+        versionCode = 32
+        versionName = "2.0.30"
 
         if (!hasGoogleServicesConfig) {
             // Firebase client configuration is public (authorization is

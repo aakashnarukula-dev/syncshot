@@ -108,7 +108,7 @@ xattr -d com.apple.quarantine /Applications/SyncShot.app
 
 ### Android updates
 
-Install the [current signed Android APK](https://syncshot-app.web.app/download/android-v2). If you already have 2.0.23, 2.0.24, or 2.0.25, install it once over the existing copy to keep your gallery and sign-in and re-enable in-app updates. Versions through 2.0.22 were signed with the original key and use the [legacy download](https://syncshot-app.web.app/download/android).
+For **fresh installs only**, download [SyncShot for Android](https://syncshot-app.web.app/download/android-v3). This release uses a new signing key. Existing users should keep the installed app and protect any unsynced files. Android cannot install this download over an earlier signing identity. Versions 2.0.23–2.0.29 use the [v2 download](https://syncshot-app.web.app/download/android-v2). Versions through 2.0.22 use the [legacy download](https://syncshot-app.web.app/download/android).
 
 SyncShot checks at launch, while open, and periodically in the background. On 2.0.26 and later, a Firebase push also triggers a check when a release goes live on the current feed. Allow notifications to see update alerts while the app is closed. Tap **Install** in SyncShot to download and verify the update, then follow Android’s prompts. You can also check from **Profile**.
 
@@ -121,7 +121,7 @@ python3 scripts/firebase-release.py --android-apk android/app/build/outputs/apk/
 python3 scripts/firebase-release.py --promote-android
 ```
 
-Promotion deploys Hosting, verifies the live manifest and APK hash, then announces the release through Firebase Cloud Messaging. If only the announcement fails, retry with `--announce-android`. Use `--validate-announcement` to validate the live release and push request without sending an alert. The publisher also needs FCM send permission on the SyncShot project. The commands default to the current signing key. Use `--android-channel legacy` only for an APK signed with the original key.
+Promotion deploys Hosting, verifies the live manifest and APK hash, then announces the release through Firebase Cloud Messaging. If only the announcement fails, retry with `--announce-android`. Use `--validate-announcement` to validate the live release and push request without sending an alert. The publisher also needs FCM send permission on the SyncShot project. The commands default to the current signing key. The v3 download is for fresh installs. Keep existing installations and unsynced files intact. Use `--android-channel v2` or `--android-channel legacy` only with the corresponding older signing key. Each certificate has its own download, manifest and notification topic.
 
 For a Mac-only release, stage the installer and deploy Hosting.
 
@@ -130,7 +130,7 @@ python3 scripts/firebase-release.py --mac-app src-tauri/target/release/bundle/ma
 (cd syncshot-landing && firebase deploy --only hosting:landing --project syncshot-v2)
 ```
 
-Deploying the landing site promotes the staged redirects and Android update manifests together. The permanent installer links are [Android](https://syncshot-app.web.app/download/android-v2) and [Mac](https://syncshot-app.web.app/download/mac).
+Deploying the landing site promotes the staged redirects and Android update manifests together. The permanent installer links are [Android](https://syncshot-app.web.app/download/android-v3) and [Mac](https://syncshot-app.web.app/download/mac).
 
 ### Build from source
 

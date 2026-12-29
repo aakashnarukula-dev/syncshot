@@ -1,0 +1,7 @@
+{
+  "versionCode": 32,
+  "versionName": "2.0.30",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.30-4438c518b071f2106eadd7645c28b62712da4ffe974d1c2cc59f561408da3096.apk?alt=media",
+  "sha256": "4438c518b071f2106eadd7645c28b62712da4ffe974d1c2cc59f561408da3096",
+  "notes": "Faster screenshot previews, automatic recovery of missed Android captures and more reliable background sync. This release requires a fresh install."
+}

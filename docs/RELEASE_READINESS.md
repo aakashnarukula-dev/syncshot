@@ -57,7 +57,9 @@ Phone users should connect Google while still signed into their existing account
 
 ## Local Android release signing
 
-Release key is stored outside Git at `~/.config/syncshot-signing/release.jks`; its local Gradle properties are `android/keystore.properties` (ignored). Back up both securely. Do not regenerate the key for updates, publish it, or commit it. A prior debug-signed install cannot be updated using this new release certificate without migration/reinstallation; do not uninstall an existing app until its data and account are secured.
+From Android 2.0.30, fresh installs use the v3 signing identity. Keep its private keystore and Gradle signing properties together in a secure backup outside Git. On the release Mac they are named `release-v3.jks` and `release-v3.properties` under `~/.config/syncshot-signing/`. The ignored `android/keystore.properties` points to the latter. The release script checks the matching public certificate before upload. Keep the v2 and legacy feeds unchanged unless the corresponding signing key is available.
+
+Historical setup for earlier releases follows. Release key is stored outside Git at `~/.config/syncshot-signing/release.jks`; its local Gradle properties are `android/keystore.properties` (ignored). Back up both securely. Do not regenerate the key for updates, publish it, or commit it. A prior debug-signed install cannot be updated using this new release certificate without migration/reinstallation; do not uninstall an existing app until its data and account are secured.
 
 ## Android duplicate/empty-preview repair — 2.0.11
 

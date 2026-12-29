@@ -13,6 +13,10 @@ internal object ImageAccess {
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
+    // Selected-photo access cannot see future system screenshots.
+    fun full(context: Context) = ContextCompat.checkSelfPermission(context, permissions().first()) ==
+        PackageManager.PERMISSION_GRANTED
+
     fun granted(context: Context) = permissions().any {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }

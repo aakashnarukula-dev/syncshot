@@ -13,6 +13,9 @@ import coil.request.Options
 import com.app.syncshot.data.FirebaseRepo
 import com.google.firebase.storage.StorageReference
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import com.app.syncshot.data.ImageFiles
 import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
@@ -34,7 +37,11 @@ class StorageFetcher(
         if (!thumbnail) {
             val file = File.createTempFile("syncshot-", ".preview", options.context.cacheDir)
             try {
-                FirebaseRepo.downloadFull(ref, file)
+                if (options.diskCacheKey?.endsWith(":thumb") == true) {
+                    // Bound only the grid fallback, never a user-requested original.
+                    withTimeoutOrNull(12_000) { FirebaseRepo.downloadFull(ref, file) }
+                        ?: throw IOException("Preview download timed out")
+                } else FirebaseRepo.downloadFull(ref, file)
                 return SourceResult(
                     source = ImageSource(file.toOkioPath(), FileSystem.SYSTEM, null, Closeable { file.delete() }),
                     mimeType = null,
@@ -56,7 +63,20 @@ class StorageFetcher(
                 )
             }
         }
-        val bytes = ref.getBytes(MAX_THUMB_BYTES).await()
+        // The Storage SDK can retry internally for minutes. A cancelled Coil
+        // request must release its transfer so it cannot starve visible tiles.
+        val bytes = withTimeoutOrNull(5_000) {
+            val output = ByteArrayOutputStream()
+            val task = ref.getStream { _, input ->
+                input.use { ImageFiles.copyImage(it, output, MAX_THUMB_BYTES, "Thumbnail exceeds limit") }
+            }
+            try {
+                task.await()
+                output.toByteArray()
+            } finally {
+                if (!task.isComplete) task.cancel()
+            }
+        } ?: throw IOException("Thumbnail download timed out")
         if (cache != null && options.diskCachePolicy.writeEnabled) {
             cache.openEditor(key)?.let { editor ->
                 try {

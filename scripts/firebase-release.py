@@ -30,6 +30,10 @@ class AndroidChannel:
 
 ANDROID_CHANNELS = {
     "current": AndroidChannel(
+        "/android-update-v3.json", "/download/android-v3", "syncshot_android_releases_v3",
+        "87aded50ea5aa64b64df35e660fa0d3d01a6217ca2d0cc7d312521f22668c531",
+    ),
+    "v2": AndroidChannel(
         "/android-update-v2.json", "/download/android-v2", "syncshot_android_releases_v2",
         "07ee0e7bbba1cb677ee93abee7cb5ec037271e971636b3d3b5a74e4a2c3b3383",
     ),
@@ -166,7 +170,7 @@ def main():
     group.add_argument("--validate-announcement", action="store_true", help="Validate the live release and FCM request without sending it.")
     parser.add_argument("--notes", default="", help="Release notes to show in Android. Use with --android-apk.")
     parser.add_argument("--android-channel", choices=ANDROID_CHANNELS, default="current",
-                        help="Use legacy only when publishing with the original signing key.")
+                        help="Use v2 or legacy only with that channel’s signing key.")
     args = parser.parse_args()
     channel = ANDROID_CHANNELS[args.android_channel]
     if args.notes and (not args.android_apk or len(args.notes.encode()) > 1000):

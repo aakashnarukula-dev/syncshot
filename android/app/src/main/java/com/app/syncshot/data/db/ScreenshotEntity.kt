@@ -31,6 +31,7 @@ data class ScreenshotEntity(
     val status: String,
     @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
     val pinnedAt: Long? = null,
+    val preview: String? = null,
 ) {
     companion object {
         fun of(d: ScreenshotDoc) = ScreenshotEntity(
@@ -45,6 +46,7 @@ data class ScreenshotEntity(
             bytes = d.bytes,
             mime = d.mime,
             thumbPath = d.thumbPath,
+            preview = d.preview,
             fullPath = d.fullPath,
             status = d.status,
             pinned = d.pinned,

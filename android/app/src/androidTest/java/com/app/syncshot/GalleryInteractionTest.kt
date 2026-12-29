@@ -1,6 +1,9 @@
 package com.app.syncshot
 
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithTag
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,6 +25,35 @@ import java.util.UUID
 
 class GalleryInteractionTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun livePreviewIsVisibleBeforeOriginalOrStorageUrlExists() {
+        val ctx = ui.activity
+        val id = UUID.randomUUID().toString()
+        val owner = "preview-$id"
+        val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.GREEN)
+        val bytes = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)
+        bitmap.recycle()
+        val preview = "data:image/png;base64," +
+            android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP)
+        val dao = AppDb.get(ctx).screenshots()
+        val item = ScreenshotEntity(id, id, System.currentTimeMillis(), owner, "Test Mac", "mac",
+            24, 24, 0, "image/png", null, null, "thumb", preview = preview)
+        try {
+            runBlocking { dao.upsertAll(listOf(item)) }
+            ui.setContent { SsxTheme { RootScreen(owner, onSignedOut = {}) } }
+            ui.waitUntil(15000) { ui.onAllNodes(hasContentDescription("Test Mac", substring = true))
+                .fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(15000) {
+                val pixels = ui.onNodeWithTag("screenshot_tile").captureToImage().toPixelMap()
+                val center = pixels[pixels.width / 2, pixels.height / 2]
+                center.green > 0.9f && center.red < 0.1f && center.blue < 0.1f
+            }
+        } finally {
+            runBlocking { dao.deleteImage(owner, id, id) }
+        }
+    }
 
     @Test fun pinnedScreenshotAppearsFirstAndProtectsTheDeleteAction() {
         val ctx = ui.activity
