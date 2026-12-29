@@ -16,7 +16,7 @@ command -v firebase >/dev/null
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 for test in rail_position rail_hover; do
-  xcrun clang -fobjc-arc -framework AppKit -framework WebKit "src-tauri/tests/$test.m" -o "$tmp/$test"
+  xcrun clang -fobjc-arc -framework AppKit -framework WebKit -framework QuartzCore "src-tauri/tests/$test.m" -o "$tmp/$test"
   "$tmp/$test" dist/assets/*.css
 done
 pnpm tauri build --bundles app --target aarch64-apple-darwin -- --locked

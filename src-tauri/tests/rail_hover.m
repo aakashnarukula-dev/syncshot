@@ -77,17 +77,57 @@ int main(int argc, const char **argv) {
         probe.testPoint = NSMakePoint(90, 50);
         [probe refreshCursor];
         check(probe, -10, 50, @"0,0"); // Exit while a probe is in flight.
-        // Test the shipping CSS in WebKit. No motion should be started when
-        // the user has requested Reduce Motion.
-        NSString *motion = evaluate(view, @"(()=>{const el=document.createElement('div');"
-            "el.className='bs-glass-rail fixed inset-x-0 bottom-0';document.body.append(el);"
-            "const a=el.getAnimations().find(a=>a.animationName==='syncshot-genie');"
-            "if(matchMedia('(prefers-reduced-motion:reduce)').matches)return !a;"
-            "if(!a)return false; a.pause();a.currentTime=75;"
-            "const mid=el.getBoundingClientRect().height; a.finish();"
-            "const full=el.getBoundingClientRect().height; a.reverse();"
-            "a.finish(); return mid>0 && mid<full && a.currentTime===0})()");
-        assert(motion.boolValue);
-        puts("Inactive WebKit controls and reversible shelf animation passed");
+        // Use a non-interactive test window, never the user's screenshots.
+        window.alphaValue = 0;
+        window.ignoresMouseEvents = YES;
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [window orderBack:nil];
+        void *raw = (__bridge void *)view;
+        syncshot_set_rail_mouse_monitor(raw, true);
+        SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
+        assert(syncshot_place_rail(raw, 40, 38, false));
+        evaluate(view, @"document.body.innerHTML='<div class=\"bs-glass-rail fixed inset-x-0 bottom-0\" "
+            "style=\"background:#03aaff\">Sample</div>';true");
+        assert(syncshot_place_rail(raw, 1024, 214, false));
+        if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            assert(mouse.genie);
+            waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress > .25; });
+            assert(mouse.genie.snapshot);
+            assert(view.alphaValue == 0);
+            mouse.genie.progress = .4;
+            [mouse.genie renderFrame];
+            CGImageRef frame = (__bridge CGImageRef)mouse.genie.surface.contents;
+            assert(frame);
+            NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:frame];
+            NSInteger x = round(mouse.genie.anchor * bitmap.pixelsWide / NSWidth(mouse.genie.bounds));
+            NSColor *center = [[bitmap colorAtX:x y:bitmap.pixelsHigh/2] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            assert(center.blueComponent > .9 && center.redComponent < .4);
+            assert([bitmap colorAtX:5 y:5].alphaComponent == 0);
+            assert([bitmap colorAtX:x y:bitmap.pixelsHigh-2].alphaComponent == 0);
+            CGFloat mid = mouse.genie.progress;
+            assert(syncshot_place_rail(raw, 40, 38, false));
+            assert(mouse.genie.closing && mouse.genie.progress == mid);
+            waitFor(^BOOL{ return mouse.genie.progress < mid; });
+            assert(syncshot_place_rail(raw, 1024, 214, false));
+            assert(mouse.genie && !mouse.genie.closing);
+            waitFor(^BOOL{ return !mouse.genie; });
+        } else assert(!mouse.genie);
+        assert(view.alphaValue == 1 && NSWidth(view.bounds) > 40);
+        assert(syncshot_place_rail(raw, 40, 38, false));
+        if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress < .65; });
+            assert(mouse.genie && mouse.genie.snapshot);
+        }
+        waitFor(^BOOL{ return !mouse.genie; });
+        assert(NSWidth(view.bounds) == 40 && view.alphaValue == 1);
+        assert(syncshot_place_rail(raw, 1024, 214, false));
+        syncshot_set_rail_mouse_monitor(raw, false);
+        assert(!mouse.genie && view.alphaValue == 1);
+        [window orderOut:nil];
+        CGRect neck = genieRow(.4, 0, 1024, 338);
+        assert(CGRectGetMidX(neck) == 338 && neck.size.width == 32);
+        assert(genieRow(.4, 1, 1024, 338).size.width > 800);
+        assert(genieRow(1, 0, 1024, 338).size.width == 1024);
+        puts("Inactive WebKit controls and reversible classic genie passed");
     }
 }

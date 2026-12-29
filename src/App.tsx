@@ -80,11 +80,6 @@ function isManagedScreenshotPath(path: string, dir: string, outbox?: string | nu
   return path.startsWith(root);
 }
 
-function shelfAnimation() {
-  return document.querySelector(".bs-glass-rail")?.getAnimations?.()
-    .find(animation => (animation as CSSAnimation).animationName === "syncshot-genie");
-}
-
 type CaptureMode = "region" | "fullscreen" | "window";
 
 // Cosmetic window flags (decorations/title/alwaysOnTop/contentProtected) can
@@ -272,7 +267,8 @@ function MainApp() {
     const listeners = nativeListeners();
     void listeners.add(getCurrentWindow().onResized(({ payload: size }) => {
       // onResized reports physical pixels. The 40pt launcher is 80px at 2x.
-      if (isCapturingRef.current || railTransition.current.moving || modeRef.current !== "thumbnail" || size.width > 96 || isCollapsedRef.current) return;
+      if (modeRef.current !== "thumbnail" || size.width > 96) return;
+      if (!isCollapsedRef.current && (isCapturingRef.current || railTransition.current.moving || window.innerWidth > 100)) return;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
     })).catch(console.error);
@@ -465,13 +461,9 @@ function MainApp() {
   const setRailCollapsed = useCallback((collapsed: boolean) => {
     if (isCollapsedRef.current === collapsed) return;
     isCollapsedRef.current = collapsed;
-    // Keep the content mounted until the reverse animation reaches the
-    // launcher. A second click can change direction without flashing a frame.
-    if (!collapsed) {
-      setIsCollapsed(false);
-      const opening = shelfAnimation();
-      if (opening && opening.playbackRate < 0) opening.reverse();
-    }
+    // Keep the live shelf mounted while AppKit takes its snapshot. The
+    // actual resize below the notch signals completion, even on reversal.
+    if (!collapsed) flushSync(() => setIsCollapsed(false));
     const transition = railTransition.current;
     const generation = ++transition.generation;
     transition.moving = true;
@@ -482,18 +474,9 @@ function MainApp() {
       }
       try {
         if (collapsed) {
-          const animation = shelfAnimation();
-          if (animation && animation.playbackRate > 0) {
-            animation.reverse();
-            // Background WebKit surfaces can suspend animation callbacks.
-            await Promise.race([animation.finished.catch(() => {}), new Promise(resolve => setTimeout(resolve, 310))]);
-          }
-          if (generation !== transition.generation || !isCollapsedRef.current || modeRef.current !== "thumbnail") {
-            if (animation && animation.playbackRate < 0) animation.reverse();
-            return;
-          }
-          setIsCollapsed(true);
+          if (modeRef.current !== "thumbnail") return;
           await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
+          if (isCollapsedRef.current && window.innerWidth <= 100) setIsCollapsed(true);
         } else await setRailFrame(THUMB_WIDTH, SHELF_HEIGHT);
       } catch (error) {
         console.error("Could not resize screenshot rail", error);

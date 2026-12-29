@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
+#import "rail_genie.h"
 
 static NSScreen *railScreenAtPoint(NSPoint point) {
     for (NSScreen *screen in NSScreen.screens) {
@@ -73,6 +74,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
 @interface SyncShotRailMouse : NSObject
 @property(weak) WKWebView *view;
 @property(strong) SyncShotLauncher *handle;
+@property(strong) SyncShotGenie *genie;
 @property NSWindowLevel previousLevel;
 @property NSRect launcher;
 @property(strong) id token;
@@ -123,6 +125,69 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:NO];
     [self placeHandle:launcher];
     [window displayIfNeeded];
+}
+- (void)stopGenie {
+    if (!self.genie) return;
+    [self.genie.clock invalidate];
+    [self.genie removeFromSuperview];
+    self.genie = nil;
+    self.view.alphaValue = 1;
+}
+- (void)finishGenie:(BOOL)closing {
+    if (closing) {
+        self.preferredWidth = 40;
+        self.preferredHeight = NSHeight(self.launcher);
+        [self placeOnScreen:self.view.window.screen ?: NSScreen.mainScreen];
+    }
+    [self stopGenie];
+    [self refreshCursor];
+}
+- (void)animateShelf:(BOOL)closing {
+    WKWebView *view = self.view;
+    NSView *host = view.window.contentView;
+    CGFloat top = NSHeight(self.launcher);
+    NSRect shelf = NSMakeRect(0, top, NSWidth(view.bounds), NSHeight(view.bounds) - top);
+    SyncShotGenie *genie = [[SyncShotGenie alloc] initWithFrame:[host convertRect:shelf fromView:view]];
+    self.genie = genie;
+    genie.progress = closing ? 1 : 0;
+    genie.closing = closing;
+    genie.anchor = NSMidX(self.handle.frame) - NSMinX(genie.frame);
+    genie.wantsLayer = YES;
+    [host addSubview:genie positioned:NSWindowBelow relativeTo:self.handle];
+    __weak SyncShotRailMouse *weakMouse = self;
+    __weak SyncShotGenie *weakGenie = genie;
+    genie.finished = ^(BOOL close) { [weakMouse finishGenie:close]; };
+    // A suspended or navigating WebKit process must never strand a hidden view.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        SyncShotGenie *current = weakGenie;
+        if (current && weakMouse.genie == current && !current.snapshot)
+            [weakMouse finishGenie:current.closing];
+    });
+    void (^snapshot)(void) = ^{
+        SyncShotRailMouse *mouse = weakMouse;
+        if (!weakGenie || mouse.genie != weakGenie) return;
+        WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
+        config.rect = shelf;
+        config.afterScreenUpdates = YES;
+        [mouse.view takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
+            SyncShotGenie *current = weakGenie;
+            SyncShotRailMouse *owner = weakMouse;
+            if (!current || owner.genie != current) return;
+            if (!image || error || current.closing != closing) {
+                [owner finishGenie:current.closing];
+                return;
+            }
+            owner.view.alphaValue = 0;
+            [current start:image];
+        }];
+    };
+    if (closing) snapshot();
+    else {
+        // Flush the resized viewport without relying on animation frames,
+        // which WebKit suspends in inactive or occluded windows.
+        [view evaluateJavaScript:@"document.documentElement.clientWidth" completionHandler:
+            ^(__unused id value, __unused NSError *error) { snapshot(); }];
+    }
 }
 - (void)setPointingCursor:(BOOL)pointing {
     if (pointing) {
@@ -242,6 +307,8 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     NSRect launcher = launcherForScreen(screen);
     NSRect target = shelfFrame(screen.visibleFrame, launcher, self.preferredWidth, self.preferredHeight);
     if (!NSEqualRects(frame, target) || !NSEqualRects(launcher, self.launcher)) {
+        if (self.genie.closing) self.preferredWidth = 40;
+        [self stopGenie];
         [self placeOnScreen:screen];
     }
 }
@@ -312,10 +379,29 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     if (!screen) return false;
 
     SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
+    if (!mouse) return false;
+    BOOL closing = width <= 40;
+    BOOL animate = window.isVisible && view != window.contentView &&
+                   !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    // Reveal requests for the small frame are immediate restores after a
+    // capture or mode switch, not user-initiated closes.
+    if (animate && mouse.genie && !(closing && reveal)) {
+        mouse.genie.closing = closing;
+        if (!mouse.genie.snapshot && mouse.genie.progress == (closing ? 0 : 1))
+            [mouse finishGenie:closing];
+        return true;
+    }
+    [mouse stopGenie];
+    if (animate && closing && !reveal && mouse.preferredWidth > 40) {
+        [mouse animateShelf:YES];
+        return true;
+    }
+    BOOL opening = animate && !closing && mouse.preferredWidth == 40;
+    if (opening) view.alphaValue = 0;
     mouse.preferredWidth = width;
     mouse.preferredHeight = height;
-    if (!mouse) return false;
     [mouse placeOnScreen:screen];
+    if (opening) [mouse animateShelf:NO];
     if (reveal) [window orderFrontRegardless];
     [mouse refreshCursor];
     return true;
@@ -342,6 +428,7 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     WKWebView *view = (__bridge WKWebView *)rawView;
     SyncShotRailMouse *existing = objc_getAssociatedObject(view, &key);
     if (!enabled) {
+        [existing stopGenie];
         if (existing) view.window.level = existing.previousLevel;
         [existing clearRailHover];
         [existing setPointingCursor:NO];
