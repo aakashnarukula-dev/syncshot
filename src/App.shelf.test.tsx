@@ -159,6 +159,20 @@ it("keeps the row open during a drag and for two seconds after it ends outside",
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
+it("keeps a newer drag open when the previous drag finishes late", async () => {
+  row().onDragStateChange(true);
+  row().onDragStateChange(true);
+  row().onDragStateChange(false);
+  await act(async () => { hover("outside"); });
+  await advance(5000);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  row().onDragStateChange(false);
+  await advance(1999);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
 it.each(["icon", "row"] as const)("keeps the shelf open after returning to the %s after a drop", async (zone) => {
   row().onDragStateChange(true);
   await act(async () => { hover("outside"); });

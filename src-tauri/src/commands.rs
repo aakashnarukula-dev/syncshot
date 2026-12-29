@@ -420,22 +420,39 @@ fn synced_image_http_client() -> &'static reqwest::Client {
     })
 }
 
-/// Remove cloud copies materialized for a native drag by a previous process.
-/// Current captures/editor exports use different names and are never touched.
-pub fn cleanup_temporary_cloud_materializations() {
+// A drag may stage a hard link to an old screenshot. Its inode's creation
+// time belongs to the original, so use the staging timestamp in the filename.
+fn drag_materialization_time(name: &str) -> Option<std::time::SystemTime> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let age = if let Some(name) = name.strip_prefix("syncshot-cloud-") {
+        Duration::from_millis(name.split_once('-')?.0.parse().ok()?)
+    } else {
+        let name = name.strip_prefix("syncshot-drag-")?;
+        Duration::from_nanos(name.split_once('.')?.0.parse().ok()?)
+    };
+    UNIX_EPOCH.checked_add(age)
+}
+
+/// Called on a worker after recipients have had time to finish reading an
+/// earlier process's drops. Never sweep files staged by the current process.
+pub fn cleanup_temporary_cloud_materializations(started_at: std::time::SystemTime) {
     let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        let is_ours = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.starts_with("syncshot-cloud-") || name.starts_with("syncshot-drag-")
-            });
-        if is_ours && path.is_file() {
-            let _ = fs::remove_file(path);
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("syncshot-cloud-") && !name.starts_with("syncshot-drag-") {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else { continue };
+        if !metadata.is_file() {
+            continue;
+        }
+        // Legacy cloud drags used UUID filenames instead of timestamps.
+        let staged = drag_materialization_time(name).or_else(|| metadata.created().ok());
+        if staged.is_some_and(|staged| staged < started_at) {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -827,6 +844,16 @@ mod tests {
         };
         let json = serde_json::to_value(&stat).unwrap();
         assert_eq!(json, serde_json::json!({ "mtimeMs": 1234, "size": 42 }));
+    }
+
+    #[test]
+    fn drag_cleanup_uses_staging_time_for_cloud_copies_and_hard_links() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let time = UNIX_EPOCH + Duration::from_millis(1_798_573_000_000);
+        assert_eq!(drag_materialization_time("syncshot-cloud-1798573000000-image.png"), Some(time));
+        assert_eq!(drag_materialization_time("syncshot-drag-1798573000000000000.png"), Some(time));
+        assert_eq!(drag_materialization_time("syncshot-cloud-uuid-image.png"), None);
+        assert_eq!(drag_materialization_time("shot_1798573000000.png"), None);
     }
 
     #[test]

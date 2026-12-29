@@ -292,8 +292,13 @@ pub fn run() {
                     let _ = std::fs::remove_dir_all(legacy_thumbs);
                 }
             });
-            // Clear stale derivatives before any webview command can create new ones.
-            commands::cleanup_temporary_cloud_materializations();
+            // A receiving app can still be reading a file after SyncShot
+            // restarts. Give those drops the usual grace before sweeping.
+            let started_at = std::time::SystemTime::now();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(120));
+                commands::cleanup_temporary_cloud_materializations(started_at);
+            });
             crate::image::clear_temporary_thumbnail_cache();
 
             if let Some(window) = app.get_webview_window("main") {
@@ -456,6 +461,8 @@ pub fn run() {
             commands::prepare_local_drag_image,
             #[cfg(target_os = "macos")]
             staged_drag::start_staged_drag,
+            #[cfg(target_os = "macos")]
+            staged_drag::staged_drag_press,
             commands::set_rail_frame,
             commands::drag_diagnostic,
             commands::primary_mouse_button_down,

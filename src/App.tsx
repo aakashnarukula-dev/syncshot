@@ -317,7 +317,7 @@ function MainApp() {
     return () => clearInterval(interval);
   }, [captureOwner]);
 
-  const screenshotDragActiveRef = useRef(false);
+  const activeScreenshotDrags = useRef(0);
   const railDropActiveRef = useRef(false);
   const [receivingDrop, setReceivingDrop] = useState(false);
   const railPressHeld = useRef(false);
@@ -509,7 +509,7 @@ function MainApp() {
   }, [reportError, setRailCollapsed]);
 
   const railInUse = useCallback(async (idleMs = SCREENSHOT_COLUMN_AUTO_HIDE_MS) => {
-    if (isCapturingRef.current || railDropActiveRef.current || screenshotDragActiveRef.current) return true;
+    if (isCapturingRef.current || railDropActiveRef.current || activeScreenshotDrags.current > 0) return true;
     const hold = railActionHold.current;
     if (hold && idleMs === 0) return true;
     // Button actions have a fixed deadline. After a drop, recheck the live
@@ -523,11 +523,11 @@ function MainApp() {
         return true;
       }
     }
-    if (screenshotDragActiveRef.current) return true;
+    if (activeScreenshotDrags.current > 0) return true;
     if (!railPressHeld.current) return false;
     const held = await invoke<boolean>("primary_mouse_button_down").catch(() => false);
     if (!held) railPressHeld.current = false;
-    return held || screenshotDragActiveRef.current;
+    return held || activeScreenshotDrags.current > 0;
   }, []);
   const requestIdleCollapse = useCallback(() => setRailCollapsed(true), [setRailCollapsed]);
   const restartRailTimer = useRailAutoHide(
@@ -589,8 +589,12 @@ function MainApp() {
     };
   }, [recordRailActivity]);
   const handleScreenshotDragStateChange = useCallback((active: boolean) => {
-    screenshotDragActiveRef.current = active;
-    if (!active) keepRailOpenAfterAction("drop");
+    if (active) {
+      activeScreenshotDrags.current++;
+    } else if (activeScreenshotDrags.current > 0) {
+      activeScreenshotDrags.current--;
+      if (activeScreenshotDrags.current === 0) keepRailOpenAfterAction("drop");
+    }
   }, [keepRailOpenAfterAction]);
 
   // Both lists stay mounted inside the same native window.
@@ -1394,7 +1398,7 @@ function MainApp() {
           recordRailActivity();
           if (payload.type === "drop") void addDroppedImages(payload.paths);
         }
-      } else if (!screenshotDragActiveRef.current) {
+      } else if (activeScreenshotDrags.current === 0) {
         setDrop(true);
       }
     })).catch(console.error);

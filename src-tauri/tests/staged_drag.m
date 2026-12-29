@@ -23,13 +23,16 @@ int main(void) {
         NSPasteboardItem *item = stagedDragItem(file, source);
         assert([[item stringForType:NSPasteboardTypeFileURL] isEqualToString:file.absoluteString]);
         assert([item.types containsObject:NSPasteboardTypePNG]);
+        NSPasteboardItem *fileOnly = stagedDragItem(file, [SyncShotStagedDrag new]);
+        assert([[fileOnly stringForType:NSPasteboardTypeFileURL] isEqualToString:file.absoluteString]);
+        assert(![fileOnly.types containsObject:NSPasteboardTypePNG]);
         assert([[NSFileManager defaultManager] removeItemAtURL:file error:nil]);
         assert(syncshot_load_drag_data(file.fileSystemRepresentation) == NULL);
 
         // Exercise the same data-provider callback macOS calls during a drop.
         [source pasteboard:nil item:item provideDataForType:NSPasteboardTypePNG];
         assert([[item dataForType:NSPasteboardTypePNG] isEqualToData:fixture]);
-        assert(!syncshot_begin_staged_drag(NULL, file.fileSystemRepresentation, NULL, NULL, 0, NULL));
+        assert(!syncshot_begin_staged_drag(NULL, file.fileSystemRepresentation, NULL, NULL, 0, 0, NULL));
         puts("Staged drag supplies a file URL and preloaded image bytes without filesystem access in the drop callback.");
     }
 }

@@ -51,15 +51,23 @@ static NSPasteboardItem *stagedDragItem(NSURL *file, SyncShotStagedDrag *source)
     NSPasteboardItem *item = [NSPasteboardItem new];
     [item setString:file.absoluteString forType:NSPasteboardTypeFileURL];
     NSPasteboardType type = types[file.pathExtension.lowercaseString];
-    if (type) [item setDataProvider:source forTypes:@[type]];
+    if (type && source.imageData) [item setDataProvider:source forTypes:@[type]];
     return item;
 }
 
+// Quartz counts physical and synthetic left presses in the current session.
+bool syncshot_drag_press_id(uint32_t *press) {
+    if (!(NSEvent.pressedMouseButtons & 1)) return false;
+    *press = CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown);
+    return true;
+}
+
 bool syncshot_begin_staged_drag(void *rawView, const char *path, void *data,
-                                const unsigned char *icon, size_t iconLength, void *completion) {
+                                const unsigned char *icon, size_t iconLength, uint32_t expectedPress, void *completion) {
     NSView *view = (__bridge NSView *)rawView;
     NSWindow *window = view.window;
-    if (!window || !(NSEvent.pressedMouseButtons & 1)) return false;
+    uint32_t press;
+    if (!window || !syncshot_drag_press_id(&press) || press != expectedPress) return false;
 
     NSURL *file = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     SyncShotStagedDrag *source = [SyncShotStagedDrag new];

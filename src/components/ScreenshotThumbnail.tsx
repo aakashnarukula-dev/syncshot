@@ -631,7 +631,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const readyRef = useRef(false);
   const dragImageRef = useRef<HTMLImageElement>(null);
   const remoteFallbackRef = useRef<Promise<string | null> | null>(null);
-  const dragPreparationRef = useRef<Promise<ScreenshotDragSource> | null>(null);
+  const dragPreparationRef = useRef<{ path: string; source: Promise<ScreenshotDragSource> } | null>(null);
   const dragWarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragActiveRef = useRef(false);
@@ -666,33 +666,43 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     }
   };
 
-  const releaseDragPreparation = () => {
+  const releaseDragPreparation = useCallback((expectedPath?: string) => {
     const pending = dragPreparationRef.current;
+    if (expectedPath !== undefined && expectedPath !== pending?.path) return;
     dragPreparationRef.current = null;
     if (pending) {
-      void pending.then(async (source) => {
+      void pending.source.then(async (source) => {
         const { releaseScreenshotDragSource } = await import("@/lib/sync/screenshots");
         await releaseScreenshotDragSource(source);
       }).catch(() => {});
     }
-  };
+  }, []);
 
   const prepareDrag = useCallback(() => {
-    if (!dragPreparationRef.current) {
-      const preparing = import("@/lib/sync/screenshots").then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
-      dragPreparationRef.current = preparing;
-      void preparing.catch(() => {
-        if (dragPreparationRef.current === preparing) dragPreparationRef.current = null;
-      });
-    }
-    return dragPreparationRef.current;
-  }, [path]);
+    const previous = dragPreparationRef.current;
+    if (previous?.path === path) return previous.source;
+    if (previous) releaseDragPreparation();
+    const source = import("@/lib/sync/screenshots").then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
+    const preparing = { path, source };
+    dragPreparationRef.current = preparing;
+    void source.catch(() => {
+      if (dragPreparationRef.current === preparing) dragPreparationRef.current = null;
+    });
+    return source;
+  }, [path, releaseDragPreparation]);
 
-  // Visible tiles have a real file ready before a press, including a fresh local
-  // capture. Offscreen tiles only preload their small thumbnails.
+  // A tile can survive when a different version takes over the same slot.
+  // Pending gestures and cached files belong to the old version.
+  useLayoutEffect(() => () => {
+    abandonPendingDragRef.current?.();
+    releaseDragPreparation(path);
+  }, [path, releaseDragPreparation]);
+
+  // Prepare local captures immediately. Fetch a cloud original only when
+  // the pointer rests on that tile or the user presses it.
   useEffect(() => {
-    if (!warmDrag || isUploading) return;
-    const timer = setTimeout(() => { void prepareDrag().catch(() => {}); }, cloudId ? 80 : 0);
+    if (!warmDrag || isUploading || cloudId) return;
+    const timer = setTimeout(() => { void prepareDrag().catch(() => {}); }, 0);
     return () => clearTimeout(timer);
   }, [warmDrag, isUploading, cloudId, prepareDrag]);
 
@@ -900,6 +910,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     dragActiveRef.current = true;
     onDragStateChange?.(true);
     if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
+    // Capture the physical press before waiting on a file or network.
+    const press = usesAppKit ? invoke<number | null>("staged_drag_press") : Promise.resolve(null);
     let started = false;
     let finished = false;
     let releaseCheck: ReturnType<typeof setTimeout> | undefined;
@@ -925,11 +937,14 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     const watchRelease = () => {
       if (finished) return;
       releaseCheck = setTimeout(async () => {
-        const held = await invoke<boolean>("primary_mouse_button_down").catch(() => undefined);
+        const ended = usesAppKit
+          ? await Promise.all([press, invoke<number | null>("staged_drag_press")])
+              .then(([expected, current]) => current == null || current !== expected).catch(() => false)
+          : await invoke<boolean>("primary_mouse_button_down").then(held => held === false).catch(() => false);
         if (finished) return;
-        // AppKit usually reports the drop directly. The button state also
-        // covers a lost callback or a drop that never sends WebKit pointerup.
-        if (held === false) onReleased();
+        // A new press cannot keep the previous gesture alive if WebKit
+        // missed its mouse-up or AppKit did not report completion.
+        if (ended) onReleased();
         else watchRelease();
       }, 250);
     };
@@ -939,12 +954,12 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       try {
         // Warm originals can start immediately. For a cold image, keep the
         // hold cancellable while the original is prepared off the UI thread.
-        const source = await prepareDrag();
+        const [source, expectedPress] = await Promise.all([prepareDrag(), press]);
         const waited = Math.round(performance.now() - dragStartedAt);
         // Native drag must begin while mouse button is still held. Delayed
         // cloud download after release previously spawned a ghost drag.
         // An abandoned attempt keeps the prepared file for the next press.
-        if (finished || !mountedRef.current || !pointerHeldRef.current) {
+        if (finished || !mountedRef.current || !pointerHeldRef.current || (usesAppKit && expectedPress == null)) {
           dragDiagnostic(`abort ms=${waited} mounted=${mountedRef.current} held=${pointerHeldRef.current}`);
           return;
         }
@@ -974,7 +989,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
               dragDiagnostic(dropped ? "result dropped" : "result cancelled");
               finishFileDrag(dropped);
             };
-            const didStart = await invoke<boolean>("start_staged_drag", { path: source.path, icon, onEnd });
+            const didStart = await invoke<boolean>("start_staged_drag", { path: source.path, icon, expectedPress, onEnd });
             if (!didStart) finishFileDrag(false);
           } else {
             await startDrag({ item: [source.path], icon }, ({ result }) => {
@@ -984,6 +999,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             watchRelease();
           }
         } catch (error) {
+          if (finished) return;
           finishFileDrag(false);
           throw error;
         }

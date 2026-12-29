@@ -9,6 +9,7 @@ use tauri::ipc::Channel;
 const MAX_DRAG_BYTES: u64 = 64 * 1024 * 1024;
 
 extern "C" {
+    fn syncshot_drag_press_id(press: *mut u32) -> bool;
     fn syncshot_load_drag_data(path: *const c_char) -> *mut c_void;
     fn syncshot_release_drag_data(data: *mut c_void);
     fn syncshot_begin_staged_drag(
@@ -17,6 +18,7 @@ extern "C" {
         data: *mut c_void,
         icon: *const u8,
         icon_length: usize,
+        expected_press: u32,
         completion: *mut c_void,
     ) -> bool;
 }
@@ -44,7 +46,7 @@ unsafe extern "C" fn syncshot_drag_ended(context: *mut c_void, dropped: bool) {
     let _ = channel.send(dropped);
 }
 
-fn load_staged_file(path: &Path) -> Result<(CString, PreparedData), String> {
+fn load_staged_file(path: &Path) -> Result<(CString, Option<PreparedData>), String> {
     let temp = std::env::temp_dir()
         .canonicalize()
         .map_err(|error| error.to_string())?;
@@ -60,13 +62,27 @@ fn load_staged_file(path: &Path) -> Result<(CString, PreparedData), String> {
     }
     let path = temp.join(name);
     let metadata = path.symlink_metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_DRAG_BYTES {
-        return Err("Drag image must be a regular file no larger than 64 MB".into());
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("Drag image must be a nonempty regular file".into());
     }
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
+    // Large local screenshots can still be dropped as files. Limit the
+    // optional in-memory image representation, not the file itself.
+    if metadata.len() > MAX_DRAG_BYTES {
+        return Ok((path, None));
+    }
     let data = NonNull::new(unsafe { syncshot_load_drag_data(path.as_ptr()) })
         .ok_or("Could not read the staged screenshot")?;
-    Ok((path, PreparedData(data)))
+    Ok((path, Some(PreparedData(data))))
+}
+
+#[tauri::command]
+pub fn staged_drag_press(window: tauri::WebviewWindow) -> Option<u32> {
+    if window.label() != "main" {
+        return None;
+    }
+    let mut press = 0;
+    unsafe { syncshot_drag_press_id(&mut press) }.then_some(press)
 }
 
 #[tauri::command]
@@ -74,6 +90,7 @@ pub async fn start_staged_drag(
     window: tauri::WebviewWindow,
     path: String,
     icon: String,
+    expected_press: u32,
     on_end: Channel<bool>,
 ) -> Result<bool, String> {
     if window.label() != "main" {
@@ -98,9 +115,10 @@ pub async fn start_staged_drag(
             let started = syncshot_begin_staged_drag(
                 view.inner().cast(),
                 path.as_ptr(),
-                data.as_ptr(),
+                data.as_ref().map_or(std::ptr::null_mut(), PreparedData::as_ptr),
                 icon.as_ptr(),
                 icon.len(),
+                expected_press,
                 completion.cast(),
             );
             if !started {
@@ -110,4 +128,30 @@ pub async fn start_staged_drag(
         })
         .map_err(|error| error.to_string())?;
     rx.recv().await.ok_or_else(|| "Shelf window closed".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_local_screenshot_remains_available_as_a_file() {
+        let name = format!(
+            "syncshot-drag-test-{}-{}.png",
+            std::process::id(),
+            crate::utils::get_timestamp().unwrap(),
+        );
+        let path = std::env::temp_dir().join(name);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(MAX_DRAG_BYTES + 1).unwrap();
+        drop(file);
+
+        let staged = load_staged_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(staged.unwrap().1.is_none());
+    }
 }

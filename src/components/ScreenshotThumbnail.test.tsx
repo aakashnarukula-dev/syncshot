@@ -265,6 +265,40 @@ describe("ThumbnailItem", () => {
     }
   });
 
+  it("only warms a cloud original when the pointer rests on its tile", async () => {
+    vi.useFakeTimers();
+    const view = render(<ThumbnailItem path="syncshot-cloud://old@version" warmDrag
+      onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(prepareDragMock).not.toHaveBeenCalled();
+    fireEvent.mouseEnter(view.getByAltText("Screenshot preview"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(151); });
+    expect(prepareDragMock).toHaveBeenCalledOnce();
+    view.unmount();
+    await act(async () => { await vi.dynamicImportSettled(); });
+  });
+
+  it("does not reuse a prepared file when the tile changes to a new image version", async () => {
+    const previous = { path: "/tmp/syncshot-drag-old.png", temporary: true };
+    const updated = { path: "/tmp/syncshot-drag-updated.png", temporary: true };
+    prepareDragMock.mockResolvedValueOnce(previous).mockResolvedValueOnce(updated);
+    const props = { onEdit: vi.fn(), onRemove: vi.fn(), readOnly: false };
+    const view = render(<ThumbnailItem {...props} path="syncshot-cloud://shot@previous" />);
+    const button = view.getByRole("button", { name: "Open screenshot" });
+    fireEvent.pointerDown(button, { button: 0 });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    fireEvent.pointerUp(window);
+    view.rerender(<ThumbnailItem {...props} path="syncshot-cloud://shot@updated" />);
+    await waitFor(() => expect(releaseDragMock).toHaveBeenCalledWith(previous));
+    fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+    await waitFor(() => expect(startDragMock).toHaveBeenCalledWith(
+      { item: [updated.path], icon: expect.any(String) }, expect.any(Function),
+    ));
+    startDragMock.mock.calls[0][1]({ result: "Cancelled" });
+    await waitFor(() => expect(releaseDragMock).toHaveBeenCalledWith(updated));
+    view.unmount();
+  });
+
   it("drags a newly visible tile on its first press, before its preview exists", async () => {
     const { getCachedThumbUrl } = await import("@/lib/thumbCache");
     vi.mocked(getCachedThumbUrl).mockReturnValueOnce(null);
@@ -407,7 +441,7 @@ describe("ThumbnailItem", () => {
     let ready!: (source: { path: string; temporary: boolean }) => void;
     prepareDragMock.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
     vi.mocked(invoke).mockImplementation(async command =>
-      command === "primary_mouse_button_down" || command === "start_staged_drag" ? true : undefined,
+      command === "staged_drag_press" ? 17 : command === "start_staged_drag" ? true : undefined,
     );
     const onDragStateChange = vi.fn();
     const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
@@ -418,7 +452,7 @@ describe("ThumbnailItem", () => {
     expect(startDragMock).not.toHaveBeenCalled();
     await act(async () => { ready({ path: "/tmp/syncshot-cloud-cold.png", temporary: true }); });
     expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
-      path: "/tmp/syncshot-cloud-cold.png",
+      path: "/tmp/syncshot-cloud-cold.png", expectedPress: 17,
     }));
     const result = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_staged_drag")?.[1] as
       { onEnd: { onmessage: (dropped: boolean) => void } };
@@ -433,8 +467,9 @@ describe("ThumbnailItem", () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     let ready!: (source: { path: string; temporary: boolean }) => void;
     prepareDragMock.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+    let press: number | null = 17;
     vi.mocked(invoke).mockImplementation(async command =>
-      command === "primary_mouse_button_down" ? false : undefined,
+      command === "staged_drag_press" ? press : undefined,
     );
     const onDragStateChange = vi.fn();
     const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
@@ -442,6 +477,7 @@ describe("ThumbnailItem", () => {
     await act(async () => {
       fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
       await vi.dynamicImportSettled();
+      press = null;
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
@@ -451,6 +487,29 @@ describe("ThumbnailItem", () => {
     view.unmount();
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(releaseDragMock).toHaveBeenCalledWith({ path: "/tmp/syncshot-cloud-cold.png", temporary: true });
+  });
+
+  it("ends a pending drag when a new press is detected before the original arrives", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    let prepare!: (source: { path: string; temporary: boolean }) => void;
+    prepareDragMock.mockReturnValueOnce(new Promise(resolve => { prepare = resolve; }));
+    let press = 17;
+    vi.mocked(invoke).mockImplementation(async command => command === "staged_drag_press" ? press : undefined);
+    const onDragStateChange = vi.fn();
+    const view = render(<ThumbnailItem path="syncshot-cloud://older" onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    await act(async () => {
+      fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+      await vi.dynamicImportSettled();
+      press++;
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+    await act(async () => { prepare({ path: "/tmp/syncshot-cloud-older.png", temporary: true }); });
+    expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
+    view.unmount();
+    await act(async () => { await vi.dynamicImportSettled(); });
   });
 
   it("keeps a dropped file until the receiving app can read it", async () => {
