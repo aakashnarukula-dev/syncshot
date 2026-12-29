@@ -40,14 +40,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("folds the shelf only after the preview window opens, without waiting for idle", async () => {
-  let finish!: () => void;
-  open.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
-  const pending = row().onEdit("/Desktop/fixture.png");
-  await act(async () => {});
+it("opens the preview and closes the shelf two seconds after the action", async () => {
+  await act(async () => row().onEdit("/Desktop/fixture.png"));
   expect(open).toHaveBeenCalledOnce();
+  await act(async () => { hover("outside"); });
+  await advance(1999);
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
-  await act(async () => { finish(); await pending; });
+  await advance(1);
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
@@ -113,20 +112,54 @@ it("does not reopen after a manual close under a stationary pointer", async () =
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", expanded);
 });
 
-it("reverses a brief pass over the notch and leaves a held drag alone", async () => {
+it("reverses a brief pass over the notch", async () => {
   await act(async () => row().onToggleCollapsed());
   vi.mocked(invoke).mockClear();
   await act(async () => { hover("icon"); hover("outside"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
-  vi.mocked(invoke).mockClear();
-  await act(async () => row().onToggleCollapsed());
-  hover("row");
+});
+
+it("keeps the row open during a drag and for two seconds after it ends outside", async () => {
   row().onDragStateChange(true);
-  vi.mocked(invoke).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  hover("outside");
-  await advance(250);
+  await act(async () => { hover("outside"); });
+  await advance(6000);
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  row().onDragStateChange(false);
+  await advance(1999);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("restarts for another action and ignores browsing when an action owns the timer", async () => {
+  row().onScreenshotAction();
+  await advance(1000);
+  row().onScreenshotAction();
+  await advance(1999);
+  row().onActivity();
+  await act(async () => { hover("outside"); });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("closes immediately after leaving a row that was only browsed", async () => {
+  await act(async () => { hover("row"); });
+  row().onActivity();
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("does not collapse an action if an exit check was already in flight", async () => {
+  let finish!: (hovered: boolean) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  await act(async () => { hover("outside"); });
+  row().onScreenshotAction();
+  await act(async () => { finish(false); });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(2000);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
 it("ignores a late editor response after the user reopens the row", async () => {
@@ -139,17 +172,4 @@ it("ignores a late editor response after the user reopens the row", async () => 
   vi.mocked(invoke).mockClear();
   await act(async () => { finish(); await pending; });
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
-});
-
-
-it("does not immediately reverse a hover open when the same gesture ends in a tap", async () => {
-  await act(async () => row().onToggleCollapsed());
-  vi.mocked(invoke).mockClear();
-  await act(async () => { hover("icon"); });
-  expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
-  const tap = () => row().onToggleCollapsed(new Event("syncshot-rail-pill"));
-  await act(async () => tap());
-  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
-  await act(async () => tap());
-  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });

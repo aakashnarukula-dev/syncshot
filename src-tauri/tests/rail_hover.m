@@ -152,6 +152,17 @@ int main(int argc, const char **argv) {
         syncshot_set_rail_mouse_monitor(raw, true);
         SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
         assert(syncshot_place_rail(raw, 40, 38, false));
+        // An icon press is consumed without sending a toggle to WebKit.
+        evaluate(view, @"window.pillClicks=0;window.addEventListener('syncshot-rail-pill',()=>window.pillClicks++);true");
+        NSPoint button = [mouse.handle convertPoint:NSMakePoint(NSMidX(mouse.handle.bounds),
+                                                              NSMidY(mouse.handle.bounds)) toView:nil];
+        for (NSUInteger i = 0; i < 2; i++) {
+            NSEvent *press = [NSEvent mouseEventWithType:i == 0 ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp
+                location:button modifierFlags:0 timestamp:0 windowNumber:window.windowNumber
+                context:nil eventNumber:i clickCount:1 pressure:i == 0 ? 1 : 0];
+            assert(press.window == window && [mouse handle:press] == nil);
+        }
+        assert([evaluate(view, @"window.pillClicks") isEqual:@"0"]);
         evaluate(view, @"document.body.innerHTML='<div class=\"bs-glass-rail fixed inset-x-0 bottom-0\" "
             "style=\"background:#03aaff\">Sample</div>';true");
         // Warm up the newly ordered WebKit fixture before timing reversals.

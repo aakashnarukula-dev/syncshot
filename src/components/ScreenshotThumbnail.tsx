@@ -37,6 +37,7 @@ interface ScreenshotThumbnailProps {
   onActivity?: () => void;
   /** Request the next newest-first source page once the rail reaches its end. */
   onLoadMore?: () => void;
+  onScreenshotAction?: () => void;
   onDragStateChange?: (active: boolean) => void;
 }
 
@@ -59,6 +60,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   onActivity,
   onLoadMore,
   onDragStateChange,
+  onScreenshotAction,
 }: ScreenshotThumbnailProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
@@ -116,24 +118,21 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         target.dispatchEvent(new Event("syncshot-image-click"));
       }
     };
-    window.addEventListener("syncshot-rail-pill", onToggleCollapsed);
     window.addEventListener("syncshot-rail-press", press);
     window.addEventListener("syncshot-rail-drag", drag);
     window.addEventListener("syncshot-rail-release", release);
     return () => {
-      window.removeEventListener("syncshot-rail-pill", onToggleCollapsed);
       window.removeEventListener("syncshot-rail-press", press);
       window.removeEventListener("syncshot-rail-drag", drag);
       window.removeEventListener("syncshot-rail-release", release);
     };
-  }, [onToggleCollapsed]);
+  }, []);
 
   // Keep the scroll position while collapsed. The list only preloads while visible.
   return (
     <>
       <button
         type="button"
-        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); onToggleCollapsed(); } }}
         onClick={event => { if (event.detail === 0) onToggleCollapsed(); }}
         aria-label={isCollapsed ? "Show screenshots" : "Hide screenshots"}
         title={isCollapsed ? "Show screenshots" : "Hide screenshots"}
@@ -235,6 +234,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
             onActivity={onActivity}
             onLoadMore={onLoadMore}
             onDragStateChange={onDragStateChange}
+            onScreenshotAction={onScreenshotAction}
           />
 
           {!isCollapsed && columnView === "clipboard" ? (
@@ -271,10 +271,11 @@ interface VirtualThumbListProps {
   isReadOnly: (path: string) => boolean;
   onActivity?: () => void;
   onLoadMore?: () => void;
+  onScreenshotAction?: () => void;
   onDragStateChange?: (active: boolean) => void;
 }
 
-function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
+function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
   const pinnedIds = useSyncStore(useShallow((state) => state.screenshots.filter((item) => item.pinned).map((item) => item.id)));
   const paths = useMemo(() => {
@@ -471,7 +472,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
               className="absolute inset-y-0"
               style={{ left: windowItemOffset(index, ITEM_WIDTH, LIST_GAP), width: ITEM_WIDTH }}
             >
-              <ThumbnailItem path={path} warmDrag={revealed && index >= layout.visibleStart && index < layout.visibleEnd} onEdit={onEdit} onRemove={onRemove} readOnly={isReadOnly(path)} onDragStateChange={onDragStateChange} />
+              <ThumbnailItem path={path} warmDrag={revealed && index >= layout.visibleStart && index < layout.visibleEnd} onEdit={onEdit} onRemove={onRemove} readOnly={isReadOnly(path)} onDragStateChange={onDragStateChange} onScreenshotAction={onScreenshotAction} />
             </div>
           );
         })}
@@ -486,6 +487,7 @@ interface ThumbnailItemProps {
   onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   readOnly: boolean;
+  onScreenshotAction?: () => void;
   onDragStateChange?: (active: boolean) => void;
 }
 
@@ -568,7 +570,7 @@ function iconForDrag(image: HTMLImageElement | null): string {
   } catch { return fallbackDragIcon; }
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, onEdit, onRemove, readOnly, onDragStateChange }: ThumbnailItemProps) {
+export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
@@ -1003,6 +1005,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // the publisher's dedup+upload path — no Firebase re-init or duplicate upload.
   const copyShareLink = async () => {
     if (isSharing) return;
+    onScreenshotAction?.();
     const uid = useSyncStore.getState().uid;
     if (!uid) {
       toast.error("Pair a device first to share links", { duration: 4000 });
@@ -1044,6 +1047,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // The checkmark is immediate, but success is reported only after native
   // NSPasteboard confirms the write; this avoids a false "Copied" toast.
   const copyImage = () => {
+    onScreenshotAction?.();
     setIsCopied(true);
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     import("@/lib/sync/screenshots")
@@ -1066,6 +1070,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
   const downloadImage = () => {
     if (isDownloading) return;
+    onScreenshotAction?.();
     setIsDownloading(true);
     import("@/lib/sync/screenshots")
       .then(({ downloadScreenshotToDownloads }) => downloadScreenshotToDownloads(path))
@@ -1114,6 +1119,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
   const slideOutAndRemove = () => {
     if (pinned || pinBusy || exitingRef.current) return;
+    onScreenshotAction?.();
     exitingRef.current = true;
     setIsExiting(true);
     setTimeout(() => onRemove(path), 220);
@@ -1122,6 +1128,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const togglePin = async (button: HTMLButtonElement) => {
     const uid = useSyncStore.getState().uid;
     if (!uid || !pinId || pinBusy || exitingRef.current) return;
+    onScreenshotAction?.();
     const list = button.closest("[data-thumb-scroll]");
     setPinBusy(true);
     try {

@@ -27,11 +27,17 @@ const { downloadScreenshotToDownloads } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/sync/screenshots", () => ({
   preloadScreenshotPaths: vi.fn(),
+  copyScreenshotToClipboard: vi.fn().mockResolvedValue(undefined),
+  setScreenshotPinned: vi.fn().mockResolvedValue(undefined),
+  shareScreenshotLink: vi.fn().mockResolvedValue("https://example.test/shot"),
   downloadScreenshotToDownloads,
   promisedScreenshot: vi.fn(async () => ({ url: "https://example.test/cold.png", name: "cold.png" })),
   prepareScreenshotDragSource: prepareDragMock,
   releaseScreenshotDragSource: releaseDragMock,
 }));
+
+vi.mock("@/lib/sync/engine", () => ({ getDevice: () => ({ id: "fixture" }) }));
+vi.mock("@/lib/sync/clipboard", () => ({ setLocalClipboard: vi.fn() }));
 
 import { ScreenshotThumbnail, ThumbnailItem } from "./ScreenshotThumbnail";
 import { cloudScreenshotPath } from "@/lib/sync/order";
@@ -69,15 +75,15 @@ describe("ScreenshotThumbnail shelf", () => {
     expect(input.value).toBe("");
   });
 
-  it("toggles on the first mouse press and accepts keyboard activation once", () => {
+  it("ignores pointer clicks and accepts keyboard activation once", () => {
     const toggle = vi.fn();
     const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
     const pill = view.getByRole("button", { name: "Show screenshots" });
     fireEvent.pointerDown(pill, { button: 0 });
     fireEvent.click(pill, { detail: 1 });
-    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(toggle).not.toHaveBeenCalled();
     fireEvent.click(pill, { detail: 0 });
-    expect(toggle).toHaveBeenCalledTimes(2);
+    expect(toggle).toHaveBeenCalledOnce();
   });
 
   it("Escape immediately collapses an empty rail", () => {
@@ -86,20 +92,6 @@ describe("ScreenshotThumbnail shelf", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "Escape", repeat: true });
     expect(onToggleCollapsed).toHaveBeenCalledOnce();
-  });
-
-  it("opens and closes immediately on a native pill press", () => {
-    const toggle = vi.fn();
-    const view = render(<ScreenshotThumbnail {...columnProps} isCollapsed onToggleCollapsed={toggle} />);
-    const pill = view.getByRole("button", { name: "Show screenshots" });
-    const pressPill = () => act(() => window.dispatchEvent(new Event("syncshot-rail-pill")));
-    pressPill();
-    expect(toggle).toHaveBeenCalledTimes(1);
-
-    view.rerender(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={toggle} />);
-    expect(view.getByRole("button", { name: "Hide screenshots" })).toBe(pill);
-    pressPill();
-    expect(toggle).toHaveBeenCalledTimes(2);
   });
 
   it("closes on keyboard activation without delay when Reduce Motion is enabled", () => {
@@ -459,6 +451,25 @@ describe("ThumbnailItem", () => {
     act(() => vi.advanceTimersByTime(220));
 
     expect(onRemove).toHaveBeenCalledWith("/managed/original.png");
+  });
+
+  it("signals the action deadline for pin, copy, share, download and delete", async () => {
+    const item = { id: "actions", sha256: "abc" } as ScreenshotDoc;
+    const { uid, screenshots } = useSyncStore.getState();
+    useSyncStore.setState({ uid: "user", screenshots: [item] });
+    const onScreenshotAction = vi.fn();
+    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)}
+      onScreenshotAction={onScreenshotAction} onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    try {
+      for (const name of ["Pin screenshot", "Copy image", "Copy share link", "Download image", "Delete"]) {
+        const button = await view.findByRole("button", { name });
+        await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+      }
+      expect(onScreenshotAction).toHaveBeenCalledTimes(5);
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ uid, screenshots });
+    }
   });
 
   it("places four actions in their requested corners and downloads the image", async () => {

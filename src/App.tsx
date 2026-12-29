@@ -242,6 +242,7 @@ function MainApp() {
   const editorReplacementQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [isCollapsed, setIsCollapsed] = useState(true);
   const isCollapsedRef = useRef(true);
+  const railActionHold = useRef(false);
   const railTransition = useRef({ serial: Promise.resolve(), generation: 0, moving: false });
   // Which list the edge column shows: local screenshot thumbnails or the
   // synced copied-text history. Ref mirrors state for stale-closure-free reads.
@@ -270,6 +271,7 @@ function MainApp() {
       // onResized reports physical pixels. The 40pt launcher is 80px at 2x.
       if (modeRef.current !== "thumbnail" || size.width > 96) return;
       if (!isCollapsedRef.current && (isCapturingRef.current || railTransition.current.moving || window.innerWidth > 100)) return;
+      railActionHold.current = false;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
     })).catch(console.error);
@@ -365,6 +367,7 @@ function MainApp() {
     try {
       await w.hide();
       flushSync(() => {
+        railActionHold.current = false;
         isCollapsedRef.current = true;
         setIsCollapsed(true);
         setMode("thumbnail");
@@ -461,6 +464,7 @@ function MainApp() {
 
   const setRailCollapsed = useCallback((collapsed: boolean) => {
     if (isCollapsedRef.current === collapsed) return;
+    railActionHold.current = false;
     isCollapsedRef.current = collapsed;
     // Keep the live shelf mounted while AppKit takes its snapshot. The
     // actual resize below the notch signals completion, even on reversal.
@@ -487,27 +491,22 @@ function MainApp() {
     });
   }, []);
 
-  const hoverOpenTime = useRef(-Infinity);
-  const handleToggleCollapsed = useCallback((event?: Event) => {
-    // A click landing just after its own hover opened the shelf is still
-    // one gesture. Arrow, Escape and a second click always work immediately.
-    const justOpened = performance.now() - hoverOpenTime.current < 300;
-    hoverOpenTime.current = -Infinity;
-    if (event?.type === "syncshot-rail-pill" && justOpened && !isCollapsedRef.current) return;
+  const handleToggleCollapsed = useCallback(() => {
     setRailCollapsed(!isCollapsedRef.current);
   }, [setRailCollapsed]);
 
   const railInUse = useCallback(async (idleMs = SCREENSHOT_COLUMN_AUTO_HIDE_MS) => {
-    if (isCapturingRef.current || railDropActiveRef.current) return true;
-    if (await invoke<boolean>("rail_hover_blocks_close", { idleMs }).catch(() => false)) return true;
-    if (!railPressHeld.current && !screenshotDragActiveRef.current) return false;
-    // A native drag may finish in another app without delivering pointerup to WebKit.
+    if (isCapturingRef.current || railDropActiveRef.current || screenshotDragActiveRef.current) return true;
+    // Actions own the two-second deadline even if the pointer is still over
+    // a thumbnail. Until then an exit must leave the shelf open.
+    if (railActionHold.current && idleMs === 0) return true;
+    if (!railActionHold.current &&
+        await invoke<boolean>("rail_hover_blocks_close", { idleMs }).catch(() => false)) return true;
+    if (screenshotDragActiveRef.current) return true;
+    if (!railPressHeld.current) return false;
     const held = await invoke<boolean>("primary_mouse_button_down").catch(() => false);
-    if (!held) {
-      railPressHeld.current = false;
-      screenshotDragActiveRef.current = false;
-    }
-    return held;
+    if (!held) railPressHeld.current = false;
+    return held || screenshotDragActiveRef.current;
   }, []);
   // AppKit treats the route from the icon to the row as one hover.
   // On a real exit, reverse the genie without waiting for an idle timer.
@@ -516,10 +515,8 @@ function MainApp() {
     let revision = 0;
     const hover = async (event: Event) => {
       const zone = (event as CustomEvent<string>).detail;
-      if (zone !== "icon") hoverOpenTime.current = -Infinity;
       const token = ++revision;
       if (zone === "icon" && isCollapsedRef.current && !isCapturingRef.current) {
-        hoverOpenTime.current = performance.now();
         setColumnViewBoth("screenshots");
         setRailCollapsed(false);
       } else if (zone === "outside" && !isCollapsedRef.current) {
@@ -528,7 +525,7 @@ function MainApp() {
         // A fast pointer can exit the 40pt icon before AppKit expands it.
         // Check against the new frame, without waiting for the animation.
         await serial;
-        if (!current() || await railInUse(0) || !current()) return;
+        if (!current() || await railInUse(0) || !current() || railActionHold.current) return;
         setRailCollapsed(true);
       }
     };
@@ -540,10 +537,18 @@ function MainApp() {
   }, [mode, openSignal, railInUse, setColumnViewBoth, setRailCollapsed]);
 
   const requestIdleCollapse = useCallback(() => setRailCollapsed(true), [setRailCollapsed]);
-  const recordRailActivity = useRailAutoHide(
+  const restartRailTimer = useRailAutoHide(
     mode === "thumbnail" && !isCollapsed, openSignal, SCREENSHOT_COLUMN_AUTO_HIDE_MS,
     railInUse, requestIdleCollapse,
   );
+  const recordRailActivity = useCallback(() => {
+    if (!railActionHold.current) restartRailTimer();
+  }, [restartRailTimer]);
+  const keepRailOpenAfterAction = useCallback(() => {
+    if (modeRef.current !== "thumbnail" || isCollapsedRef.current) return;
+    railActionHold.current = true;
+    restartRailTimer();
+  }, [restartRailTimer]);
   useEffect(() => {
     const press = () => { railPressHeld.current = true; recordRailActivity(); };
     const release = () => {
@@ -560,8 +565,8 @@ function MainApp() {
   }, [recordRailActivity]);
   const handleScreenshotDragStateChange = useCallback((active: boolean) => {
     screenshotDragActiveRef.current = active;
-    recordRailActivity();
-  }, [recordRailActivity]);
+    keepRailOpenAfterAction();
+  }, [keepRailOpenAfterAction]);
 
   // Both lists stay mounted inside the same native window.
   const handleColumnViewChange = useCallback((view: ColumnView) => {
@@ -1249,6 +1254,7 @@ function MainApp() {
           setIsCollapsed(false);
           await openThumbnailWindow();
         } else {
+          railActionHold.current = false;
           isCollapsedRef.current = true;
           setIsCollapsed(true);
           setMode("thumbnail");
@@ -1377,7 +1383,7 @@ function MainApp() {
   const handleThumbnailItemEdit = useCallback(async (path: string) => {
     if (openingImage.current?.path === path) return;
     const request = { path };
-    const generation = railTransition.current.generation;
+    keepRailOpenAfterAction();
     openingImage.current = request;
     const ownerUid = useSyncStore.getState().uid;
     const current = () => openingImage.current === request && ownerUid === useSyncStore.getState().uid;
@@ -1435,12 +1441,6 @@ function MainApp() {
       await invoke("open_editor_window", {
         label: "editor-main", imagePath: path, imageUrl, previewUrl, readOnly, anchor: location, ownerUid,
       });
-      // Only a successful preview open should dismiss its originating row.
-      // A late editor response must not undo a newer manual reopen.
-      if (current() && generation === railTransition.current.generation &&
-          modeRef.current === "thumbnail" && columnViewRef.current === "screenshots") {
-        setRailCollapsed(true);
-      }
       if (!readOnly && !imageUrl && current()) {
         void invoke("copy_to_clipboard", { path }).catch(e => console.error("copy on open failed:", e));
       }
@@ -1449,7 +1449,7 @@ function MainApp() {
     } finally {
       if (openingImage.current === request) openingImage.current = null;
     }
-  }, [openPairing, saveDir, setRailCollapsed]);
+  }, [keepRailOpenAfterAction, openPairing, saveDir]);
 
   const handleThumbnailItemRemove = useCallback(async (path: string) => {
     const { screenshots, localCaptureDocIds } = useSyncStore.getState();
@@ -1496,6 +1496,7 @@ function MainApp() {
     if (remaining.length === 0) {
       // Keep the launcher available after the last item is deleted rather than
       // leaving the user with an invisible app surface.
+      railActionHold.current = false;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
       setMode("thumbnail");
@@ -1536,6 +1537,7 @@ function MainApp() {
         isReadOnly={isReadOnlyScreenshot}
         onToggleCollapsed={handleToggleCollapsed}
         onActivity={recordRailActivity}
+        onScreenshotAction={keepRailOpenAfterAction}
         onLoadMore={loadOlderPillPage}
         onDragStateChange={handleScreenshotDragStateChange}
       />

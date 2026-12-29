@@ -396,7 +396,6 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         [self refreshCursor];
         if (self.pill) {
             self.tracking = NO;
-            [view evaluateJavaScript:@"window.dispatchEvent(new Event('syncshot-rail-pill'))" completionHandler:nil];
             return nil;
         }
         // The snapshot is curved, while the hidden DOM still has the
