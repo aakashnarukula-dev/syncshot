@@ -44,6 +44,16 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
+it("opens the native Preferences window before collapsing the shelf", async () => {
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const opening = row().onOpenPreferences();
+  expect(invoke).toHaveBeenCalledWith("open_preferences_window");
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await act(async () => { finish(); await opening; });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
 it("opens the preview and closes the shelf two seconds after the action", async () => {
   await act(async () => row().onEdit("/Desktop/fixture.png"));
   expect(open).toHaveBeenCalledOnce();

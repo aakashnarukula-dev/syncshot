@@ -429,6 +429,7 @@ pub fn run() {
             commands::clipboard_revision,
             clear_remote_image_cache,
             delete_file,
+            commands::open_preferences_window,
             open_editor_window,
             commands::center_editor_window,
             take_editor_pending_path,

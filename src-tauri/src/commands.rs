@@ -1004,6 +1004,7 @@ pub async fn delete_file(path: String) -> Result<(), String> {
 }
 
 /// Preferences is created on demand and destroyed by its own close button.
+#[tauri::command]
 pub(crate) async fn open_preferences_window(app: tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{window::Color, Manager, WebviewUrl, WebviewWindowBuilder};
 

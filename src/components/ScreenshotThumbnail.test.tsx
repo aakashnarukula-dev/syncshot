@@ -52,6 +52,7 @@ const columnProps = {
   columnView: "screenshots" as const,
   onColumnViewChange: vi.fn(),
   onAddImage: vi.fn(),
+  onOpenPreferences: vi.fn(),
   onEdit: vi.fn(),
   onRemove: vi.fn(),
   onToggleCollapsed: vi.fn(),
@@ -62,6 +63,16 @@ describe("ScreenshotThumbnail shelf", () => {
     // A measured viewport starts lazy preloads. Drain them before the next
     // test changes the drag mocks or the screenshot store.
     await vi.dynamicImportSettled();
+  });
+
+  it("opens Preferences from the gear just before Add image", () => {
+    const openPreferences = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} onOpenPreferences={openPreferences} />);
+    const gear = view.getByRole("button", { name: "Preferences" });
+    expect(gear.nextElementSibling).toBe(view.getByRole("button", { name: "Add image" }));
+    expect(gear).toHaveAttribute("title", "Preferences");
+    fireEvent.click(gear);
+    expect(openPreferences).toHaveBeenCalledOnce();
   });
 
   it("passes the selected image to the uploader and permits reselecting it", () => {

@@ -3,7 +3,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { Check, ChevronUp, Copy, Crop, Download, ImageOff, Link2, Loader2, Pin, PinOff, Trash2 } from "lucide-react";
+import { Check, ChevronUp, Copy, Crop, Download, ImageOff, Link2, Loader2, Pin, PinOff, Settings, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,7 @@ interface ScreenshotThumbnailProps {
   columnView: ColumnView;
   onColumnViewChange: (view: ColumnView) => void;
   onAddImage: (file: File) => void;
+  onOpenPreferences: () => void;
   receivingDrop?: boolean;
   onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
@@ -53,6 +54,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   columnView,
   onColumnViewChange,
   onAddImage,
+  onOpenPreferences,
   receivingDrop = false,
   onEdit,
   onRemove,
@@ -199,6 +201,15 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
                 </button>
               </div>
               <div className="flex flex-1 justify-end gap-1">
+                <button
+                  type="button"
+                  onClick={onOpenPreferences}
+                  aria-label="Preferences"
+                  title="Preferences"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                >
+                  <Settings size={17} aria-hidden="true" />
+                </button>
                 <button
                   type="button"
                   onClick={() => {

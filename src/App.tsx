@@ -495,6 +495,19 @@ function MainApp() {
     setRailCollapsed(!isCollapsedRef.current);
   }, [setRailCollapsed]);
 
+  const handleOpenPreferences = useCallback(async () => {
+    const generation = railTransition.current.generation;
+    try {
+      await invoke("open_preferences_window");
+      if (modeRef.current === "thumbnail" && railTransition.current.generation === generation) {
+        setRailCollapsed(true);
+      }
+    } catch (error) {
+      console.error("Could not open Preferences:", error);
+      reportError("Could not open Preferences");
+    }
+  }, [reportError, setRailCollapsed]);
+
   const railInUse = useCallback(async (idleMs = SCREENSHOT_COLUMN_AUTO_HIDE_MS) => {
     if (isCapturingRef.current || railDropActiveRef.current || screenshotDragActiveRef.current) return true;
     // Actions own the two-second deadline even if the pointer is still over
@@ -1521,6 +1534,7 @@ function MainApp() {
         columnView={columnView}
         onColumnViewChange={handleColumnViewChange}
         onAddImage={handleAddImage}
+        onOpenPreferences={handleOpenPreferences}
         receivingDrop={receivingDrop}
         onEdit={handleThumbnailItemEdit}
         onRemove={handleThumbnailItemRemove}
