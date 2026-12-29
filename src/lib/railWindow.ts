@@ -43,8 +43,13 @@ export function computeWindowRange(
 ): WindowRange {
   if (count <= 0 || itemWidth <= 0) return { start: 0, end: 0 };
   const stride = itemWidth + gap;
-  const first = Math.floor(Math.max(0, scrollLeft) / stride);
-  const last = Math.ceil((Math.max(0, scrollLeft) + Math.max(0, viewportWidth)) / stride);
+  // WebKit rubber-banding and a shrinking list can both report a position
+  // beyond the final viewport. Never let start exceed end and blank the row.
+  const width = Math.max(0, viewportWidth);
+  const limit = Math.max(0, windowTotalWidth(count, itemWidth, gap) - width);
+  const offset = Math.min(limit, Math.max(0, scrollLeft));
+  const first = Math.floor(offset / stride);
+  const last = Math.ceil((offset + width) / stride);
   return {
     start: Math.max(0, first - overscan),
     end: Math.min(count, last + overscan),

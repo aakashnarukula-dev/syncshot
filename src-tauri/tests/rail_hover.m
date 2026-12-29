@@ -3,6 +3,19 @@
 #import "../src/rail_mouse.m"
 #include <assert.h>
 
+// Simulate a WebKit process that replies after the snapshot deadline.
+@interface DelayedWebView : WKWebView
+@property BOOL suspended;
+@property(copy) void (^pending)(NSImage *, NSError *);
+@end
+@implementation DelayedWebView
+- (void)takeSnapshotWithConfiguration:(WKSnapshotConfiguration *)config
+                    completionHandler:(void (^)(NSImage *, NSError *))completion {
+    if (self.suspended) self.pending = completion;
+    else [super takeSnapshotWithConfiguration:config completionHandler:completion];
+}
+@end
+
 @interface HoverProbe : SyncShotRailMouse
 @property NSPoint testPoint;
 @end
@@ -51,7 +64,7 @@ int main(int argc, const char **argv) {
         NSRect frame = NSMakeRect(0,0,240,320);
         NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-        WKWebView *view = [[WKWebView alloc] initWithFrame:frame configuration:[WKWebViewConfiguration new]];
+        DelayedWebView *view = [[DelayedWebView alloc] initWithFrame:frame configuration:[WKWebViewConfiguration new]];
         [window.contentView addSubview:view];
         NSMutableString *css = [NSMutableString new];
         for (int i=1; i<argc; ++i) {
@@ -72,11 +85,18 @@ int main(int argc, const char **argv) {
         check(probe, 95, 140, @"0,1");
         check(probe, 12, 16, @"0,0"); // Pill.
         check(probe, 90, 50, @"1,0");
-        evaluate(view, @"document.querySelector('main').style.transform='translateY(-100px)'");
-        check(probe, 90, 50, @"0,1");  // Scroll under stationary pointer.
+        assert(evaluate(view, @"getComputedStyle(document.querySelectorAll('.rail-action')[1]).pointerEvents==='none'").boolValue);
+        // No second native probe. The scroll listener must transfer hover
+        // under a stationary cursor, including when WebKit is inactive.
+        assert(evaluate(view, @"(()=>{const el=document.querySelector('main');"
+            "el.style.transform='translateY(-100px)';el.dispatchEvent(new Event('scroll'));"
+            "return getComputedStyle(document.querySelectorAll('.rail-action')[1]).pointerEvents==='auto' && "
+            "document.querySelectorAll('[data-rail-thumbnail]')[1].hasAttribute('data-rail-hover')})()").boolValue);
+        check(probe, 90, 50, @"0,1");
         probe.testPoint = NSMakePoint(90, 50);
         [probe refreshCursor];
         check(probe, -10, 50, @"0,0"); // Exit while a probe is in flight.
+        assert(evaluate(view, @"!window.__syncshotPointer").boolValue);
         // Use a non-interactive test window, never the user's screenshots.
         window.alphaValue = 0;
         window.ignoresMouseEvents = YES;
@@ -88,22 +108,20 @@ int main(int argc, const char **argv) {
         assert(syncshot_place_rail(raw, 40, 38, false));
         evaluate(view, @"document.body.innerHTML='<div class=\"bs-glass-rail fixed inset-x-0 bottom-0\" "
             "style=\"background:#03aaff\">Sample</div>';true");
+        // Warm up the newly ordered WebKit fixture before timing reversals.
+        __block BOOL ready = NO;
+        [view takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+            assert(image && !error);
+            ready = YES;
+        }];
+        waitFor(^BOOL{ return ready; });
         assert(syncshot_place_rail(raw, 1024, 214, false));
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             assert(mouse.genie);
             waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress > .25; });
             assert(mouse.genie.snapshot);
             assert(view.alphaValue == 0);
-            mouse.genie.progress = .4;
-            [mouse.genie renderFrame];
-            CGImageRef frame = (__bridge CGImageRef)mouse.genie.surface.contents;
-            assert(frame);
-            NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:frame];
-            NSInteger x = round(mouse.genie.anchor * bitmap.pixelsWide / NSWidth(mouse.genie.bounds));
-            NSColor *center = [[bitmap colorAtX:x y:bitmap.pixelsHigh/2] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-            assert(center.blueComponent > .9 && center.redComponent < .4);
-            assert([bitmap colorAtX:5 y:5].alphaComponent == 0);
-            assert([bitmap colorAtX:x y:bitmap.pixelsHigh-2].alphaComponent == 0);
+            assert(mouse.genie.surface);
             CGFloat mid = mouse.genie.progress;
             assert(syncshot_place_rail(raw, 40, 38, false));
             assert(mouse.genie.closing && mouse.genie.progress == mid);
@@ -117,9 +135,59 @@ int main(int argc, const char **argv) {
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress < .65; });
             assert(mouse.genie && mouse.genie.snapshot);
+            // A capture may replace the contents while the shelf is shrinking.
+            // Reverse from the current frame and refresh the image in flight.
+            NSBitmapImageRep *old = mouse.genie.snapshot;
+            evaluate(view, @"document.querySelector('.bs-glass-rail').style.background='#ff4422'");
+            assert(syncshot_place_rail(raw, 1024, 214, true));
+            assert(mouse.genie && !mouse.genie.closing);
+            waitFor(^BOOL{ return mouse.genie.snapshot != old; });
+            assert(mouse.genie.snapshot);
+            NSColor *updated = [[mouse.genie.snapshot colorAtX:100 y:100] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            assert(updated.redComponent > .8 && updated.blueComponent < .5);
+            waitFor(^BOOL{ return !mouse.genie; });
+            assert(syncshot_place_rail(raw, 40, 38, false));
         }
         waitFor(^BOOL{ return !mouse.genie; });
         assert(NSWidth(view.bounds) == 40 && view.alphaValue == 1);
+        // Picker cancellation restores the same excluded window and launcher.
+        uint32_t number = syncshot_capture_window_number(raw, false);
+        assert(number && window.isVisible);
+        assert(syncshot_capture_window_number(raw, true) == number && !window.isVisible);
+        assert(syncshot_place_rail(raw, 40, 38, true));
+        assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == 40);
+        assert(syncshot_capture_window_number(raw, false) == number);
+        if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            view.suspended = YES;
+            assert(syncshot_place_rail(raw, 1024, 214, false));
+            assert(mouse.genie && view.pending);
+            waitFor(^BOOL{ return !mouse.genie; });
+            assert(view.alphaValue == 1 && NSWidth(view.bounds) > 40);
+            assert(syncshot_place_rail(raw, 40, 38, true));
+            view.suspended = NO;
+            // Simulate a display link that stopped before its next frame.
+            assert(syncshot_place_rail(raw, 1024, 214, false));
+            view.pending(nil, nil);
+            view.pending = nil;
+            assert(mouse.genie);
+            waitFor(^BOOL{ return mouse.genie.clock || !mouse.genie; });
+            SyncShotGenie *stalled = mouse.genie;
+            assert(stalled.clock);
+            [stalled.clock invalidate];
+            stalled.lastTick -= 1;
+            [mouse followPointer];
+            assert(!mouse.genie && !stalled.clock && view.alphaValue == 1);
+            assert(syncshot_place_rail(raw, 40, 38, false));
+            stalled.finished(NO);
+            assert(mouse.genie.closing); // old callback cannot stop a new gesture
+            waitFor(^BOOL{ return !mouse.genie; });
+        }
+        // Before WebKit's asynchronous snapshot returns, cancel twice.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assert(syncshot_place_rail(raw, 1024, 214, false));
+            assert(syncshot_place_rail(raw, 40, 38, false));
+            assert(NSWidth(view.bounds) == 40 && !mouse.genie && view.alphaValue == 1);
+        }
         assert(syncshot_place_rail(raw, 1024, 214, false));
         syncshot_set_rail_mouse_monitor(raw, false);
         assert(!mouse.genie && view.alphaValue == 1);

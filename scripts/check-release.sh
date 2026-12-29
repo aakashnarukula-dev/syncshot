@@ -15,8 +15,8 @@ command -v firebase >/dev/null
 ./scripts/check-apple-silicon.sh
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-for test in rail_position rail_hover; do
-  xcrun clang -fobjc-arc -framework AppKit -framework WebKit -framework QuartzCore "src-tauri/tests/$test.m" -o "$tmp/$test"
+for test in rail_position rail_hover rail_render; do
+  xcrun clang -O2 -fobjc-arc -framework AppKit -framework WebKit -framework QuartzCore -framework Metal "src-tauri/tests/$test.m" -o "$tmp/$test"
   "$tmp/$test" dist/assets/*.css
 done
 pnpm tauri build --bundles app --target aarch64-apple-darwin -- --locked

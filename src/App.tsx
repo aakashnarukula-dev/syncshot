@@ -252,6 +252,7 @@ function MainApp() {
     setColumnView(view);
   }, []);
   // Each reveal restarts the rail idle timer, even if it was already expanded.
+  const [revealPath, setRevealPath] = useState<string>();
   const [openSignal, setOpenSignal] = useState(0);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const licenseStatusRef = useRef<LicenseStatus | null>(null);
@@ -559,6 +560,7 @@ function MainApp() {
       if (modeRef.current !== "thumbnail" || isCapturingRef.current) return;
       setMode("thumbnail");
       setColumnViewBoth("screenshots");
+      setRevealPath(cloudPath);
 
       void (async () => {
         try {
@@ -570,8 +572,9 @@ function MainApp() {
         } catch {}
 
         if (incomingRevealRef.current) return;
+        if (modeRef.current !== "thumbnail" || isCapturingRef.current) return;
         isCollapsedRef.current = false;
-        setIsCollapsed(false);
+        flushSync(() => setIsCollapsed(false));
         const reveal = openThumbnailWindow()
           .finally(() => {
             if (incomingRevealRef.current === reveal) incomingRevealRef.current = null;
@@ -937,6 +940,7 @@ function MainApp() {
         const staging = previewPath;
         flushSync(() => {
           updateThumbs((previous) => [staging, ...previous]);
+          setRevealPath(staging);
           setColumnViewBoth("screenshots");
           isCollapsedRef.current = false;
           setIsCollapsed(false);
@@ -944,28 +948,30 @@ function MainApp() {
         });
         void setRailFrame(railSize[0], railSize[1], true).catch(console.error);
       };
-      const { path: finalPath, railRevealed, previewDataUrl } = await invoke<{
-        path: string; railRevealed: boolean; previewDataUrl?: string | null;
+      const { path: finalPath, previewDataUrl } = await invoke<{
+        path: string; previewDataUrl?: string | null;
       }>(
         "capture_screenshot",
-        { mode: captureMode, saveDir, onPreview, railSize: wasRail ? railSize : null, restoreSize: wasRail ? restoreSize : null },
+        { mode: captureMode, saveDir, onPreview, restoreSize: wasRail ? restoreSize : null },
       );
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
 
       finished = true;
       if (previewDataUrl) cacheThumbDataUrl(finalPath, previewDataUrl);
-      // Native code has already ordered the window front. Paint the new tile
-      // before starting clipboard, upload, or drag preparation.
+      // The optimistic frame already opened the shelf. Its replacement
+      // must not undo a collapse, a tab switch or an editor opened since.
       flushSync(() => {
         updateThumbs((previous) => [finalPath, ...previous.filter((path) => path !== finalPath && path !== previewPath)]);
-        setColumnViewBoth("screenshots");
-        setMode("thumbnail");
-        isCollapsedRef.current = false;
-        setIsCollapsed(false);
-        if (railRevealed && !previewPath) setOpenSignal((signal) => signal + 1);
+        if (!previewPath) {
+          setRevealPath(finalPath);
+          setColumnViewBoth("screenshots");
+          setMode("thumbnail");
+          isCollapsedRef.current = false;
+          setIsCollapsed(false);
+        }
       });
       if (previewPath) dropThumb(previewPath);
-      if (!railRevealed) {
+      else {
         void (async () => {
           if (!wasRail) await restoreRailStyle();
           await openThumbnailWindow();
@@ -1476,6 +1482,7 @@ function MainApp() {
     return (
       <ScreenshotThumbnail
         paths={thumbs}
+        revealPath={revealPath}
         isCollapsed={isCollapsed}
         columnView={columnView}
         onColumnViewChange={handleColumnViewChange}

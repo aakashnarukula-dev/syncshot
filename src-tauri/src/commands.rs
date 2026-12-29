@@ -2129,7 +2129,6 @@ pub enum CaptureMode {
 #[serde(rename_all = "camelCase")]
 pub struct CapturedScreenshot {
     path: String,
-    rail_revealed: bool,
     preview_data_url: Option<String>,
 }
 
@@ -2145,7 +2144,6 @@ pub async fn capture_screenshot(
     window: tauri::WebviewWindow,
     save_dir: String,
     mode: CaptureMode,
-    rail_size: Option<[f64; 2]>,
     restore_size: Option<[f64; 2]>,
     on_preview: tauri::ipc::Channel<String>,
 ) -> Result<CapturedScreenshot, String> {
@@ -2158,7 +2156,7 @@ pub async fn capture_screenshot(
             .map_err(|_| "Screenshot already in progress".to_string())?;
 
         let mut preview = CapturePreview {
-            channel: rail_size.map(|_| on_preview),
+            channel: restore_size.map(|_| on_preview),
             data_url: None,
         };
         let result = match mode {
@@ -2166,37 +2164,43 @@ pub async fn capture_screenshot(
                 native_capture_fullscreen_blocking(&save_dir, &window, &mut preview)
             }
             CaptureMode::Region | CaptureMode::Window => {
-                capture_window_number(&window, true)?;
-                match mode {
-                    CaptureMode::Region => native_capture_blocking(&save_dir, &["-i"]),
-                    _ => native_capture_window(&save_dir),
-                }
+                capture_window_number(&window, true).and_then(|number| {
+                    // orderOut returns before WindowServer necessarily removed
+                    // the notch. Keep errors on the common restore path too.
+                    #[cfg(target_os = "macos")]
+                    wait_for_window_to_hide(number)?;
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = number;
+                    match mode {
+                        CaptureMode::Region => native_capture_blocking(&save_dir, &["-i"]),
+                        _ => native_capture_window(&save_dir),
+                    }
+                })
             }
         };
 
-        let size = if result.is_ok() {
-            rail_size
-        } else {
-            restore_size
-        };
-        let reveal = tauri::async_runtime::block_on(async {
-            match size {
-                Some([width, height]) => {
-                    set_rail_frame(window.clone(), width, height, Some(true)).await
+        // Only the picker and CLI fallback hide the window. Wake WebKit at
+        // its prior size in those cases. React expands once the new tile is
+        // mounted. Never reopen a preview the user closed while PNG encoded.
+        if !window.is_visible().unwrap_or(false) {
+            let reveal = tauri::async_runtime::block_on(async {
+                match restore_size {
+                    Some([width, height]) => {
+                        set_rail_frame(window.clone(), width, height, Some(true)).await
+                    }
+                    None => window.show().map_err(|error| error.to_string()),
                 }
-                None => window.show().map_err(|error| error.to_string()),
+            });
+            if let Err(error) = &reveal {
+                capture_diagnostic("capture-native-reveal-failed");
+                eprintln!("Failed to restore SyncShot after capture: {error}");
+                let _ = window.show();
+            } else {
+                capture_diagnostic("capture-native-revealed");
             }
-        });
-        if let Err(error) = &reveal {
-            capture_diagnostic("capture-native-reveal-failed");
-            eprintln!("Failed to restore SyncShot after capture: {error}");
-            let _ = window.show();
-        } else {
-            capture_diagnostic("capture-native-revealed");
         }
         result.map(|path| CapturedScreenshot {
             path,
-            rail_revealed: size.is_some() && reveal.is_ok(),
             preview_data_url: preview.data_url,
         })
     })

@@ -148,6 +148,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     CGFloat top = NSHeight(self.launcher);
     NSRect shelf = NSMakeRect(0, top, NSWidth(view.bounds), NSHeight(view.bounds) - top);
     SyncShotGenie *genie = [[SyncShotGenie alloc] initWithFrame:[host convertRect:shelf fromView:view]];
+    [self clearRailHover];
     self.genie = genie;
     genie.progress = closing ? 1 : 0;
     genie.closing = closing;
@@ -156,38 +157,40 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     [host addSubview:genie positioned:NSWindowBelow relativeTo:self.handle];
     __weak SyncShotRailMouse *weakMouse = self;
     __weak SyncShotGenie *weakGenie = genie;
-    genie.finished = ^(BOOL close) { [weakMouse finishGenie:close]; };
-    // A suspended or navigating WebKit process must never strand a hidden view.
+    genie.finished = ^(BOOL close) {
+        SyncShotGenie *current = weakGenie;
+        if (current && weakMouse.genie == current) [weakMouse finishGenie:close];
+    };
+    [self snapshotShelf:genie];
+}
+- (void)snapshotShelf:(SyncShotGenie *)genie {
+    // A second capture or a reversal can arrive before WebKit calls back.
+    // Only the latest request for the current animation may update the image.
+    NSUInteger request = ++genie.snapshotRequest;
+    __weak SyncShotRailMouse *weakMouse = self;
+    __weak SyncShotGenie *weakGenie = genie;
+    WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
+    config.rect = [self.view convertRect:genie.bounds fromView:genie];
+    // afterScreenUpdates defaults to YES. This also flushes the newly
+    // expanded layout when WebKit has suspended animation frame callbacks.
+    [self.view takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
+        SyncShotGenie *current = weakGenie;
+        SyncShotRailMouse *owner = weakMouse;
+        if (!current || owner.genie != current || current.snapshotRequest != request) return;
+        if (!image || error) {
+            [owner finishGenie:current.closing];
+            return;
+        }
+        owner.view.alphaValue = 0;
+        [current start:image];
+    }];
+    // Count from submission, and only expire the request we actually sent.
+    // A late response must never interrupt a newer reveal or leave a blank row.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         SyncShotGenie *current = weakGenie;
-        if (current && weakMouse.genie == current && !current.snapshot)
+        if (current && weakMouse.genie == current && current.snapshotRequest == request && !current.snapshot)
             [weakMouse finishGenie:current.closing];
     });
-    void (^snapshot)(void) = ^{
-        SyncShotRailMouse *mouse = weakMouse;
-        if (!weakGenie || mouse.genie != weakGenie) return;
-        WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
-        config.rect = shelf;
-        config.afterScreenUpdates = YES;
-        [mouse.view takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
-            SyncShotGenie *current = weakGenie;
-            SyncShotRailMouse *owner = weakMouse;
-            if (!current || owner.genie != current) return;
-            if (!image || error || current.closing != closing) {
-                [owner finishGenie:current.closing];
-                return;
-            }
-            owner.view.alphaValue = 0;
-            [current start:image];
-        }];
-    };
-    if (closing) snapshot();
-    else {
-        // Flush the resized viewport without relying on animation frames,
-        // which WebKit suspends in inactive or occluded windows.
-        [view evaluateJavaScript:@"document.documentElement.clientWidth" completionHandler:
-            ^(__unused id value, __unused NSError *error) { snapshot(); }];
-    }
 }
 - (void)setPointingCursor:(BOOL)pointing {
     if (pointing) {
@@ -212,8 +215,11 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     self.probingRail = NO;
     self.cursorProbeQueued = NO;
     // WebKit executes these messages in order, including after an in-flight hit test.
-    [self.view evaluateJavaScript:@"document.querySelector('[data-rail-hover]')?.removeAttribute('data-rail-hover')"
-                completionHandler:nil];
+    [self.view evaluateJavaScript:
+        @"(()=>{const p=window.__syncshotPointer;"
+         "if(p){document.removeEventListener('scroll',p.hit,true);delete window.__syncshotPointer}"
+         "document.querySelector('[data-rail-hover]')?.removeAttribute('data-rail-hover')})()"
+        completionHandler:nil];
 }
 - (void)refreshCursor {
     if (self.cursorSuppressedForDrag && (NSEvent.pressedMouseButtons & 1)) return;
@@ -225,7 +231,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
         self.handle.hovered = overHandle;
         self.handle.needsDisplay = YES;
     }
-    if (!inside || overHandle || NSWidth(self.view.bounds) <= 40) [self clearRailHover];
+    if (!inside || overHandle || self.genie || NSWidth(self.view.bounds) <= 40) [self clearRailHover];
     if (!inside) {
         [self setPointingCursor:NO];
         return;
@@ -235,7 +241,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
         return;
     }
     WKWebView *view = self.view;
-    if (NSWidth(view.bounds) <= 40) {
+    if (self.genie || NSWidth(view.bounds) <= 40) {
         [self setPointingCursor:NO];
         return;
     }
@@ -252,10 +258,16 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     NSString *script = [NSString stringWithFormat:
         // Inactive WKWebViews can miss :hover until the first click. Use the
         // same hit for the image and its sibling controls, without focusing it.
-        @"(()=>{const hit=document.elementFromPoint(%ld,%ld);"
+        // Keep the pointer location in this WebView only while hovering.
+        // Scrolling under a parked pointer must update before the next click,
+        // not on the next native mouse move or the display-follow timer.
+        @"(()=>{let p=window.__syncshotPointer;"
+         "if(!p){p=window.__syncshotPointer={};p.hit=()=>{"
+         "const hit=document.elementFromPoint(p.x,p.y);"
          "const old=document.querySelector('[data-rail-hover]'),next=hit?.closest('[data-rail-thumbnail]');"
          "if(old!==next){old?.removeAttribute('data-rail-hover');next?.setAttribute('data-rail-hover','')}"
-         "return !!next})()",
+         "return !!next};document.addEventListener('scroll',p.hit,{capture:true,passive:true})}"
+         "p.x=%ld;p.y=%ld;return p.hit()})()",
         (long)floor(point.x), (long)floor(y)];
     __weak SyncShotRailMouse *weakMouse = self;
     [view evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
@@ -265,7 +277,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
         NSPoint current;
         if (!mouse.cursorSuppressedForDrag && [mouse cursorPoint:&current]) {
             [mouse setPointingCursor:[mouse isPillPoint:current] ||
-                (!error && [result isKindOfClass:NSNumber.class] && [result boolValue])];
+                (mouse.probingRail && !error && [result isKindOfClass:NSNumber.class] && [result boolValue])];
         } else {
             [mouse setPointingCursor:NO];
         }
@@ -291,8 +303,14 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
 }
 - (void)followPointer {
     NSWindow *window = self.view.window;
+    // A disconnected or sleeping display may stop ticking. Reuse the
+    // existing monitor to retire its link and restore the live WebView.
+    if (self.genie.clock && NSProcessInfo.processInfo.systemUptime - self.genie.lastTick > genieDuration) {
+        [self finishGenie:self.genie.closing];
+    }
     if (!window.isVisible) {
         [self clearRailHover];
+        [self setPointingCursor:NO];
         return;
     }
     NSPoint pointer = NSEvent.mouseLocation;
@@ -341,6 +359,12 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
             [view evaluateJavaScript:@"window.dispatchEvent(new Event('syncshot-rail-pill'))" completionHandler:nil];
             return nil;
         }
+        // The snapshot is curved, while the hidden DOM still has the
+        // rectangular layout. Never dispatch a click to an invisible tile.
+        if (self.genie) {
+            self.tracking = NO;
+            return nil;
+        }
         if (self.tracking) {
             NSString *script = [NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('syncshot-rail-press',{detail:{x:%ld,y:%ld}}))",
                 (long)floor(point.x), (long)floor(y)];
@@ -387,8 +411,11 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     // capture or mode switch, not user-initiated closes.
     if (animate && mouse.genie && !(closing && reveal)) {
         mouse.genie.closing = closing;
-        if (!mouse.genie.snapshot && mouse.genie.progress == (closing ? 0 : 1))
+        if (!mouse.genie.snapshot && mouse.genie.progress == (closing ? 0 : 1)) {
             [mouse finishGenie:closing];
+        } else if (reveal && !closing) {
+            [mouse snapshotShelf:mouse.genie];
+        }
         return true;
     }
     [mouse stopGenie];
@@ -441,6 +468,7 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
         return;
     }
     if (existing) return;
+    [SyncShotGenieGPU prepare];
     SyncShotRailMouse *mouse = [SyncShotRailMouse new];
     mouse.view = view;
     mouse.previousLevel = view.window.level;

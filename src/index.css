@@ -162,9 +162,14 @@ html[data-native-pill] .bs-edge-pill:focus-visible {
 }
 /* Keep keyboard and browser hover support. On the floating macOS rail,
    AppKit tracks the actual thumbnail even when WebKit has stale :hover. */
+/* Transparent controls must never intercept a press on the image. */
+[data-rail-thumbnail] > .rail-action { pointer-events: none; }
 [data-rail-thumbnail][data-rail-hover] > .rail-action,
+[data-rail-thumbnail] > .rail-action:focus-visible,
+[data-rail-thumbnail] > .rail-action:has(:focus-visible),
 :root:not([data-native-pill]) [data-rail-thumbnail]:hover > .rail-action {
   opacity: 1;
+  pointer-events: auto;
 }
 
 :root:not([data-native-pill]) .bs-edge-pill:hover { background: #242424; }

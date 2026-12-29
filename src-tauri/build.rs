@@ -11,6 +11,8 @@ fn main() {
         println!("cargo:rerun-if-changed=src/promised_drag.m");
         println!("cargo:rerun-if-changed=src/rail_mouse.m");
         println!("cargo:rerun-if-changed=src/rail_genie.h");
+        println!("cargo:rerun-if-changed=src/rail_metal.h");
+        println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rerun-if-changed=src/fullscreen_capture.m");
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");

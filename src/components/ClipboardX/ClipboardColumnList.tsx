@@ -148,7 +148,7 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
 
       {/* Solid scrim, not backdrop-blur: two always-composited blur layers per
           card on the transparent NSWindow were pure WindowServer tax. */}
-      <div className={cn("absolute top-1.5 right-1.5 flex items-center gap-0.5 transition-opacity", !entry.pinned && "opacity-0 rail-action focus-within:opacity-100")}>
+      <div className={cn("absolute top-1.5 right-1.5 flex items-center gap-0.5 transition-opacity", !entry.pinned && "opacity-0 rail-action")}>
         <button
           type="button"
           onClick={(event) => void togglePin(event.currentTarget)}

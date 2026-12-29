@@ -26,6 +26,7 @@ const { downloadScreenshotToDownloads } = vi.hoisted(() => ({
   downloadScreenshotToDownloads: vi.fn().mockResolvedValue("/Users/test/Downloads/shot.png"),
 }));
 vi.mock("@/lib/sync/screenshots", () => ({
+  preloadScreenshotPaths: vi.fn(),
   downloadScreenshotToDownloads,
   promisedScreenshot: vi.fn(async () => ({ url: "https://example.test/cold.png", name: "cold.png" })),
   prepareScreenshotDragSource: prepareDragMock,
@@ -48,7 +49,13 @@ const columnProps = {
   onToggleCollapsed: vi.fn(),
 };
 
-describe("ScreenshotThumbnail add image", () => {
+describe("ScreenshotThumbnail shelf", () => {
+  afterEach(async () => {
+    // A measured viewport starts lazy preloads. Drain them before the next
+    // test changes the drag mocks or the screenshot store.
+    await vi.dynamicImportSettled();
+  });
+
   it("passes the selected image to the uploader and permits reselecting it", () => {
     const onAddImage = vi.fn();
     const view = render(<ScreenshotThumbnail {...columnProps} onAddImage={onAddImage} />);
@@ -77,6 +84,7 @@ describe("ScreenshotThumbnail add image", () => {
     const onToggleCollapsed = vi.fn();
     render(<ScreenshotThumbnail {...columnProps} onToggleCollapsed={onToggleCollapsed} />);
     fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
     expect(onToggleCollapsed).toHaveBeenCalledOnce();
   });
 
@@ -116,6 +124,55 @@ describe("ScreenshotThumbnail add image", () => {
     expect(scroller.scrollLeft).toBe(105);
     fireEvent.click(view.getByRole("button", { name: "Collapse SyncShot" }));
     expect(toggle).toHaveBeenCalledOnce();
+  });
+
+  it("reveals the new capture after scrolling without jumping on ordinary refreshes", () => {
+    const paths = Array.from({ length: 20 }, (_, i) => `/managed/shot-${i}.png`);
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} />);
+    const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+    Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 4200 } });
+    scroller.scrollLeft = 2020;
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={[...paths]} />);
+    expect(scroller.scrollLeft).toBe(2020);
+    const next = ["/managed/new.png", ...paths];
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={next} revealPath={next[0]} />);
+    expect(scroller.scrollLeft).toBe(0);
+    scroller.scrollLeft = 810;
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={[...next]} revealPath={next[0]} />);
+    expect(scroller.scrollLeft).toBe(810);
+  });
+
+  it("keeps pinned shots ahead of a new remote preview and reveals its entire tile", () => {
+    const previous = useSyncStore.getState().screenshots;
+    const pins = Array.from({ length: 6 }, (_, i) => ({
+      id: `pin-${i}`, pinned: true, sha256: "test",
+    } as ScreenshotDoc));
+    useSyncStore.setState({ screenshots: pins });
+    const paths = pins.map(item => cloudScreenshotPath(item.id, item.sha256));
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} />);
+    try {
+      const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+      Object.defineProperty(scroller, "clientWidth", { value: 600 });
+      const remote = cloudScreenshotPath("incoming", "v1");
+      view.rerender(<ScreenshotThumbnail {...columnProps} paths={[remote, ...paths]} revealPath={remote} />);
+      expect(scroller.scrollLeft).toBe(6 * 202 + 190 - (600 - 24));
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ screenshots: previous });
+    }
+  });
+
+  it("keeps the reveal when a preview is saved before the window finishes expanding", () => {
+    const paths = Array.from({ length: 20 }, (_, i) => `/managed/shot-${i}.png`);
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} isCollapsed />);
+    const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+    scroller.scrollLeft = 2020;
+    const preview = "syncshot-import://capture-test";
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={[preview, ...paths]} revealPath={preview} />);
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={["/managed/new.png", ...paths]} revealPath={preview} />);
+    Object.defineProperty(scroller, "clientWidth", { value: 1024 });
+    fireEvent.resize(window);
+    expect(scroller.scrollLeft).toBe(0);
   });
 
   it("reports real rail input without treating a parked pointer as activity", () => {

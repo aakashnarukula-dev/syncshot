@@ -21,6 +21,7 @@ const loadClipboardColumnList = () =>
 const ClipboardColumnList = lazy(loadClipboardColumnList);
 
 interface ScreenshotThumbnailProps {
+  revealPath?: string;
   paths: string[];
   isCollapsed: boolean;
   columnView: ColumnView;
@@ -45,6 +46,7 @@ interface ScreenshotThumbnailProps {
 // reconciles the column subtree anymore.
 export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   paths,
+  revealPath,
   isCollapsed,
   columnView,
   onColumnViewChange,
@@ -83,7 +85,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onToggleCollapsed();
+        if (!event.repeat) onToggleCollapsed();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -219,6 +221,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
           )}
           <VirtualThumbList
             paths={paths}
+            revealPath={revealPath}
             revealed={!isCollapsed && columnView === "screenshots"}
             onEdit={onEdit}
             onRemove={onRemove}
@@ -252,6 +255,7 @@ const OVERSCAN = 2;
 const ITEM_WIDTH = 190;
 
 interface VirtualThumbListProps {
+  revealPath?: string;
   paths: string[];
   /** False while the column is collapsed or the Text view is active — the list
    * is display-hidden (zero layout) but keeps its mounted tiles + state. */
@@ -264,7 +268,7 @@ interface VirtualThumbListProps {
   onDragStateChange?: (active: boolean) => void;
 }
 
-function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
+function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
   const pinnedIds = useSyncStore(useShallow((state) => state.screenshots.filter((item) => item.pinned).map((item) => item.id)));
   const paths = useMemo(() => {
@@ -279,6 +283,8 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
     return aliases;
   }, [localIds]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastRevealed = useRef<string | undefined>(undefined);
+  const pendingReveal = useRef<{ path: string; index: number } | null>(null);
   const rafRef = useRef(0);
   const preloadSignatureRef = useRef("");
   const [layout, setLayout] = useState<{
@@ -294,13 +300,35 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
   // Compute the visible range from the live horizontal scroll box. Skipped
   // entirely while display-hidden (clientWidth 0) so a hidden-but-mounted
   // column never recomputes to an empty range and drops its tiles.
+  const revealIndex = useMemo(
+    () => revealPath ? paths.indexOf(revealPath) : -1,
+    [paths, revealPath],
+  );
   const sync = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || el.clientWidth === 0) return;
+    if (!el) return;
+    // Remember the requested slot even if the temporary preview is promoted
+    // to a saved file before WebKit reports the expanded viewport.
+    if (revealPath && revealPath !== lastRevealed.current && revealIndex >= 0) {
+      pendingReveal.current = { path: revealPath, index: revealIndex };
+    }
+    if (el.clientWidth === 0) return;
+
+    // A capture can arrive while the shelf is collapsed or scrolled deep
+    // into history. Wait for a measured viewport. Only a new capture should
+    // move it, never an upload, pagination, pin reordering or manual reopen.
+    const viewport = Math.max(1, el.clientWidth - 24); // px-3 on each side
+    const pending = pendingReveal.current;
+    if (pending && pending.path === revealPath) {
+      const right = windowItemOffset(pending.index, ITEM_WIDTH, LIST_GAP) + ITEM_WIDTH;
+      el.scrollLeft = Math.max(0, right - viewport);
+      lastRevealed.current = pending.path;
+      pendingReveal.current = null;
+    }
 
     const range = computeWindowRange(
       el.scrollLeft,
-      el.clientWidth,
+      viewport,
       paths.length,
       ITEM_WIDTH,
       LIST_GAP,
@@ -308,7 +336,7 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
     );
     const visible = computeWindowRange(
       el.scrollLeft,
-      el.clientWidth,
+      viewport,
       paths.length,
       ITEM_WIDTH,
       LIST_GAP,
@@ -326,7 +354,7 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
             visibleEnd: visible.end,
           },
     );
-  }, [paths.length]);
+  }, [paths.length, revealIndex, revealPath]);
 
   // Sync before paint on mount, on list changes, when the list is revealed
   // again (re-expand / toggle back from Text — scroll geometry only exists

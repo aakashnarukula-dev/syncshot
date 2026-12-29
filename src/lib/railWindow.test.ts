@@ -39,6 +39,11 @@ describe("computeWindowRange", () => {
     expect(computeWindowRange(0, 700, 10, 0, GAP, 12)).toEqual({ start: 0, end: 0 });
   });
 
+  it("keeps the last visible tiles when a long list shrinks or rubber-bands past its end", () => {
+    expect(computeWindowRange(20000, 700, 5, ITEM, GAP, 0)).toEqual({ start: 0, end: 5 });
+    expect(computeWindowRange(20000, 700, 3, ITEM, GAP, 2)).toEqual({ start: 0, end: 3 });
+  });
+
   it("tolerates negative scrollLeft (rubber-banding)", () => {
     const r = computeWindowRange(-50, 700, 371, ITEM, GAP, 2);
     expect(r.start).toBe(0);
