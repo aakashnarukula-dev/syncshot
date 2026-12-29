@@ -3,11 +3,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run Verify manually for a native Apple Silicon test run.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   desktop:
-    runs-on: macos-latest
+    # The hosted ARM pool can time out before a single step runs. Use a
+    # separate Mac pool for pushes and PRs, and still link the ARM tests.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
+    env:
+      # Keep both target directories within the hosted runner's disk budget.
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,10 +22,15 @@ jobs:
           node-version: 22
       - uses: pnpm/action-setup@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Compile and link the Apple Silicon tests
+        if: runner.arch == 'X64'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --no-run
   web-and-backend:
     runs-on: ubuntu-latest
     steps:
