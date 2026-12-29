@@ -42,7 +42,6 @@ import {
   downloadScreenshotToDownloads,
   invalidateStorageDownloadUrl,
   prepareScreenshotDragSource,
-  promisedScreenshot,
   releaseScreenshotDragSource,
   resolveScreenshotFullImageUrl,
   resolveScreenshotThumbnailUrl,
@@ -77,10 +76,15 @@ describe("screenshot drag source", () => {
   it("holds the first cloud drag until the original is published", async () => {
     const store = useSyncStore.getState();
     store.setScreenshots([makeDoc({ status: "thumb" })], false);
-    const pending = promisedScreenshot(cloudScreenshotPath("doc123", "abc"));
+    invokeMock.mockResolvedValue("/tmp/syncshot-cloud-doc123.png");
+    const pending = prepareScreenshotDragSource(cloudScreenshotPath("doc123", "abc"));
+    expect(invokeMock).not.toHaveBeenCalled();
     expect(getDownloadURL).not.toHaveBeenCalled();
     store.setScreenshots([makeDoc({ fullUrl: "https://example.test/image" })], false);
-    await expect(pending).resolves.toMatchObject({ url: "https://example.test/image?syncshotVersion=abc" });
+    await expect(pending).resolves.toEqual({ path: "/tmp/syncshot-cloud-doc123.png", temporary: true });
+    expect(invokeMock).toHaveBeenCalledWith("download_temporary_image", expect.objectContaining({
+      url: "https://example.test/image?syncshotVersion=abc",
+    }));
   });
 
   it("cancels a pending original on edits, account changes and timeout", async () => {
@@ -89,17 +93,19 @@ describe("screenshot drag source", () => {
       const store = useSyncStore.getState();
       const start = () => {
         store.setScreenshots([makeDoc({ status: "thumb" })], false);
-        return promisedScreenshot(cloudScreenshotPath("doc123", "abc"));
+        return prepareScreenshotDragSource(cloudScreenshotPath("doc123", "abc"));
       };
       const edited = start();
       store.setScreenshots([makeDoc({ sha256: "different" })], false);
-      await expect(edited).resolves.toBeNull();
+      await expect(edited).rejects.toThrow("Screenshot is still uploading");
       const switched = start();
       useSyncStore.setState({ uid: "another" });
-      await expect(switched).resolves.toBeNull();
+      await expect(switched).rejects.toThrow("Screenshot is still uploading");
       const stalled = start();
-      vi.advanceTimersByTime(15_000);
-      await expect(stalled).resolves.toBeNull();
+      const rejected = expect(stalled).rejects.toThrow("Screenshot is still uploading");
+      await vi.advanceTimersByTimeAsync(15_000);
+      await rejected;
+      expect(invokeMock).not.toHaveBeenCalled();
       expect(getDownloadURL).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }

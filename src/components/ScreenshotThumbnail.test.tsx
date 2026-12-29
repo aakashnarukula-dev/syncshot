@@ -33,7 +33,6 @@ vi.mock("@/lib/sync/screenshots", () => ({
   setScreenshotPinned: vi.fn().mockResolvedValue(undefined),
   shareScreenshotLink: vi.fn().mockResolvedValue("https://example.test/shot"),
   downloadScreenshotToDownloads,
-  promisedScreenshot: vi.fn(async () => ({ url: "https://example.test/cold.png", name: "cold.png" })),
   prepareScreenshotDragSource: prepareDragMock,
   releaseScreenshotDragSource: releaseDragMock,
 }));
@@ -403,16 +402,55 @@ describe("ThumbnailItem", () => {
     view.unmount();
   });
 
-  it("starts a native cloud drag on the first press while its original is downloading", async () => {
-    prepareDragMock.mockReturnValueOnce(new Promise(() => {}));
-    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
-    const image = view.getByAltText("Screenshot preview");
-    fireEvent.pointerDown(image, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
-    fireEvent.pointerMove(image, { pointerId: 1, buttons: 1, clientX: 40, clientY: 20 });
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag",
-      expect.objectContaining({ url: "https://example.test/cold.png", name: "cold.png" })));
+  it("keeps AppKit out of a cold drag until the original is staged", async () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    let ready!: (source: { path: string; temporary: boolean }) => void;
+    prepareDragMock.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "primary_mouse_button_down" || command === "start_staged_drag" ? true : undefined,
+    );
+    const onDragStateChange = vi.fn();
+    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+    await waitFor(() => expect(view.getByText("Preparing drag")).toBeTruthy());
+    expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
+    expect(startDragMock).not.toHaveBeenCalled();
+    await act(async () => { ready({ path: "/tmp/syncshot-cloud-cold.png", temporary: true }); });
+    expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
+      path: "/tmp/syncshot-cloud-cold.png",
+    }));
+    const result = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_staged_drag")?.[1] as
+      { onEnd: { onmessage: (dropped: boolean) => void } };
+    view.unmount();
+    expect(onDragStateChange.mock.calls).toEqual([[true]]);
+    result.onEnd.onmessage(true);
+    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("abandons a pending remote drag if the button is released outside the shelf", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    let ready!: (source: { path: string; temporary: boolean }) => void;
+    prepareDragMock.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "primary_mouse_button_down" ? false : undefined,
+    );
+    const onDragStateChange = vi.fn();
+    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    await act(async () => {
+      fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+    await act(async () => { ready({ path: "/tmp/syncshot-cloud-cold.png", temporary: true }); });
+    expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
     expect(startDragMock).not.toHaveBeenCalled();
     view.unmount();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(releaseDragMock).toHaveBeenCalledWith({ path: "/tmp/syncshot-cloud-cold.png", temporary: true });
   });
 
   it("keeps a dropped file until the receiving app can read it", async () => {
@@ -466,34 +504,6 @@ describe("ThumbnailItem", () => {
     expect(onDragStateChange.mock.calls).toEqual([[true]]);
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
-    view.unmount();
-  });
-
-  it("waits for the promised image drop after its tile leaves the list", async () => {
-    prepareDragMock.mockReturnValueOnce(new Promise(() => {}));
-    const onDragStateChange = vi.fn();
-    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
-      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
-    fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag",
-      expect.objectContaining({ onEnd: expect.anything() })));
-    const options = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_promised_drag")?.[1] as
-      { onEnd: { onmessage: (dropped: boolean) => void } };
-    view.unmount();
-    expect(onDragStateChange.mock.calls).toEqual([[true]]);
-    options.onEnd.onmessage(true);
-    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
-  });
-
-  it("uses the native cloud drag when preparing a local copy fails first", async () => {
-    prepareDragMock.mockRejectedValueOnce(new Error("Staging file disappeared"));
-    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
-    const image = view.getByAltText("Screenshot preview");
-    fireEvent.pointerDown(image, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
-    fireEvent.pointerMove(image, { pointerId: 1, buttons: 1, clientX: 40, clientY: 20 });
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag",
-      expect.objectContaining({ url: "https://example.test/cold.png" })));
-    expect(startDragMock).not.toHaveBeenCalled();
     view.unmount();
   });
 

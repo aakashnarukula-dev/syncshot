@@ -15,7 +15,7 @@ command -v firebase >/dev/null
 ./scripts/check-apple-silicon.sh
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-for test in rail_position rail_hover rail_render; do
+for test in rail_position rail_hover rail_render staged_drag; do
   xcrun clang -O2 -fobjc-arc -framework AppKit -framework WebKit -framework QuartzCore -framework Metal "src-tauri/tests/$test.m" -o "$tmp/$test"
   "$tmp/$test" dist/assets/*.css
 done

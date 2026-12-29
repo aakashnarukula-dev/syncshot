@@ -995,13 +995,6 @@ export async function retainCaptureForImmediateDrag(path: string): Promise<void>
   await link.catch(() => {});
 }
 
-export async function promisedScreenshot(path: string): Promise<{ url: string; name: string } | null> {
-  const item = await originalForAction(path);
-  if (!item) return null;
-  const url = await resolveScreenshotFullImageUrl(item);
-  return url ? { url, name: receivedCacheName(item) } : null;
-}
-
 /** A real file for an OS drag, independent of the lifetime of its source. */
 export async function prepareScreenshotDragSource(path: string): Promise<ScreenshotDragSource> {
   const doc = findDocForCachePath(path);
@@ -1017,13 +1010,14 @@ export async function prepareScreenshotDragSource(path: string): Promise<Screens
     } catch { /* Staging expired; try the next source or the cloud original. */ }
   }
   if (!doc) throw new Error("Screenshot file is unavailable");
-  if (!doc.fullPath) throw new Error("Screenshot is still uploading");
+  const original = await originalForAction(path);
+  if (!original?.fullPath) throw new Error("Screenshot is still uploading");
 
-  const url = await resolveScreenshotFullImageUrl(doc);
+  const url = await resolveScreenshotFullImageUrl(original);
   if (!url) throw new Error("Screenshot is still uploading");
   const localPath = await invoke<string>("download_temporary_image", {
     url,
-    name: receivedCacheName(doc),
+    name: receivedCacheName(original),
   });
   return { path: localPath, temporary: true };
 }

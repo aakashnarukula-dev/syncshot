@@ -895,6 +895,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const beginDrag = () => {
     if (dragActiveRef.current) return;
     const dragStartedAt = performance.now();
+    const usesAppKit = navigator.platform.startsWith("Mac");
     dragDiagnostic(`begin prepared=${dragPreparationRef.current ? "pending" : "none"}`);
     dragActiveRef.current = true;
     onDragStateChange?.(true);
@@ -920,7 +921,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       releaseDragPointer();
       onDragStateChange?.(false);
     };
-    const watchRelease = (onReleased: () => void) => {
+    let onReleased = finish;
+    const watchRelease = () => {
       if (finished) return;
       releaseCheck = setTimeout(async () => {
         const held = await invoke<boolean>("primary_mouse_button_down").catch(() => undefined);
@@ -928,35 +930,16 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         // AppKit usually reports the drop directly. The button state also
         // covers a lost callback or a drop that never sends WebKit pointerup.
         if (held === false) onReleased();
-        else watchRelease(onReleased);
+        else watchRelease();
       }, 250);
     };
     abandonPendingDragRef.current = finish;
+    if (usesAppKit) watchRelease();
     void (async () => {
       try {
-        const file = prepareDrag().then(source => ({ kind: "file" as const, source }));
-        let promiseTimer: ReturnType<typeof setTimeout> | undefined;
-        let alternative: Promise<{ kind: "promise"; url: string; name: string }> | undefined;
-        if (cloudId) {
-          // AppKit starts tracking immediately. File URL and image receivers
-          // request the original from the native pasteboard when needed.
-          alternative = new Promise((resolve, reject) => {
-            promiseTimer = setTimeout(() => {
-              void import("@/lib/sync/screenshots").then(m => m.promisedScreenshot(path))
-                .then(info => {
-                  if (!info) throw new Error("Screenshot original is still syncing");
-                  resolve({ kind: "promise", ...info });
-                }).catch(reject);
-            }, 60);
-          });
-        }
-        let prepared;
-        try {
-          prepared = alternative
-            ? await Promise.race([file.catch(() => alternative!), alternative.catch(() => file)])
-            : await file;
-        }
-        finally { clearTimeout(promiseTimer); }
+        // Warm originals can start immediately. For a cold image, keep the
+        // hold cancellable while the original is prepared off the UI thread.
+        const source = await prepareDrag();
         const waited = Math.round(performance.now() - dragStartedAt);
         // Native drag must begin while mouse button is still held. Delayed
         // cloud download after release previously spawned a ghost drag.
@@ -970,20 +953,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         clearPendingHint();
         releaseDragPointer();
         started = true;
-        if (prepared.kind === "promise") {
-          const channel = new Channel<boolean>();
-          channel.onmessage = dropped => {
-            dragDiagnostic(dropped ? "promise-dropped" : "promise-cancelled");
-            finish();
-          };
-          try {
-            await invoke("start_promised_drag", { url: prepared.url, name: prepared.name, onEnd: channel });
-            watchRelease(finish);
-          } catch (error) { finish(); throw error; }
-          return;
-        }
         dragPreparationRef.current = null;
-        const { source } = prepared;
         const finishFileDrag = (allowReceiverTime: boolean) => {
           if (finished) return;
           // Even without a result callback, a receiving app may need time
@@ -995,12 +965,24 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           }, allowReceiverTime ? 120_000 : 0);
           finish();
         };
+        onReleased = () => finishFileDrag(true);
         try {
-          await startDrag({ item: [source.path], icon: iconForDrag(dragImageRef.current) }, ({ result }) => {
-            dragDiagnostic(`result ${result === "Dropped" ? "dropped" : "cancelled"}`);
-            finishFileDrag(result === "Dropped");
-          });
-          watchRelease(() => finishFileDrag(true));
+          const icon = iconForDrag(dragImageRef.current);
+          if (usesAppKit) {
+            const onEnd = new Channel<boolean>();
+            onEnd.onmessage = dropped => {
+              dragDiagnostic(dropped ? "result dropped" : "result cancelled");
+              finishFileDrag(dropped);
+            };
+            const didStart = await invoke<boolean>("start_staged_drag", { path: source.path, icon, onEnd });
+            if (!didStart) finishFileDrag(false);
+          } else {
+            await startDrag({ item: [source.path], icon }, ({ result }) => {
+              dragDiagnostic(`result ${result === "Dropped" ? "dropped" : "cancelled"}`);
+              finishFileDrag(result === "Dropped");
+            });
+            watchRelease();
+          }
         } catch (error) {
           finishFileDrag(false);
           throw error;

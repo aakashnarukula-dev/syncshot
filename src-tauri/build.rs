@@ -2,13 +2,13 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         cc::Build::new()
-            .file("src/promised_drag.m")
+            .file("src/staged_drag.m")
             .file("src/rail_mouse.m")
             .file("src/fullscreen_capture.m")
             .file("src/onyx_capture.m")
             .flag("-fobjc-arc")
-            .compile("syncshot_promised_drag");
-        println!("cargo:rerun-if-changed=src/promised_drag.m");
+            .compile("syncshot_staged_drag");
+        println!("cargo:rerun-if-changed=src/staged_drag.m");
         println!("cargo:rerun-if-changed=src/rail_mouse.m");
         println!("cargo:rerun-if-changed=src/rail_genie.h");
         println!("cargo:rerun-if-changed=src/rail_metal.h");
