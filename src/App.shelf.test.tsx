@@ -159,6 +159,43 @@ it("keeps the row open during a drag and for two seconds after it ends outside",
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
+it.each(["icon", "row"] as const)("keeps the shelf open after returning to the %s after a drop", async (zone) => {
+  row().onDragStateChange(true);
+  await act(async () => { hover("outside"); });
+  row().onDragStateChange(false);
+  await advance(1700);
+  await act(async () => { hover(zone); });
+  // Cancel the drop timer before the native hover check has caught up.
+  await advance(300);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("keeps the shelf open if the pointer returned before the native drop callback", async () => {
+  row().onDragStateChange(true);
+  await act(async () => { hover("outside"); hover("row"); });
+  row().onDragStateChange(false);
+  vi.mocked(invoke).mockImplementation(async (command, args) =>
+    command === "rail_hover_blocks_close" && (args as { idleMs: number }).idleMs === 0,
+  );
+  await advance(2000);
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("cancels a pending drop close when the native pointer enters the shelf", async () => {
+  row().onDragStateChange(true);
+  await act(async () => { hover("outside"); });
+  row().onDragStateChange(false);
+  let finish!: (hovered: boolean) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  await advance(2000);
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  await act(async () => { hover("row"); finish(false); });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
 it("restarts for another action and ignores browsing when an action owns the timer", async () => {
   row().onScreenshotAction();
   await advance(1000);
