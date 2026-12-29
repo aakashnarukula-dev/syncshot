@@ -61,7 +61,7 @@ const THUMB_WIDTH = 1024;
 const SHELF_HEIGHT = 214;
 const COLLAPSED_WIDTH = 40;
 const COLLAPSED_HEIGHT = 38;
-const SCREENSHOT_COLUMN_AUTO_HIDE_MS = 3_000;
+const SCREENSHOT_COLUMN_AUTO_HIDE_MS = 2_000;
 
 /** True only for files owned by SyncShot's current write/cache directory.
  * Legacy Desktop screenshots are deliberately display-only: viewing them in
@@ -487,13 +487,19 @@ function MainApp() {
     });
   }, []);
 
-  const handleToggleCollapsed = useCallback(() => {
+  const hoverOpenTime = useRef(-Infinity);
+  const handleToggleCollapsed = useCallback((event?: Event) => {
+    // A click landing just after its own hover opened the shelf is still
+    // one gesture. Arrow, Escape and a second click always work immediately.
+    const justOpened = performance.now() - hoverOpenTime.current < 300;
+    hoverOpenTime.current = -Infinity;
+    if (event?.type === "syncshot-rail-pill" && justOpened && !isCollapsedRef.current) return;
     setRailCollapsed(!isCollapsedRef.current);
   }, [setRailCollapsed]);
 
-  const railInUse = useCallback(async () => {
+  const railInUse = useCallback(async (idleMs = SCREENSHOT_COLUMN_AUTO_HIDE_MS) => {
     if (isCapturingRef.current || railDropActiveRef.current) return true;
-    if (await invoke<boolean>("rail_hover_blocks_close", { idleMs: SCREENSHOT_COLUMN_AUTO_HIDE_MS }).catch(() => false)) return true;
+    if (await invoke<boolean>("rail_hover_blocks_close", { idleMs }).catch(() => false)) return true;
     if (!railPressHeld.current && !screenshotDragActiveRef.current) return false;
     // A native drag may finish in another app without delivering pointerup to WebKit.
     const held = await invoke<boolean>("primary_mouse_button_down").catch(() => false);
@@ -503,6 +509,44 @@ function MainApp() {
     }
     return held;
   }, []);
+  // AppKit reports boundary crossings even when another app owns focus.
+  // A capture away from the pointer gets the full idle deadline. Once the
+  // pointer visits the shelf, leaving it dismisses it after a short grace.
+  useEffect(() => {
+    if (mode !== "thumbnail") return;
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    let revision = 0;
+    const hover = (event: Event) => {
+      clearTimeout(pending);
+      const zone = (event as CustomEvent<string>).detail;
+      if (zone !== "icon") hoverOpenTime.current = -Infinity;
+      const token = ++revision;
+      const generation = railTransition.current.generation;
+      const current = () => token === revision && generation === railTransition.current.generation;
+      if (zone === "icon" && isCollapsedRef.current) {
+        // Allow a direct click to win, and ignore incidental passes.
+        pending = setTimeout(() => {
+          if (!current() || !isCollapsedRef.current || isCapturingRef.current) return;
+          hoverOpenTime.current = performance.now();
+          setColumnViewBoth("screenshots");
+          setRailCollapsed(false);
+        }, 90);
+      } else if (zone === "outside" && !isCollapsedRef.current) {
+        pending = setTimeout(async () => {
+          // Recheck the actual pointer and drag state, without the idle grace.
+          if (!current() || await railInUse(0) || !current()) return;
+          setRailCollapsed(true);
+        }, 140);
+      }
+    };
+    window.addEventListener("syncshot-rail-hover", hover);
+    return () => {
+      ++revision;
+      clearTimeout(pending);
+      window.removeEventListener("syncshot-rail-hover", hover);
+    };
+  }, [mode, openSignal, railInUse, setColumnViewBoth, setRailCollapsed]);
+
   const requestIdleCollapse = useCallback(() => setRailCollapsed(true), [setRailCollapsed]);
   const recordRailActivity = useRailAutoHide(
     mode === "thumbnail" && !isCollapsed, openSignal, SCREENSHOT_COLUMN_AUTO_HIDE_MS,
@@ -1341,6 +1385,7 @@ function MainApp() {
   const handleThumbnailItemEdit = useCallback(async (path: string) => {
     if (openingImage.current?.path === path) return;
     const request = { path };
+    const generation = railTransition.current.generation;
     openingImage.current = request;
     const ownerUid = useSyncStore.getState().uid;
     const current = () => openingImage.current === request && ownerUid === useSyncStore.getState().uid;
@@ -1398,6 +1443,12 @@ function MainApp() {
       await invoke("open_editor_window", {
         label: "editor-main", imagePath: path, imageUrl, previewUrl, readOnly, anchor: location, ownerUid,
       });
+      // Only a successful preview open should dismiss its originating row.
+      // A late editor response must not undo a newer manual reopen.
+      if (current() && generation === railTransition.current.generation &&
+          modeRef.current === "thumbnail" && columnViewRef.current === "screenshots") {
+        setRailCollapsed(true);
+      }
       if (!readOnly && !imageUrl && current()) {
         void invoke("copy_to_clipboard", { path }).catch(e => console.error("copy on open failed:", e));
       }
@@ -1406,7 +1457,7 @@ function MainApp() {
     } finally {
       if (openingImage.current === request) openingImage.current = null;
     }
-  }, [openPairing, saveDir]);
+  }, [openPairing, saveDir, setRailCollapsed]);
 
   const handleThumbnailItemRemove = useCallback(async (path: string) => {
     const { screenshots, localCaptureDocIds } = useSyncStore.getState();

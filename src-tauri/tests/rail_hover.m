@@ -80,6 +80,10 @@ int main(int argc, const char **argv) {
         waitFor(^BOOL{ return !view.loading && view.estimatedProgress == 1; });
         HoverProbe *probe = [HoverProbe new];
         probe.view = view;
+        probe.preferredWidth = 240;
+        probe.launcher = NSMakeRect(0, 0, 40, 38);
+        evaluate(view, @"window.zones=[];window.addEventListener('syncshot-rail-hover',"
+            "e=>window.zones.push(e.detail));true");
         check(probe, 90, 50, @"1,0");  // No prior click or mouse event.
         check(probe, 220, 14, @"1,0"); // Move from image to sibling action.
         check(probe, 95, 140, @"0,1");
@@ -97,6 +101,24 @@ int main(int argc, const char **argv) {
         [probe refreshCursor];
         check(probe, -10, 50, @"0,0"); // Exit while a probe is in flight.
         assert(evaluate(view, @"!window.__syncshotPointer").boolValue);
+        // Moving within a zone must not generate repeated open/close requests.
+        evaluate(view, @"window.zones=[];true");
+        probe.preferredWidth = 40;
+        probe.testPoint = NSMakePoint(12, 16);
+        [probe refreshCursor];
+        [probe refreshCursor];
+        probe.preferredWidth = 240;
+        probe.testPoint = NSMakePoint(100, 55);
+        [probe refreshCursor];
+        probe.testPoint = NSMakePoint(120, 60);
+        [probe refreshCursor];
+        probe.testPoint = NSMakePoint(120, 16); // clear strip beside the icon
+        [probe refreshCursor];
+        probe.testPoint = NSMakePoint(-5, 30);
+        [probe refreshCursor];
+        waitFor(^BOOL{ return !probe.cursorProbePending; });
+        assert([evaluate(view, @"window.zones.join(',')") isEqual:@"icon,row,outside"]);
+        assert(!window.isKeyWindow);
         // Use a non-interactive test window, never the user's screenshots.
         window.alphaValue = 0;
         window.ignoresMouseEvents = YES;

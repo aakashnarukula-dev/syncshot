@@ -8,14 +8,14 @@ describe("rail idle deadline", () => {
     vi.useFakeTimers();
     let lastHover = Date.now();
     const close = vi.fn();
-    const timer = createRailIdleTimer(3000, async () => Date.now() - lastHover < 3000, close);
+    const timer = createRailIdleTimer(2000, async () => Date.now() - lastHover < 2000, close);
     timer.restart();
     for (let tick = 0; tick < 16; tick++) {
       lastHover = Date.now();
       await vi.advanceTimersByTimeAsync(250);
       expect(close).not.toHaveBeenCalled();
     }
-    await vi.advanceTimersByTimeAsync(2749);
+    await vi.advanceTimersByTimeAsync(1749);
     expect(close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(close).toHaveBeenCalledOnce();
@@ -24,9 +24,9 @@ describe("rail idle deadline", () => {
     vi.useFakeTimers();
     const occupied = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     const close = vi.fn();
-    const timer = createRailIdleTimer(3000, occupied, close);
+    const timer = createRailIdleTimer(2000, occupied, close);
     timer.restart();
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(2000);
     expect(close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(250);
     expect(close).toHaveBeenCalledOnce();
@@ -35,33 +35,33 @@ describe("rail idle deadline", () => {
     vi.useFakeTimers();
     let resolve!: (busy: boolean) => void;
     const close = vi.fn();
-    const timer = createRailIdleTimer(3000, () => new Promise(r => { resolve = r; }), close);
+    const timer = createRailIdleTimer(2000, () => new Promise(r => { resolve = r; }), close);
     timer.restart();
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(2000);
     timer.restart();
     resolve(false);
     await Promise.resolve();
     expect(close).not.toHaveBeenCalled();
     timer.stop();
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(2000);
     expect(close).not.toHaveBeenCalled();
   });
   it("closes after native drag query fails", async () => {
     vi.useFakeTimers();
     const close = vi.fn();
-    const timer = createRailIdleTimer(3000, async () => { throw Error("window moved"); }, close);
+    const timer = createRailIdleTimer(2000, async () => { throw Error("window moved"); }, close);
     timer.restart();
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(2000);
     expect(close).toHaveBeenCalledOnce();
   });
 });
 
-it("arms on every open and reveal, and gives real activity a fresh three seconds", async () => {
+it("arms on every open and reveal, and gives real activity a fresh two seconds", async () => {
   vi.useFakeTimers();
   const busy = vi.fn().mockResolvedValue(false);
   const close = vi.fn();
   const { result, rerender, unmount } = renderHook(
-    ({ expanded, reveal }) => useRailAutoHide(expanded, reveal, 3000, busy, close),
+    ({ expanded, reveal }) => useRailAutoHide(expanded, reveal, 2000, busy, close),
     { initialProps: { expanded: false, reveal: 0 } },
   );
   result.current();
@@ -69,15 +69,15 @@ it("arms on every open and reveal, and gives real activity a fresh three seconds
   expect(busy).not.toHaveBeenCalled();
 
   rerender({ expanded: true, reveal: 0 }); // Reopen without a capture callback.
-  await vi.advanceTimersByTimeAsync(3000);
+  await vi.advanceTimersByTimeAsync(2000);
   expect(close).toHaveBeenCalledTimes(1);
   rerender({ expanded: false, reveal: 0 });
   rerender({ expanded: true, reveal: 0 });
-  await vi.advanceTimersByTimeAsync(2000);
+  await vi.advanceTimersByTimeAsync(1500);
   rerender({ expanded: true, reveal: 1 }); // Another capture arrives.
-  await vi.advanceTimersByTimeAsync(2000);
+  await vi.advanceTimersByTimeAsync(1500);
   act(() => result.current()); // Scroll or native pointer movement, then leave pointer parked.
-  await vi.advanceTimersByTimeAsync(2999);
+  await vi.advanceTimersByTimeAsync(1999);
   expect(close).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
   expect(close).toHaveBeenCalledTimes(2);

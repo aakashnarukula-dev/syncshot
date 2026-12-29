@@ -66,15 +66,21 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   useEffect(() => {
     const shelf = shelfRef.current;
     if (!shelf) return;
-    // Trackpads scroll horizontally on their own. Also support a vertical
-    // mouse wheel, including line/page deltas on external mice.
+    // Route horizontal gestures to the active row, even over the header
+    // or a button in an inactive WebView. Shift+wheel supports a mouse.
     const scroll = (event: WheelEvent) => {
-      if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
       const list = shelf.querySelector<HTMLElement>("[data-thumb-scroll]:not(.hidden)");
       if (!list || list.scrollWidth <= list.clientWidth) return;
+      // WebKit can take over momentum scrolling after the first event.
+      // Do not apply a non-cancelable native scroll twice.
+      if (!event.cancelable && list.contains(event.target as Node)) return;
+      const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+      if (!dx) return;
       event.preventDefault();
+      if (!event.shiftKey && Math.abs(dx) < Math.abs(event.deltaY)) return;
       const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1;
-      list.scrollLeft += event.deltaY * step;
+      list.scrollLeft += dx * step;
     };
     shelf.addEventListener("wheel", scroll, { passive: false });
     return () => shelf.removeEventListener("wheel", scroll);

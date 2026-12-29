@@ -68,6 +68,10 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
 }
 @end
 
+typedef NS_ENUM(NSUInteger, SyncShotHoverZone) {
+    SyncShotOutside, SyncShotIcon, SyncShotRow
+};
+
 // WebKit can consume a mouse-down to end scrolling or a previous native drag.
 // Observe events delivered to this rail window only. The webview still owns
 // hit testing and actions for each thumbnail, including its corner buttons.
@@ -91,6 +95,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
 @property BOOL cursorProbePending;
 @property BOOL cursorProbeQueued;
 @property BOOL probingRail;
+@property SyncShotHoverZone hoverZone;
 @property BOOL cursorSuppressedForDrag;
 @end
 
@@ -227,6 +232,17 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     NSPoint point;
     BOOL inside = [self cursorPoint:&point];
     BOOL overHandle = inside && [self isPillPoint:point];
+    // The menu-bar strip beside the icon is transparent, outside the row.
+    CGFloat fromTop = inside ? (self.view.isFlipped ? point.y : NSHeight(self.view.bounds) - point.y) : 0;
+    BOOL overRow = inside && self.preferredWidth > 40 && fromTop >= NSHeight(self.launcher);
+    SyncShotHoverZone zone = overHandle ? SyncShotIcon : overRow ? SyncShotRow : SyncShotOutside;
+    if (self.hoverZone != zone) {
+        self.hoverZone = zone;
+        NSString *name = zone == SyncShotIcon ? @"icon" : zone == SyncShotRow ? @"row" : @"outside";
+        NSString *script = [NSString stringWithFormat:
+            @"window.dispatchEvent(new CustomEvent('syncshot-rail-hover',{detail:'%@'}))", name];
+        [self.view evaluateJavaScript:script completionHandler:nil];
+    }
     if (overHandle != self.handle.hovered) {
         self.handle.hovered = overHandle;
         self.handle.needsDisplay = YES;
@@ -309,6 +325,7 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
         [self finishGenie:self.genie.closing];
     }
     if (!window.isVisible) {
+        self.hoverZone = SyncShotOutside;
         [self clearRailHover];
         [self setPointingCursor:NO];
         return;
@@ -316,7 +333,8 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     NSPoint pointer = NSEvent.mouseLocation;
     // Reuse the existing display-follow tick for stationary pointers after a
     // scroll, layout change or missed entry/exit. No WebKit work while idle.
-    if ([self isHoveredAt:pointer] || self.probingRail) [self refreshCursor];
+    if ([self isHoveredAt:pointer] || self.probingRail || self.hoverZone != SyncShotOutside ||
+        NSPointInRect(pointer, self.launcher)) [self refreshCursor];
     if (window.attachedSheet || NSEvent.pressedMouseButtons || self.preferredHeight <= 0) return;
     NSRect frame = window.frame;
     NSScreen *screen = NSPointInRect(pointer, frame) ? window.screen : railScreenAtPoint(pointer);

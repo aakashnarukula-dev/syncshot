@@ -112,16 +112,24 @@ describe("ScreenshotThumbnail shelf", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it("scrolls the shelf horizontally with a mouse and preserves native trackpad scrolling", () => {
+  it("uses sideways gestures over the row and header without translating vertical scroll", () => {
     const toggle = vi.fn();
     const view = render(<ScreenshotThumbnail {...columnProps} paths={["/managed/shot.png"]} onToggleCollapsed={toggle} />);
     const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
     Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 1600 } });
+    scroller.scrollLeft = 200;
     fireEvent.wheel(scroller, { deltaY: 105 });
-    expect(scroller.scrollLeft).toBe(105);
-    fireEvent.wheel(scroller, { deltaX: 80, deltaY: 8 });
-    fireEvent.wheel(scroller, { deltaY: 20, ctrlKey: true });
-    expect(scroller.scrollLeft).toBe(105);
+    fireEvent.wheel(scroller, { deltaY: -60, deltaX: 3 });
+    expect(scroller.scrollLeft).toBe(200);
+    expect(fireEvent.wheel(scroller, { deltaX: 80, deltaY: 8 })).toBe(false);
+    expect(scroller.scrollLeft).toBe(280);
+    fireEvent.wheel(view.getByRole("button", { name: "Screenshots" }), { deltaX: -50 });
+    expect(scroller.scrollLeft).toBe(230);
+    fireEvent.wheel(scroller, { deltaY: 2, deltaMode: 1, shiftKey: true });
+    expect(scroller.scrollLeft).toBe(262);
+    fireEvent.wheel(scroller, { deltaX: 45, ctrlKey: true });
+    fireEvent.wheel(scroller, { deltaX: 45, cancelable: false });
+    expect(scroller.scrollLeft).toBe(262);
     fireEvent.click(view.getByRole("button", { name: "Collapse SyncShot" }));
     expect(toggle).toHaveBeenCalledOnce();
   });

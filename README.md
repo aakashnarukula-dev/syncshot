@@ -166,7 +166,7 @@ This permission is required for the app to capture screenshots of your screen.
 
 ### Quick Start
 
-Click the white SyncShot mark on the left side of the MacBook notch to open the top shelf. On displays without a notch it appears below the menu bar. Scroll horizontally with a trackpad or use a mouse wheel. Hover over a screenshot for pin, delete, copy, share and download actions. Switch to Text for clipboard history. Click the mark again, use the up arrow or press Escape to close. Opening and closing respect Reduce Motion.
+Hover over or click the white SyncShot mark on the left side of the MacBook notch to open the top shelf. On displays without a notch it appears below the menu bar. Scroll sideways with a trackpad or use Shift + mouse wheel. Opening a screenshot preview or moving the pointer away closes the shelf. A new capture stays visible for two seconds unless you interact with it. Hover over a screenshot for pin, delete, copy, share and download actions. Switch to Text for clipboard history. Click the mark again, use the up arrow or press Escape to close. Opening and closing respect Reduce Motion.
 
 1. Launch SyncShot from Applications (or use the menu bar icon)
 2. Capture:
