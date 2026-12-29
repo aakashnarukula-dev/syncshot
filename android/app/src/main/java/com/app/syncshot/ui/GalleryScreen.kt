@@ -1,5 +1,10 @@
 package com.app.syncshot.ui
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import androidx.compose.runtime.DisposableEffect
+import com.app.syncshot.data.inlinePreview
 import android.widget.Toast
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -161,6 +166,8 @@ private fun imageModels(
     fun request(source: Any, key: String, original: Boolean = false): ImageRequest {
         val builder = ImageRequest.Builder(ctx).data(source)
             .memoryCacheKey(key).diskCacheKey(key).setParameter("retry", retry, null)
+        // A corrupt Coil disk entry should cost at most one failed attempt.
+        if (retry > 0) builder.diskCachePolicy(coil.request.CachePolicy.WRITE_ONLY)
         if (preferFull) {
             builder.crossfade(140)
             if (original) builder.placeholderMemoryCacheKey("$cacheKey:thumb")
@@ -168,7 +175,7 @@ private fun imageModels(
         return builder.build()
     }
     return buildList {
-        val preview = item.preview?.let {
+        val preview = inlinePreview(item.preview)?.let {
             runCatching { android.util.Base64.decode(it.substringAfter(";base64,"), android.util.Base64.DEFAULT) }.getOrNull()
         }
         if (!preferFull && preview != null) add(request(preview, "$cacheKey:thumb"))
@@ -184,6 +191,28 @@ private fun imageModels(
 @Composable
 fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Composable () -> Unit) {
     val ctx = LocalContext.current
+    // One callback per gallery, never one per cell. Only exhausted tiles
+    // consume a reconnection, so decoded images stay in place.
+    val connection = remember(ctx) { mutableIntStateOf(0) }
+    DisposableEffect(ctx) {
+        val manager = ctx.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var available: Network? = null
+            override fun onLost(network: Network) {
+                if (available == network) available = null
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    if (available == network) available = null
+                } else if (network != available) {
+                    available = network
+                    connection.intValue++
+                }
+            }
+        }
+        runCatching { manager?.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { manager?.unregisterNetworkCallback(callback) } }
+    }
     val pager = remember(owner) {
         Pager(PagingConfig(pageSize = 60, enablePlaceholders = false)) {
             AppDb.get(ctx).screenshots().pagingSource(owner)
@@ -260,7 +289,7 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
                                 val transition = with(shared) {
                                     Modifier.sharedBounds(rememberSharedContentState(item.id), visibility)
                                 }
-                                GalleryTile(ctx, item, transition) {
+                                GalleryTile(ctx, item, transition, connection) {
                                     selected = item.id
                                     viewing = true
                                 }
@@ -303,7 +332,7 @@ fun GalleryScreen(owner: String, header: @Composable () -> Unit, navigation: @Co
 }
 
 @Composable
-private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifier, onClick: () -> Unit) {
+private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifier, connection: State<Int>, onClick: () -> Unit) {
     val local by screenshotFile(ctx, item)
     var retry by remember(item.id, item.sha256) { mutableIntStateOf(0) }
     // Null means the disk lookup is still running. Don't start a cloud fetch
@@ -315,10 +344,17 @@ private fun GalleryTile(ctx: Context, item: ScreenshotEntity, transition: Modifi
     var attempt by remember(models) { mutableIntStateOf(0) }
     val description = remember(ctx, item.deviceName, item.createdAt) { screenshotLabel(ctx, item) }
     val exhausted = models.isNotEmpty() && attempt >= models.size
-    LaunchedEffect(exhausted, retry) {
-        if (exhausted && retry < 3) {
-            kotlinx.coroutines.delay(1000L shl retry)
-            retry++
+    var lastConnection by remember(item.id, item.sha256) { mutableIntStateOf(connection.value) }
+    if (exhausted && (!item.thumbPath.isNullOrBlank() || !item.fullPath.isNullOrBlank())) {
+        val epoch = connection.value
+        LaunchedEffect(epoch, retry) {
+            if (lastConnection != epoch) {
+                lastConnection = epoch
+                retry = if (retry == 1) 2 else 1
+            } else if (retry < 3) {
+                kotlinx.coroutines.delay(1000L shl retry)
+                retry++
+            }
         }
     }
     Box(

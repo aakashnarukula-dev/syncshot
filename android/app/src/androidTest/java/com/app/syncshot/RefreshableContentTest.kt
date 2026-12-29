@@ -1,5 +1,6 @@
 package com.app.syncshot
 
+import android.animation.ValueAnimator
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -45,7 +46,9 @@ class RefreshableContentTest {
 
         pullToRefresh(refreshes)
         compose.mainClock.advanceTimeBy(160)
-        compose.onNode(spinner).assertIsDisplayed()
+        // Reduced motion intentionally skips the minimum display interval.
+        if (ValueAnimator.areAnimatorsEnabled()) compose.onNode(spinner).assertIsDisplayed()
+        else compose.onNode(spinner).assertDoesNotExist()
         compose.mainClock.advanceTimeBy(800)
         compose.onNode(spinner).assertDoesNotExist()
         assertEquals(1, refreshes.get())

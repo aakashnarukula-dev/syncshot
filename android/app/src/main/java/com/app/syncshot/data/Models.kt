@@ -4,6 +4,10 @@ import com.google.firebase.firestore.DocumentSnapshot
 
 const val PLATFORM_ANDROID = "android"
 
+private val previewFormat = Regex("""data:image/(?:webp|jpeg|png);base64,[A-Za-z0-9+/]+={0,2}""")
+internal fun inlinePreview(value: String?) =
+    value?.takeIf { it.length <= 22_000 && previewFormat.matches(it) }
+
 /** A screenshot document under users/{uid}/screenshots/{id}. */
 data class ScreenshotDoc(
     val id: String,
@@ -44,9 +48,7 @@ data class ScreenshotDoc(
                 height = (doc.getLong("height") ?: 0L).toInt(),
                 bytes = doc.getLong("bytes") ?: 0L,
                 mime = doc.getString("mime") ?: "image/png",
-                preview = (doc.get("preview") as? String)?.takeIf {
-                    it.length <= 22_000 && it.startsWith("data:image/") && it.contains(";base64,")
-                },
+                preview = inlinePreview(doc.get("preview") as? String),
                 thumbPath = doc.getString("thumbPath"),
                 fullPath = doc.getString("fullPath"),
                 status = doc.getString("status") ?: "thumb",

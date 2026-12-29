@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.MediaStore
 import androidx.room.withTransaction
 import androidx.work.await
 import com.app.syncshot.data.FirebaseRepo
@@ -71,6 +70,15 @@ class SyncService : Service() {
             startForeground(1, notif)
         }
         scope.launch {
+            serviceOwner?.let { owner ->
+                try {
+                    MediaInbox.initialize(this@SyncService, owner)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The regular scan retries when the provider is ready.
+                }
+            }
             var retry = 1_000L
             while (isActive && serviceOwner != null && FirebaseRepo.uid == serviceOwner) {
                 try {
@@ -99,8 +107,8 @@ class SyncService : Service() {
                     }
                 }
             }
-            startScreenshotObserverIfPermitted()
             startMirror()
+            startScreenshotObserverIfPermitted()
         }
     }
 
@@ -261,10 +269,15 @@ class SyncService : Service() {
                 mediaChanges.trySend(Unit)
             }
         }
-        contentResolver.registerContentObserver(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, obs
-        )
-        observer = obs
+        try {
+            MediaChangeWorker.imageCollections(this).forEach {
+                contentResolver.registerContentObserver(it, true, obs)
+            }
+            observer = obs
+        } catch (failure: Exception) {
+            runCatching { contentResolver.unregisterContentObserver(obs) }
+            throw failure
+        }
     }
 
     /** The user may decline photo access (remote syncing should still work), or
@@ -274,10 +287,17 @@ class SyncService : Service() {
     private suspend fun startScreenshotObserverIfPermitted() = observerLock.withLock {
         val owner = serviceOwner ?: return@withLock
         if (!com.app.syncshot.data.ImageAccess.full(this) || FirebaseRepo.uid != owner) return@withLock
-        synchronized(this) {
-            if (observer == null && scope.isActive) {
-                registerObserver()
-                MediaChangeWorker.watch(this, owner)
+        if (observer == null) {
+            MediaChangeWorker.watch(this, owner)
+            var retry = 1000L
+            while (scope.isActive && FirebaseRepo.uid == owner && com.app.syncshot.data.ImageAccess.full(this)) {
+                try {
+                    synchronized(this) { if (scope.isActive) registerObserver() }
+                    break
+                } catch (_: Exception) {
+                    delay(retry)
+                    retry = (retry * 2).coerceAtMost(60_000L)
+                }
             }
         }
         mediaChanges.trySend(Unit)

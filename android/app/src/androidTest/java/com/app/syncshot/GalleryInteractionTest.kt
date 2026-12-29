@@ -26,7 +26,10 @@ import java.util.UUID
 class GalleryInteractionTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun livePreviewIsVisibleBeforeOriginalOrStorageUrlExists() {
+    @Test fun livePreviewIsVisibleBeforeOriginalOrStorageUrlExists() = checkPreview(false)
+    @Test fun damagedPreviewRecoversWhenTheOriginalArrives() = checkPreview(true)
+
+    private fun checkPreview(damaged: Boolean) {
         val ctx = ui.activity
         val id = UUID.randomUUID().toString()
         val owner = "preview-$id"
@@ -39,18 +42,22 @@ class GalleryInteractionTest {
             android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP)
         val dao = AppDb.get(ctx).screenshots()
         val item = ScreenshotEntity(id, id, System.currentTimeMillis(), owner, "Test Mac", "mac",
-            24, 24, 0, "image/png", null, null, "thumb", preview = preview)
+            24, 24, 0, "image/png", null, null, "thumb", preview = if (damaged) "data:image/png;base64,AAAA" else preview)
         try {
             runBlocking { dao.upsertAll(listOf(item)) }
             ui.setContent { SsxTheme { RootScreen(owner, onSignedOut = {}) } }
             ui.waitUntil(15000) { ui.onAllNodes(hasContentDescription("Test Mac", substring = true))
                 .fetchSemanticsNodes().isNotEmpty() }
+            if (damaged) {
+                runBlocking { ImageFiles.cacheReceived(ctx, id, "image/png") { it.writeBytes(bytes.toByteArray()) } }
+            }
             ui.waitUntil(15000) {
                 val pixels = ui.onNodeWithTag("screenshot_tile").captureToImage().toPixelMap()
                 val center = pixels[pixels.width / 2, pixels.height / 2]
                 center.green > 0.9f && center.red < 0.1f && center.blue < 0.1f
             }
         } finally {
+            if (damaged) ImageFiles.receivedFile(ctx, id, "image/png").delete()
             runBlocking { dao.deleteImage(owner, id, id) }
         }
     }

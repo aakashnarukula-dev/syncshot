@@ -1,7 +1,11 @@
 package com.app.syncshot.sync
 
 import android.content.Context
+import android.net.Uri
 import android.provider.MediaStore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.work.*
 import com.app.syncshot.data.FirebaseRepo
 import com.app.syncshot.data.ImageAccess
@@ -18,11 +22,7 @@ class MediaChangeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val owner = inputData.getString("owner") ?: return@withContext Result.failure()
         if (owner != FirebaseRepo.uid || !ImageAccess.full(ctx)) return@withContext Result.success()
         try {
-            val slot = inputData.getInt("slot", -1)
-            // Arm the next trigger before scanning so changes during the scan
-            // aren't lost. Alternate names to avoid replacing our running job.
-            if (slot >= 0) arm(ctx, owner, 1 - slot).await()
-            else arm(ctx, owner, 0).await()
+            ensureArmed(ctx, owner)
             MediaInbox.scan(ctx, owner) { uri ->
                 UploadWorker.enqueue(ctx, uri, owner, immediate = true).await()
             }
@@ -35,31 +35,47 @@ class MediaChangeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 
     companion object {
-        private fun arm(ctx: Context, owner: String, slot: Int): Operation {
-            val constraints = Constraints.Builder()
-                .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
-                .apply {
-                    if (android.os.Build.VERSION.SDK_INT >= 30) {
-                        for (volume in MediaStore.getExternalVolumeNames(ctx)) {
-                            addContentUriTrigger(MediaStore.Images.Media.getContentUri(volume), true)
-                        }
-                    }
+        private val armLock = Mutex()
+
+        internal fun imageCollections(ctx: Context): Set<Uri> = buildSet {
+            add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                for (volume in MediaStore.getExternalVolumeNames(ctx)) {
+                    add(MediaStore.Images.Media.getContentUri(volume))
                 }
+            }
+        }
+
+        // A triggered job is RUNNING and cannot watch the next write. Two
+        // alternating KEEP jobs can both be running and suppress each other's
+        // replacements. Serialize the check through the enqueue DB commit.
+        internal suspend fun ensureArmed(ctx: Context, owner: String) = armLock.withLock {
+            val wm = WorkManager.getInstance(ctx)
+            val tag = "media-trigger:$owner"
+            if (wm.getWorkInfosByTagFlow(tag).first().any { it.state == WorkInfo.State.ENQUEUED }) {
+                return@withLock
+            }
+            val constraints = Constraints.Builder()
+                .apply { imageCollections(ctx).forEach { addContentUriTrigger(it, true) } }
                 .setTriggerContentUpdateDelay(250, TimeUnit.MILLISECONDS)
                 .setTriggerContentMaxDelay(1000, TimeUnit.MILLISECONDS)
                 .build()
             val request = OneTimeWorkRequestBuilder<MediaChangeWorker>()
                 .setConstraints(constraints)
-                .setInputData(workDataOf("owner" to owner, "slot" to slot))
-                .addTag("media:$owner").build()
-            return WorkManager.getInstance(ctx).enqueueUniqueWork("media:$owner:$slot", ExistingWorkPolicy.KEEP, request)
+                .setInputData(workDataOf("owner" to owner))
+                .addTag("media:$owner").addTag(tag).build()
+            wm.enqueue(request).await()
         }
 
         fun watch(ctx: Context, owner: String) {
-            arm(ctx, owner, 0)
+            // A repair job can run even when Android denies foreground startup.
+            val wm = WorkManager.getInstance(ctx)
+            val initial = OneTimeWorkRequestBuilder<MediaChangeWorker>()
+                .setInputData(workDataOf("owner" to owner)).addTag("media:$owner").build()
+            wm.enqueueUniqueWork("media:$owner:start", ExistingWorkPolicy.KEEP, initial)
             val periodic = PeriodicWorkRequestBuilder<MediaChangeWorker>(15, TimeUnit.MINUTES)
                 .setInputData(workDataOf("owner" to owner)).addTag("media:$owner").build()
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("media:$owner:repair", ExistingPeriodicWorkPolicy.KEEP, periodic)
+            wm.enqueueUniquePeriodicWork("media:$owner:repair", ExistingPeriodicWorkPolicy.KEEP, periodic)
         }
 
         fun stop(ctx: Context, owner: String) {
