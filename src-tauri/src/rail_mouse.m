@@ -29,10 +29,13 @@ static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea) {
     return NSMakeRect(floor(MAX(NSMinX(leftArea), x)), NSMaxY(screen) - height, width, height);
 }
 
+static NSRect notchLeftArea(NSScreen *screen) {
+    if (@available(macOS 12.0, *)) return screen.auxiliaryTopLeftArea;
+    return NSZeroRect;
+}
+
 static NSRect launcherForScreen(NSScreen *screen) {
-    NSRect left = NSZeroRect;
-    if (@available(macOS 12.0, *)) left = screen.auxiliaryTopLeftArea;
-    return launcherFrame(screen.frame, screen.visibleFrame, left);
+    return launcherFrame(screen.frame, screen.visibleFrame, notchLeftArea(screen));
 }
 
 static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat height) {
@@ -43,17 +46,39 @@ static NSRect shelfFrame(NSRect usable, NSRect launcher, CGFloat width, CGFloat 
     return NSMakeRect(x, NSMinY(launcher) - h, w, h + NSHeight(launcher));
 }
 
+static NSBezierPath *launcherBackgroundPath(NSRect bounds, BOOL joinsNotch) {
+    const CGFloat radius = 10;
+    const CGFloat left = NSMinX(bounds), right = NSMaxX(bounds);
+    const CGFloat bottom = NSMinY(bounds), top = NSMaxY(bounds);
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(left + radius, bottom)];
+    if (joinsNotch) {
+        [path lineToPoint:NSMakePoint(right, bottom)];
+    } else {
+        [path lineToPoint:NSMakePoint(right - radius, bottom)];
+        [path appendBezierPathWithArcWithCenter:NSMakePoint(right - radius, bottom + radius)
+            radius:radius startAngle:270 endAngle:360 clockwise:NO];
+    }
+    [path lineToPoint:NSMakePoint(right, top)];
+    [path lineToPoint:NSMakePoint(left, top)];
+    [path lineToPoint:NSMakePoint(left, bottom + radius)];
+    [path appendBezierPathWithArcWithCenter:NSMakePoint(left + radius, bottom + radius)
+        radius:radius startAngle:180 endAngle:270 clockwise:NO];
+    [path closePath];
+    return path;
+}
+
 @interface SyncShotLauncher : NSView
 @property BOOL hovered;
+@property BOOL joinsNotch;
 @end
 
 @implementation SyncShotLauncher
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 - (void)drawRect:(NSRect)dirty {
     CGFloat mid = NSMidX(self.bounds), y = NSMidY(self.bounds);
-    NSRect tab = NSMakeRect(0, 0, NSWidth(self.bounds), NSHeight(self.bounds) + 10);
     [[NSColor colorWithWhite:self.hovered ? .15 : 0 alpha:1] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:tab xRadius:10 yRadius:10] fill];
+    [launcherBackgroundPath(self.bounds, self.joinsNotch) fill];
     // SyncShot's white crop mark, drawn at display scale.
     [NSColor.whiteColor setStroke];
     NSBezierPath *icon = [NSBezierPath bezierPath];
@@ -119,7 +144,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @end
 
 @implementation SyncShotRailMouse
-- (void)placeHandle:(NSRect)launcher {
+- (void)placeHandle:(NSRect)launcher joinsNotch:(BOOL)joinsNotch {
     NSWindow *window = self.view.window;
     NSView *host = window.contentView;
     if (!host) return;
@@ -128,6 +153,10 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         self.handle = [[SyncShotLauncher alloc] initWithFrame:NSZeroRect];
         self.handle.wantsLayer = YES;
         [host addSubview:self.handle positioned:NSWindowAbove relativeTo:nil];
+    }
+    if (self.handle.joinsNotch != joinsNotch) {
+        self.handle.joinsNotch = joinsNotch;
+        self.handle.needsDisplay = YES;
     }
     self.launcher = launcher;
     self.handle.frame = [host convertRect:local fromView:nil];
@@ -147,7 +176,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     NSRect target = shelfFrame(screen.visibleFrame, launcher, self.preferredWidth, self.preferredHeight);
     window.level = NSStatusWindowLevel + 2;
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:NO];
-    [self placeHandle:launcher];
+    [self placeHandle:launcher joinsNotch:!NSIsEmptyRect(notchLeftArea(screen))];
     [window displayIfNeeded];
 }
 - (void)stopGenie {

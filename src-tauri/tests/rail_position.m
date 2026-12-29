@@ -12,6 +12,13 @@ int main(void) {
         assert(railPlacementScreen(source, destination, NO) == destination);
         assert(railPlacementScreen(nil, destination, YES) == destination);
         assert(railPlacementScreen(source, nil, YES) == source);
+        NSRect launcherBounds = NSMakeRect(0, 0, 40, 38);
+        NSBezierPath *notched = launcherBackgroundPath(launcherBounds, YES);
+        NSBezierPath *standalone = launcherBackgroundPath(launcherBounds, NO);
+        assert([notched containsPoint:NSMakePoint(39, 1)]);
+        assert(![notched containsPoint:NSMakePoint(1, 1)]);
+        assert(![standalone containsPoint:NSMakePoint(39, 1)]);
+        assert([standalone containsPoint:NSMakePoint(20, 1)]);
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 40, 38)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         WKWebView *view = [[WKWebView alloc] initWithFrame:window.contentView.bounds
@@ -27,7 +34,8 @@ int main(void) {
         for (NSNumber *width in @[@40, @1024, @1024, @40, @680, @40]) {
             BOOL collapsed = width.intValue == 40;
             assert(syncshot_place_rail(raw, width.doubleValue, collapsed ? 38 : 214, false));
-            NSView *handle = mouse.handle;
+            SyncShotLauncher *handle = mouse.handle;
+            assert(handle.joinsNotch == !NSIsEmptyRect(notchLeftArea(screen)));
             NSRect rect = [window convertRectToScreen:[handle convertRect:handle.bounds toView:nil]];
             NSLog(@"Window %@ launcher %@", NSStringFromRect(window.frame), NSStringFromRect(rect));
             assert(NSEqualRects(expected, rect));
