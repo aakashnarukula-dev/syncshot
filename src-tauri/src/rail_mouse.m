@@ -23,8 +23,8 @@ static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea) {
     if (NSIsEmptyRect(leftArea)) {
         return NSMakeRect(floor(NSMidX(usable) - width / 2), NSMaxY(usable) - 32, width, 32);
     }
-    // Leave space between the button and camera for the other notch controls.
-    CGFloat x = MIN(NSMidX(screen) - 194, NSMaxX(leftArea) - width - 8);
+    // Align with the adjacent notch controls while keeping clear of the camera.
+    CGFloat x = MIN(NSMidX(screen) - 189, NSMaxX(leftArea) - width - 8);
     CGFloat height = ceil(NSHeight(leftArea));
     return NSMakeRect(floor(MAX(NSMinX(leftArea), x)), NSMaxY(screen) - height, width, height);
 }

@@ -43,7 +43,7 @@ int main(void) {
         assert(!mouse.handle.superview);
         NSRect laptop = NSMakeRect(0,0,1710,1112);
         NSRect tab = launcherFrame(laptop, laptop, NSMakeRect(0,1074.5,751,37.5));
-        assert(NSEqualRects(tab, NSMakeRect(661,1074,40,38)));
+        assert(NSEqualRects(tab, NSMakeRect(666,1074,40,38)));
         NSRect external = NSMakeRect(-900,-80,900,700);
         NSRect usable = NSMakeRect(-850,-80,850,675);
         tab = launcherFrame(external, usable, NSZeroRect);
