@@ -53,8 +53,8 @@ export default function Home() {
             <a href="/download/android-v3" className="inline-flex items-center justify-center gap-2 rounded-full border border-neutral-600 bg-card px-6 py-3"><Download className="size-4"/>Android · APK</a>
           </div>
         </div>
-        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.51 for Apple Silicon · Android 2.0.30 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
-        <p className="mt-2 text-sm leading-6 text-neutral-400">Android 2.0.30 requires a fresh install. If you have an older version, confirm your Google account is linked and save any unsynced files before uninstalling. Future updates appear in SyncShot.</p>
+        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.52 for Apple Silicon · Android 2.0.31 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
+        <p className="mt-2 text-sm leading-6 text-neutral-400">You can update Android 2.0.30 in place. If you use 2.0.29 or earlier, confirm your Google account is linked and save any unsynced files before uninstalling. Future updates appear in SyncShot.</p>
       </section>
       <section id="faq" className="mx-auto max-w-3xl px-6 py-24"><h2 className="mb-10 text-balance text-center text-4xl font-semibold">A few things to know.</h2>{[
         ["Does it support iPhone or Windows?","This version is for macOS and Android. iPhone and Windows apps are not included."],
