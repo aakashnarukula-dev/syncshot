@@ -112,6 +112,14 @@ For **fresh installs and updates from 2.0.30 or newer**, download [SyncShot for 
 
 SyncShot checks at launch, while open, and periodically in the background. On 2.0.26 and later, a Firebase push also triggers a check when a release goes live on the current feed. Allow notifications to see update alerts while the app is closed. Tap **Install** in SyncShot to download and verify the update, then follow Android’s prompts. You can also check from **Profile**.
 
+### Native Apple Silicon release checks
+
+On the Apple Silicon release Mac, staging either installer runs `scripts/check-apple-silicon.sh` before Storage access. It checks the host and toolchains, installs locked dependencies, builds the desktop UI and runs the JavaScript and native Rust suites. A failure stops staging. The publisher does not wait for GitHub. Use native ARM64 Node and Rust on the Mac.
+
+Push the staged Firebase redirects and Android update manifests to `main`. These changes and published GitHub releases (including previews) automatically start the **Native Apple Silicon** workflow. Android releases staged outside macOS rely on this hosted check. The workflow is also available from the Actions tab.
+
+If GitHub reports a hosted runner acquisition failure before a single step ran, the recovery workflow can retry that job twice on the same revision. It requests macOS 26, then 15, then 26, all ARM64. The same recovery applies to manual **Verify** runs. Tests that fail, user cancellations and jobs that have started are never automatically retried. A final capacity failure stays visible in Actions. The time limit on the test job applies after assignment.
+
 ### Publish installers to Firebase
 
 Build the signed release, then stage it in SyncShot's Storage bucket. Each command verifies the artifact, uploads a versioned object, and downloads it again to compare SHA-256. Android also checks the release signing certificate. Use a Google Cloud account with write access to the release bucket.

@@ -11,7 +11,7 @@ jobs:
   desktop:
     # The hosted ARM pool can time out before a single step runs. Use a
     # separate Mac pool for pushes and PRs, and still link the ARM tests.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
+    runs-on: ${{ github.event_name != 'workflow_dispatch' && 'macos-26-intel' || (github.run_attempt == 2 && 'macos-15' || 'macos-26') }}
     env:
       # Keep both target directories within the hosted runner's disk budget.
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -63,6 +63,7 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v5
+      - run: python3 -m unittest discover -s scripts/tests -v
       - run: python3 -m unittest discover -s android/tests -v
       - run: ./gradlew assembleDebug testDebugUnitTest
         working-directory: android

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import re
 import subprocess
@@ -51,7 +52,20 @@ def checksum(stream):
     return digest.hexdigest()
 
 
+def verify_native_release():
+    # Run before either installer can enter Storage. Never wait for a hosted
+    # runner from the publishing command. An Android-only publisher on another
+    # OS still gets the independent check when its update manifest is pushed.
+    if platform.system() != "Darwin":
+        print("Native Apple Silicon verification will run on the release manifest push.")
+        return
+    script = ROOT / "scripts" / "check-apple-silicon.sh"
+    # A Rosetta shell on Apple Silicon should launch a native shell as well.
+    subprocess.run(["/usr/bin/arch", "-arm64", "/bin/bash", str(script)], cwd=ROOT, check=True)
+
+
 def publish(file, folder, name, content_type):
+    verify_native_release()
     with file.open("rb") as stream:
         digest = checksum(stream)
     storage_name = f"{Path(name).stem}-{digest}.apk" if folder == "android" else name

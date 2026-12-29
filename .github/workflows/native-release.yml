@@ -1,0 +1,36 @@
+name: Native Apple Silicon
+on:
+  # Firebase promotions update the installer redirects and/or Android feeds.
+  push:
+    branches: [main]
+    paths:
+      - syncshot-landing/firebase.json
+      - syncshot-landing/public/android-update*.json
+      - scripts/firebase-release.py
+      - scripts/check-apple-silicon.sh
+      - .github/workflows/native-release.yml
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    # Both images are ARM64. Try the other image after an acquisition failure.
+    runs-on: ${{ github.run_attempt == 2 && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Build and test natively on Apple Silicon
+        run: ./scripts/check-apple-silicon.sh
