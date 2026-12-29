@@ -17,6 +17,8 @@ export interface GateHandle<T> {
   promise: Promise<T | null>;
   /** Drop the task if it hasn't started; resolves its promise with null. */
   cancel: () => void;
+  /** Promote queued work that the user has reached. */
+  prioritize: () => void;
 }
 
 export class TaskGate {
@@ -35,15 +37,21 @@ export class TaskGate {
     return this.queue.length;
   }
 
-  schedule<T>(fn: () => Promise<T>): GateHandle<T> {
+  schedule<T>(fn: () => Promise<T>, next = false): GateHandle<T> {
     let entry!: GateEntry<T>;
     const promise = new Promise<T | null>((resolve, reject) => {
       entry = { fn, resolve, reject, state: "queued" };
     });
-    this.queue.push(entry as GateEntry<unknown>);
+    if (next) this.queue.unshift(entry as GateEntry<unknown>);
+    else this.queue.push(entry as GateEntry<unknown>);
     this.pump();
     return {
       promise,
+      prioritize: () => {
+        if (entry.state !== "queued") return;
+        const index = this.queue.indexOf(entry as GateEntry<unknown>);
+        if (index > 0) this.queue.unshift(...this.queue.splice(index, 1));
+      },
       cancel: () => {
         if (entry.state !== "queued") return;
         entry.state = "settled";

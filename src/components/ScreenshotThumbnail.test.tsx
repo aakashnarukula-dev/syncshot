@@ -118,7 +118,8 @@ describe("ScreenshotThumbnail shelf", () => {
 
   it("uses sideways gestures over the row and header without translating vertical scroll", () => {
     const toggle = vi.fn();
-    const view = render(<ScreenshotThumbnail {...columnProps} paths={["/managed/shot.png"]} onToggleCollapsed={toggle} />);
+    const paths = Array.from({ length: 8 }, (_, i) => `/managed/shot-${i}.png`);
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} onToggleCollapsed={toggle} />);
     const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
     Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 1600 } });
     scroller.scrollLeft = 200;
@@ -152,6 +153,62 @@ describe("ScreenshotThumbnail shelf", () => {
     scroller.scrollLeft = 810;
     view.rerender(<ScreenshotThumbnail {...columnProps} paths={[...next]} revealPath={next[0]} />);
     expect(scroller.scrollLeft).toBe(810);
+  });
+
+  it("keeps the current row visible until history has both pixels and first-drag files", async () => {
+    const dragSources = await import("@/lib/sync/screenshots");
+    expect(dragSources.prepareScreenshotDragSource).toBe(prepareDragMock);
+    const previous = useSyncStore.getState().screenshots;
+    const item = { id: "older", sha256: "v1", status: "full", fullPath: "original.png" } as ScreenshotDoc;
+    const oldPath = cloudScreenshotPath(item.id, item.sha256);
+    const paths = [...Array.from({ length: 12 }, (_, i) => `/managed/shot-${i}.png`), oldPath];
+    const original = { path: "/tmp/syncshot-cloud-warm.png", temporary: true };
+    let finishPreparation!: (source: typeof original) => void;
+    const pending = new Promise<typeof original>(resolve => { finishPreparation = resolve; });
+    prepareDragMock.mockImplementation(path => path === oldPath ? pending : Promise.resolve({ path, temporary: false }));
+    const invokeMock = vi.mocked(invoke);
+    invokeMock.mockClear().mockImplementation(async command =>
+      command === "staged_drag_press" ? 23 :
+        command === "prepare_local_drag_image" ? "/tmp/syncshot-drag-lease.png" :
+          command === "start_staged_drag" ? true : undefined);
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    useSyncStore.setState({ screenshots: [item] });
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} />);
+    try {
+      const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+      Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 2626 } });
+      fireEvent.resize(window);
+      fireEvent.wheel(scroller, { deltaX: 2200 });
+      expect(scroller.scrollLeft).toBe(0);
+      expect(view.getByText("Loading screenshot history…")).toBeInTheDocument();
+      const last = scroller.querySelector<HTMLElement>(".absolute[style*='2424px']")!;
+      expect(last).toBeTruthy();
+      fireEvent.load(last.querySelector("img")!);
+      await waitFor(() => expect(prepareDragMock).toHaveBeenCalledWith(oldPath));
+      expect(scroller.scrollLeft).toBe(0);
+      await act(async () => { finishPreparation(original); });
+      expect(scroller.scrollLeft).toBeGreaterThan(2000);
+      expect(view.queryByText("Loading screenshot history…")).toBeNull();
+      await act(async () => {
+        fireEvent(last.querySelector("[data-rail-image]")!, new Event("syncshot-start-drag"));
+        await vi.dynamicImportSettled();
+      });
+      expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
+        path: "/tmp/syncshot-drag-lease.png", expectedPress: 23,
+      }));
+      expect(prepareDragMock.mock.calls.filter(([path]) => path === oldPath)).toHaveLength(1);
+      const drag = invokeMock.mock.calls.find(([command]) => command === "start_staged_drag")?.[1] as
+        { onEnd: { onmessage: (dropped: boolean) => void } };
+      drag.onEnd.onmessage(true);
+      expect(releaseDragMock).not.toHaveBeenCalledWith(original);
+    } finally {
+      view.unmount();
+      finishPreparation(original);
+      useSyncStore.setState({ screenshots: previous });
+      prepareDragMock.mockReset().mockImplementation(path => Promise.resolve({ path, temporary: false }));
+      invokeMock.mockReset().mockResolvedValue(undefined);
+      platform.mockRestore();
+    }
   });
 
   it("keeps pinned shots ahead of a new remote preview and reveals its entire tile", () => {

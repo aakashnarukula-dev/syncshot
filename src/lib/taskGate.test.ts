@@ -83,4 +83,18 @@ describe("TaskGate", () => {
     await Promise.all(handles.map((h) => h.promise));
     expect(order).toEqual([1, 2, 3]);
   });
+
+  it("runs a newly visible request ahead of queued lookahead without interrupting active work", async () => {
+    const gate = new TaskGate(1);
+    const active = deferred<string>();
+    const first = gate.schedule(() => active.promise);
+    const order: string[] = [];
+    const background = gate.schedule(async () => { order.push("lookahead"); });
+    const visible = gate.schedule(async () => { order.push("visible"); });
+    visible.prioritize();
+    expect(order).toEqual([]);
+    active.resolve("finished");
+    await Promise.all([first.promise, background.promise, visible.promise]);
+    expect(order).toEqual(["visible", "lookahead"]);
+  });
 });
