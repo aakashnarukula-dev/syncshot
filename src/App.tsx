@@ -509,37 +509,32 @@ function MainApp() {
     }
     return held;
   }, []);
-  // AppKit reports boundary crossings even when another app owns focus.
-  // A capture away from the pointer gets the full idle deadline. Once the
-  // pointer visits the shelf, leaving it dismisses it after a short grace.
+  // AppKit treats the route from the icon to the row as one hover.
+  // On a real exit, reverse the genie without waiting for an idle timer.
   useEffect(() => {
     if (mode !== "thumbnail") return;
-    let pending: ReturnType<typeof setTimeout> | undefined;
     let revision = 0;
-    const hover = (event: Event) => {
-      clearTimeout(pending);
+    const hover = async (event: Event) => {
       const zone = (event as CustomEvent<string>).detail;
       if (zone !== "icon") hoverOpenTime.current = -Infinity;
       const token = ++revision;
       if (zone === "icon" && isCollapsedRef.current && !isCapturingRef.current) {
-        // Start the genie on entry. Only leaving needs a grace period.
         hoverOpenTime.current = performance.now();
         setColumnViewBoth("screenshots");
         setRailCollapsed(false);
       } else if (zone === "outside" && !isCollapsedRef.current) {
-        const generation = railTransition.current.generation;
+        const { generation, serial } = railTransition.current;
         const current = () => token === revision && generation === railTransition.current.generation;
-        pending = setTimeout(async () => {
-          // Recheck the actual pointer and drag state, without the idle grace.
-          if (!current() || await railInUse(0) || !current()) return;
-          setRailCollapsed(true);
-        }, 140);
+        // A fast pointer can exit the 40pt icon before AppKit expands it.
+        // Check against the new frame, without waiting for the animation.
+        await serial;
+        if (!current() || await railInUse(0) || !current()) return;
+        setRailCollapsed(true);
       }
     };
     window.addEventListener("syncshot-rail-hover", hover);
     return () => {
       ++revision;
-      clearTimeout(pending);
       window.removeEventListener("syncshot-rail-hover", hover);
     };
   }, [mode, openSignal, railInUse, setColumnViewBoth, setRailCollapsed]);

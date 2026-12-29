@@ -76,14 +76,33 @@ it("requests the genie on entry without a timer, survives the crossing, then clo
   vi.mocked(invoke).mockClear();
   await act(async () => { hover("icon"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
-  hover("outside");
-  await advance(50);
-  hover("row");
-  await advance(200);
+  await act(async () => { hover("row"); });
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
-  hover("outside");
-  await advance(200);
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("cancels an in-flight exit check when the pointer reaches the row", async () => {
+  let finish!: (value: boolean) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  await act(async () => { hover("row"); finish(false); });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("checks a fast crossing against the expanded frame, even before the resize returns", async () => {
+  await act(async () => row().onToggleCollapsed());
+  vi.mocked(invoke).mockClear();
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(true);
+  await act(async () => { hover("icon"); hover("outside"); });
+  expect(invoke).not.toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  await act(async () => { finish(); });
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
 it("does not reopen after a manual close under a stationary pointer", async () => {
@@ -99,7 +118,6 @@ it("reverses a brief pass over the notch and leaves a held drag alone", async ()
   vi.mocked(invoke).mockClear();
   await act(async () => { hover("icon"); hover("outside"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", expanded);
-  await advance(250);
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
   vi.mocked(invoke).mockClear();
   await act(async () => row().onToggleCollapsed());

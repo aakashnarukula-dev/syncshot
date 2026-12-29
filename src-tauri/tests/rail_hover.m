@@ -20,7 +20,9 @@
 @property NSPoint testPoint;
 @end
 @implementation HoverProbe
-- (BOOL)cursorPoint:(NSPoint *)point {
+- (NSPoint)screenPointer { return NSMakePoint(self.testPoint.x, 320 - self.testPoint.y); }
+- (BOOL)cursorPoint:(NSPoint *)point at:(NSPoint)pointer {
+    (void)pointer;
     *point = self.testPoint;
     return NSPointInRect(*point, self.view.bounds);
 }
@@ -61,6 +63,15 @@ static void check(HoverProbe *probe, int x, int y, NSString *opacity) {
 int main(int argc, const char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        NSRect icon = NSMakeRect(500, 862, 40, 38);
+        NSRect expanded = NSMakeRect(180, 648, 1024, 252);
+        NSPoint start = NSMakePoint(520, 880);
+        assert(headingToRow(start, NSMakePoint(406, 872), icon, expanded));
+        assert(headingToRow(start, NSMakePoint(770, 872), icon, expanded));
+        assert(!headingToRow(start, NSMakePoint(560, 880), icon, expanded));
+        assert(!headingToRow(start, NSMakePoint(560, 884), icon, expanded));
+        assert(!headingToRow(start, NSMakePoint(160, 864), icon, expanded));
+        assert(!headingToRow(start, NSMakePoint(1210, 864), icon, expanded));
         NSRect frame = NSMakeRect(0,0,240,320);
         NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
@@ -81,7 +92,7 @@ int main(int argc, const char **argv) {
         HoverProbe *probe = [HoverProbe new];
         probe.view = view;
         probe.preferredWidth = 240;
-        probe.launcher = NSMakeRect(0, 0, 40, 38);
+        probe.launcher = NSMakeRect(0, 282, 40, 38);
         evaluate(view, @"window.zones=[];window.addEventListener('syncshot-rail-hover',"
             "e=>window.zones.push(e.detail));true");
         check(probe, 90, 50, @"1,0");  // No prior click or mouse event.
@@ -108,6 +119,13 @@ int main(int argc, const char **argv) {
         [probe refreshCursor];
         [probe refreshCursor];
         probe.preferredWidth = 240;
+        // The diagonal to a thumbnail passes through the clear strip.
+        probe.testPoint = NSMakePoint(48, 23);
+        [probe refreshCursor];
+        probe.testPoint = NSMakePoint(80, 34);
+        [probe refreshCursor];
+        probe.testPoint = NSMakePoint(90, 38);
+        [probe refreshCursor];
         probe.testPoint = NSMakePoint(100, 55);
         [probe refreshCursor];
         probe.testPoint = NSMakePoint(120, 60);
@@ -118,6 +136,12 @@ int main(int argc, const char **argv) {
         [probe refreshCursor];
         waitFor(^BOOL{ return !probe.cursorProbePending; });
         assert([evaluate(view, @"window.zones.join(',')") isEqual:@"icon,row,outside"]);
+        // A horizontal departure from the icon must still close immediately.
+        probe.testPoint = NSMakePoint(20, 15);
+        [probe refreshCursor];
+        probe.testPoint = NSMakePoint(52, 15);
+        [probe refreshCursor];
+        assert([evaluate(view, @"window.zones.slice(-2).join(',')") isEqual:@"icon,outside"]);
         assert(!window.isKeyWindow);
         // Use a non-interactive test window, never the user's screenshots.
         window.alphaValue = 0;

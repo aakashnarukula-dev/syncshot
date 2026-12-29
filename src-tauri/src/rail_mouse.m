@@ -72,6 +72,18 @@ typedef NS_ENUM(NSUInteger, SyncShotHoverZone) {
     SyncShotOutside, SyncShotIcon, SyncShotRow
 };
 
+// In screen coordinates the row starts at the bottom edge of the icon.
+// Only protect the triangle from the last point in the icon to that edge
+// of the row. Sideways exits and movement back up from the row are exits.
+static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect frame) {
+    CGFloat distance = origin.y - NSMinY(icon);
+    CGFloat down = origin.y - pointer.y;
+    if (!NSPointInRect(origin, icon) || down <= 0 || down > distance) return NO;
+    CGFloat fraction = down / distance;
+    return pointer.x >= origin.x + (NSMinX(frame) - origin.x) * fraction &&
+           pointer.x <= origin.x + (NSMaxX(frame) - origin.x) * fraction;
+}
+
 // WebKit can consume a mouse-down to end scrolling or a previous native drag.
 // Observe events delivered to this rail window only. The webview still owns
 // hit testing and actions for each thumbnail, including its corner buttons.
@@ -96,6 +108,7 @@ typedef NS_ENUM(NSUInteger, SyncShotHoverZone) {
 @property BOOL cursorProbeQueued;
 @property BOOL probingRail;
 @property SyncShotHoverZone hoverZone;
+@property NSPoint lastIconPoint;
 @property BOOL cursorSuppressedForDrag;
 @end
 
@@ -205,10 +218,10 @@ typedef NS_ENUM(NSUInteger, SyncShotHoverZone) {
     }
     self.ownsPointingCursor = pointing;
 }
-- (BOOL)cursorPoint:(NSPoint *)point {
+- (NSPoint)screenPointer { return NSEvent.mouseLocation; }
+- (BOOL)cursorPoint:(NSPoint *)point at:(NSPoint)pointer {
     WKWebView *view = self.view;
     NSWindow *window = view.window;
-    NSPoint pointer = NSEvent.mouseLocation;
     if (!window.isVisible || !window.isOnActiveSpace || window.attachedSheet ||
         !NSPointInRect(pointer, window.frame) ||
         [NSWindow windowNumberAtPoint:pointer belowWindowWithWindowNumber:0] != window.windowNumber) return NO;
@@ -230,12 +243,21 @@ typedef NS_ENUM(NSUInteger, SyncShotHoverZone) {
     if (self.cursorSuppressedForDrag && (NSEvent.pressedMouseButtons & 1)) return;
     self.cursorSuppressedForDrag = NO;
     NSPoint point;
-    BOOL inside = [self cursorPoint:&point];
+    NSPoint pointer = [self screenPointer];
+    BOOL inside = [self cursorPoint:&point at:pointer];
     BOOL overHandle = inside && [self isPillPoint:point];
     // The menu-bar strip beside the icon is transparent, outside the row.
     CGFloat fromTop = inside ? (self.view.isFlipped ? point.y : NSHeight(self.view.bounds) - point.y) : 0;
     BOOL overRow = inside && self.preferredWidth > 40 && fromTop >= NSHeight(self.launcher);
     SyncShotHoverZone zone = overHandle ? SyncShotIcon : overRow ? SyncShotRow : SyncShotOutside;
+    if (overHandle) self.lastIconPoint = pointer;
+    if (self.hoverZone == SyncShotIcon && zone == SyncShotOutside) {
+        // During the initial resize the pointer may already be outside the
+        // small window. placeOnScreen rechecks it against the actual row.
+        NSWindow *window = self.view.window;
+        NSRect frame = self.preferredWidth <= 40 ? window.screen.visibleFrame : window.frame;
+        if (headingToRow(self.lastIconPoint, pointer, self.launcher, frame)) zone = SyncShotIcon;
+    }
     if (self.hoverZone != zone) {
         self.hoverZone = zone;
         NSString *name = zone == SyncShotIcon ? @"icon" : zone == SyncShotRow ? @"row" : @"outside";
@@ -291,7 +313,7 @@ typedef NS_ENUM(NSUInteger, SyncShotHoverZone) {
         if (!mouse) return;
         mouse.cursorProbePending = NO;
         NSPoint current;
-        if (!mouse.cursorSuppressedForDrag && [mouse cursorPoint:&current]) {
+        if (!mouse.cursorSuppressedForDrag && [mouse cursorPoint:&current at:[mouse screenPointer]]) {
             [mouse setPointingCursor:[mouse isPillPoint:current] ||
                 (mouse.probingRail && !error && [result isKindOfClass:NSNumber.class] && [result boolValue])];
         } else {
