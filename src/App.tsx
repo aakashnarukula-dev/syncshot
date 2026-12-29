@@ -56,33 +56,12 @@ const SignInView = lazy(() => import("./components/Pairing/SignInView").then(m =
 type AppMode = "main" | "thumbnail" | "pairing";
 export type ColumnView = "screenshots" | "clipboard";
 
-const THUMB_WIDTH = 240;
-// The collapsed launcher has to be wide enough to be discoverable at the
-// display edge. The former 18px handle was technically clickable but was
-// practically invisible against a dark desktop, which made the pill appear to
-// be missing. Keep the expanded rail at a compact 240px and size its items
-// from the remaining content width.
-const COLLAPSED_WIDTH = 24;
-const COLLAPSED_HEIGHT = 72;
-const THUMB_INNER_PAD_X = COLLAPSED_WIDTH + 16; // launcher + list px-1/pr-3
-const THUMB_ITEM_HEIGHT = Math.round((THUMB_WIDTH - THUMB_INNER_PAD_X) * 3 / 4); // 4:3 aspect
-const THUMB_GAP = 20; // gap-5
-const THUMB_VERT_PAD = 32; // py-4
-const THUMB_VISIBLE_COUNT = 5; // start scrolling after five screenshots
+// The native launcher stays in the menu bar. Shelf height excludes that strip.
+const THUMB_WIDTH = 1024;
+const SHELF_HEIGHT = 214;
+const COLLAPSED_WIDTH = 40;
+const COLLAPSED_HEIGHT = 38;
 const SCREENSHOT_COLUMN_AUTO_HIDE_MS = 3_000;
-const THUMB_MAX_HEIGHT =
-  THUMB_VISIBLE_COUNT * THUMB_ITEM_HEIGHT +
-  (THUMB_VISIBLE_COUNT - 1) * THUMB_GAP +
-  THUMB_VERT_PAD;
-const THUMB_MIN_HEIGHT = THUMB_ITEM_HEIGHT + THUMB_VERT_PAD;
-// Segmented Screenshots/Text toggle pinned at the top of the expanded column
-// (pt-3 + control + pb-1.5) — added on top of each view's content height.
-const COL_TOGGLE_HEIGHT = 46;
-// Compact copied-text card estimate (4 clamped text lines + meta + padding).
-const CLIP_ITEM_HEIGHT = 96;
-const CLIP_GAP = 8; // gap-2
-// The rail visibly holds five screenshots. Fetch a small buffer, then page
-// older cache entries only when the user reaches the end of that list.
 
 /** True only for files owned by SyncShot's current write/cache directory.
  * Legacy Desktop screenshots are deliberately display-only: viewing them in
@@ -101,12 +80,9 @@ function isManagedScreenshotPath(path: string, dir: string, outbox?: string | nu
   return path.startsWith(root);
 }
 
-// Both tabs use the Text list's preferred height. Measure once on expansion
-// so switching tabs or changing the screenshot list can't resize the rail.
-function expandedRailHeight(): number {
-  const count = useSyncStore.getState().clipboard.length;
-  const raw = count * CLIP_ITEM_HEIGHT + Math.max(0, count - 1) * CLIP_GAP + THUMB_VERT_PAD;
-  return Math.max(THUMB_MIN_HEIGHT, Math.min(raw, THUMB_MAX_HEIGHT)) + COL_TOGGLE_HEIGHT;
+function shelfAnimation() {
+  return document.querySelector(".bs-glass-rail")?.getAnimations?.()
+    .find(animation => (animation as CSSAnimation).animationName === "syncshot-genie");
 }
 
 type CaptureMode = "region" | "fullscreen" | "window";
@@ -295,9 +271,7 @@ function MainApp() {
   useEffect(() => {
     const listeners = nativeListeners();
     void listeners.add(getCurrentWindow().onResized(({ payload: size }) => {
-      // `onResized` reports physical pixels. A 18 logical-px pill is 36 px on a
-      // Retina display; 96 leaves room for scale factors without ever matching
-      // the 240 logical-px expanded rail.
+      // onResized reports physical pixels. The 40pt launcher is 80px at 2x.
       if (isCapturingRef.current || railTransition.current.moving || modeRef.current !== "thumbnail" || size.width > 96 || isCollapsedRef.current) return;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
@@ -387,7 +361,7 @@ function MainApp() {
   }, []);
 
   // Closing a modal-style reuse of the shared window
-  // always hands it back to the collapsed edge pill. The launcher remains
+  // always hands it back to the collapsed notch launcher. The launcher remains
   // useful even while the screenshot cache is empty or still hydrating.
   const restoreColumnAfterModal = useCallback(async () => {
     const w = getCurrentWindow();
@@ -484,14 +458,20 @@ function MainApp() {
 
   const openThumbnailWindow = useCallback(async () => {
     setColumnViewBoth("screenshots");
-    await setRailFrame(THUMB_WIDTH, expandedRailHeight(), true);
+    await setRailFrame(THUMB_WIDTH, SHELF_HEIGHT, true);
     setOpenSignal((n) => n + 1);
   }, [setColumnViewBoth]);
 
   const setRailCollapsed = useCallback((collapsed: boolean) => {
     if (isCollapsedRef.current === collapsed) return;
     isCollapsedRef.current = collapsed;
-    setIsCollapsed(collapsed);
+    // Keep the content mounted until the reverse animation reaches the
+    // launcher. A second click can change direction without flashing a frame.
+    if (!collapsed) {
+      setIsCollapsed(false);
+      const opening = shelfAnimation();
+      if (opening && opening.playbackRate < 0) opening.reverse();
+    }
     const transition = railTransition.current;
     const generation = ++transition.generation;
     transition.moving = true;
@@ -501,8 +481,20 @@ function MainApp() {
         return;
       }
       try {
-        if (collapsed) await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
-        else await setRailFrame(THUMB_WIDTH, expandedRailHeight());
+        if (collapsed) {
+          const animation = shelfAnimation();
+          if (animation && animation.playbackRate > 0) {
+            animation.reverse();
+            // Background WebKit surfaces can suspend animation callbacks.
+            await Promise.race([animation.finished.catch(() => {}), new Promise(resolve => setTimeout(resolve, 310))]);
+          }
+          if (generation !== transition.generation || !isCollapsedRef.current || modeRef.current !== "thumbnail") {
+            if (animation && animation.playbackRate < 0) animation.reverse();
+            return;
+          }
+          setIsCollapsed(true);
+          await setRailFrame(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
+        } else await setRailFrame(THUMB_WIDTH, SHELF_HEIGHT);
       } catch (error) {
         console.error("Could not resize screenshot rail", error);
       } finally {
@@ -947,7 +939,7 @@ function MainApp() {
       });
       if (useSyncStore.getState().uid !== captureAccount.uid) throw new Error("Screenshot was cancelled");
       captureOutboxRef.current = saveDir;
-      const railSize = [THUMB_WIDTH, expandedRailHeight()];
+      const railSize = [THUMB_WIDTH, SHELF_HEIGHT];
       const restoreSize = wasCollapsedBeforeCapture
         ? [COLLAPSED_WIDTH, COLLAPSED_HEIGHT]
         : railSize;
@@ -1219,7 +1211,7 @@ function MainApp() {
       }),
       // Dock-icon click / second launch (emitted from Rust). If the column is
       // hidden, resurface it: expanded if there are screenshots, otherwise the
-      // collapsed edge pill. If a window is already visible, just focus it.
+      // collapsed notch launcher. If a window is already visible, just focus it.
       listen("surface-column", async () => {
         try {
           const w = getCurrentWindow();

@@ -3,6 +3,13 @@ import Image from "next/image"
 import { ArrowUpRight, Check, Clipboard, Crop, Download, Layers, ScanText, MousePointer2, Monitor, SlidersHorizontal, Palette } from "lucide-react"
 import { WorkflowPreview } from "@/components/workflow-preview"
 
+import firebase from "@/firebase.json"
+import android from "@/public/android-update-v3.json"
+
+const macDownload = firebase.hosting.redirects.find(({ source }) => source === "/download/mac")
+const macVersion = macDownload?.destination.match(/SyncShot-macOS-(\d+\.\d+\.\d+)-Apple-Silicon\.zip/)?.[1]
+if (!macVersion) throw new Error("Missing Apple Silicon download version")
+
 const features = [
   { icon: Crop, title: "Capture at the speed of thought.", copy: "Region, window, or full screen. A keyboard shortcut puts the shot in your floating rail, ready for your next move." },
   { icon: Clipboard, title: "Your clipboard, already handled.", copy: "Auto-copy screenshots after capture. Sync copied text across devices and receive it on your Mac clipboard." },
@@ -53,7 +60,7 @@ export default function Home() {
             <a href="/download/android-v3" className="inline-flex items-center justify-center gap-2 rounded-full border border-neutral-600 bg-card px-6 py-3"><Download className="size-4"/>Android · APK</a>
           </div>
         </div>
-        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac 0.2.52 for Apple Silicon · Android 2.0.31 for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
+        <p className="mt-5 text-sm leading-6 text-neutral-400">Mac {macVersion} for Apple Silicon · Android {android.versionName} for Android 8 and newer. The Mac build is ad-hoc signed and requires Screen Recording permission.</p>
         <p className="mt-2 text-sm leading-6 text-neutral-400">You can update Android 2.0.30 in place. If you use 2.0.29 or earlier, confirm your Google account is linked and save any unsynced files before uninstalling. Future updates appear in SyncShot.</p>
       </section>
       <section id="faq" className="mx-auto max-w-3xl px-6 py-24"><h2 className="mb-10 text-balance text-center text-4xl font-semibold">A few things to know.</h2>{[

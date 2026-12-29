@@ -19,7 +19,7 @@ const RENDER_CHUNK = 40;
 // Grow when the user scrolls within this many px of the rendered bottom.
 const GROW_MARGIN_PX = 600;
 
-// Compact copied-text cards for the 240px edge column. This module pulls in
+// Compact copied-text cards for the horizontal shelf. This module pulls in
 // lib/sync/clipboard (→ Firebase), so it must only ever be loaded lazily from
 // the column — never statically from the launch-critical chunk.
 export function ClipboardColumnList() {
@@ -46,7 +46,7 @@ export function ClipboardColumnList() {
 
   const maybeGrow = (el: HTMLElement) => {
     if (renderCount >= entries.length) return;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - GROW_MARGIN_PX) {
+    if (el.scrollLeft + el.clientWidth >= el.scrollWidth - GROW_MARGIN_PX) {
       setRenderCount((n) => Math.min(entries.length, n + RENDER_CHUNK));
     }
   };
@@ -55,7 +55,7 @@ export function ClipboardColumnList() {
     <ul
       data-thumb-scroll
       onScroll={(e) => maybeGrow(e.currentTarget)}
-      className="flex-1 min-w-0 overflow-y-auto pt-1 pb-4 pr-3 pl-1 flex flex-col gap-2 items-stretch [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+      className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain pb-3 px-3 flex gap-3 items-stretch [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
       style={{ background: "transparent" }}
     >
       {visible.map((entry) => (
@@ -95,7 +95,7 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
     setBusy(true);
     try {
       const saving = setClipboardPinned(uid, entry.id, !entry.pinned);
-      if (!entry.pinned) list?.scrollTo({ top: 0 });
+      if (!entry.pinned) list?.scrollTo({ left: 0 });
       await saving;
     } catch (err) {
       toast.error("Couldn't update pin", {
@@ -119,8 +119,9 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
 
   return (
     <li
+      data-rail-thumbnail
       className={cn(
-        "group relative shrink-0 rounded-md bg-card p-2.5 text-foreground transition-colors hover:bg-muted",
+        "group relative w-60 shrink-0 rounded-lg bg-card p-2.5 text-foreground transition-colors hover:bg-muted",
         entry.pinned && "ring-1 ring-white/25",
       )}
     >
@@ -147,7 +148,7 @@ const ClipCard = memo(function ClipCard({ uid, entry }: ClipCardProps) {
 
       {/* Solid scrim, not backdrop-blur: two always-composited blur layers per
           card on the transparent NSWindow were pure WindowServer tax. */}
-      <div className={cn("absolute top-1.5 right-1.5 flex items-center gap-0.5 transition-opacity", !entry.pinned && "opacity-0 group-hover:opacity-100 focus-within:opacity-100")}>
+      <div className={cn("absolute top-1.5 right-1.5 flex items-center gap-0.5 transition-opacity", !entry.pinned && "opacity-0 rail-action focus-within:opacity-100")}>
         <button
           type="button"
           onClick={(event) => void togglePin(event.currentTarget)}

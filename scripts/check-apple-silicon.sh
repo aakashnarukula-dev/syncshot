@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by the Firebase publisher and GitHub's native release job.
+# Native desktop verification for local Firebase releases.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

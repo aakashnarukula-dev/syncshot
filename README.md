@@ -112,33 +112,26 @@ For **fresh installs and updates from 2.0.30 or newer**, download [SyncShot for 
 
 SyncShot checks at launch, while open, and periodically in the background. On 2.0.26 and later, a Firebase push also triggers a check when a release goes live on the current feed. Allow notifications to see update alerts while the app is closed. Tap **Install** in SyncShot to download and verify the update, then follow Android’s prompts. You can also check from **Profile**.
 
-### Native Apple Silicon release checks
+### Release from the MacBook Air
 
-On the Apple Silicon release Mac, staging either installer runs `scripts/check-apple-silicon.sh` before Storage access. It checks the host and toolchains, installs locked dependencies, builds the desktop UI and runs the JavaScript and native Rust suites. A failure stops staging. The publisher does not wait for GitHub. Use native ARM64 Node and Rust on the Mac.
+GitHub stores source and history only. No push, tag, pull request or GitHub release runs a build or publishes software. Start each release from a trusted checkout on the Apple Silicon MacBook Air. The one command runs every local check before any installer upload, then publishes only the selected app or apps directly to Firebase. No Mac mini, remote runner or background listener is required.
 
-Push the staged Firebase redirects and Android update manifests to `main`. These changes and published GitHub releases (including previews) automatically start the **Native Apple Silicon** workflow. Android releases staged outside macOS rely on this hosted check. The workflow is also available from the Actions tab.
+| Command | Result |
+| --- | --- |
+| `pnpm release check` | Build, test and verify both signed installers locally without publishing |
+| `pnpm release mac` | Publish the Apple Silicon ZIP and verify the live download |
+| `pnpm release android --notes "Release notes"` | Publish the APK, verify the live feed and installer, then notify Android |
+| `pnpm release both --notes "Release notes"` | Publish both installers in one Hosting deployment |
 
-If GitHub reports a hosted runner acquisition failure before a single step ran, the recovery workflow can retry that job twice on the same revision. It requests macOS 26, then 15, then 26, all ARM64. The same recovery applies to manual **Verify** runs. Tests that fail, user cancellations and jobs that have started are never automatically retried. A final capacity failure stays visible in Actions. The time limit on the test job applies after assignment.
+For Mac releases increment the version in package.json, src-tauri/tauri.conf.json, Cargo.toml and Cargo.lock together. For Android increase versionCode and update versionName in android/app/build.gradle.kts. The download page derives its versions from the actual installer redirect and current update feed. Commit and push the source and the verified release metadata in syncshot-landing/firebase.json and syncshot-landing/public/android-update*.json. Never commit signing keys or binary artifacts.
 
-### Publish installers to Firebase
+Use native Node, pnpm, Rust, Apple's standalone Command Line Tools, the Android SDK and the Firebase CLI installed with npm. Sign in with `firebase login` using the account with Storage, Hosting and FCM access for syncshot-v2. The script uses the CLI's project login for all three services. Keep Android signing properties in the ignored android/keystore.properties file. Java defaults to Homebrew openjdk@17 for Gradle and openjdk@25 for the rules emulators. Set SYNCSHOT_ANDROID_JAVA_HOME and SYNCSHOT_RULES_JAVA_HOME to override them.
 
-Build the signed release, then stage it in SyncShot's Storage bucket. Each command verifies the artifact, uploads a versioned object, and downloads it again to compare SHA-256. Android also checks the release signing certificate. Use a Google Cloud account with write access to the release bucket.
+Each release checks the native desktop build and tests, inactive WebKit hover, notch position and reversible shelf animation, Android debug and signed release builds, unit tests, publisher safeguards, website export, Functions build, backend access tests and local Firestore and Storage rules on demo-syncshot. It verifies the Mac signature and architecture, Android package and certificate, compares live feeds to prevent rollback and checks SHA-256 after upload. Only hosting:landing is deployed. Changes to production Functions or security rules have separate deployment procedures.
 
-```sh
-python3 scripts/firebase-release.py --android-apk android/app/build/outputs/apk/release/app-release.apk --notes "Release notes"
-python3 scripts/firebase-release.py --promote-android
-```
+If only the Android announcement fails, use `pnpm release --validate-announcement` to verify the live release without sending anything and `pnpm release --announce-android` to retry the announcement. The current channel supports fresh installs and updates from 2.0.30 onward. Use `--android-channel v2` or `--android-channel legacy` only with the corresponding older signing key. Each has a separate download, manifest, certificate and notification topic.
 
-Promotion deploys Hosting, verifies the live manifest and APK hash, then announces the release through Firebase Cloud Messaging. If only the announcement fails, retry with `--announce-android`. Use `--validate-announcement` to validate the live release and push request without sending an alert. The publisher also needs FCM send permission on the SyncShot project. The commands default to the current signing key. The v3 download supports fresh installs and in-place updates from 2.0.30 onward. Keep existing installations and unsynced files intact. Use `--android-channel v2` or `--android-channel legacy` only with the corresponding older signing key. Each certificate has its own download, manifest and notification topic.
-
-For a Mac-only release, stage the installer and deploy Hosting.
-
-```sh
-python3 scripts/firebase-release.py --mac-app src-tauri/target/release/bundle/macos/SyncShot.app
-(cd syncshot-landing && firebase deploy --only hosting:landing --project syncshot-v2)
-```
-
-Deploying the landing site promotes the staged redirects and Android update manifests together. The permanent installer links are [Android](https://syncshot-app.web.app/download/android-v3) and [Mac](https://syncshot-app.web.app/download/mac).
+Permanent downloads are [Android](https://syncshot-app.web.app/download/android-v3) and [Mac](https://syncshot-app.web.app/download/mac).
 
 ### Build from source
 
@@ -172,6 +165,8 @@ This permission is required for the app to capture screenshots of your screen.
 ## Usage
 
 ### Quick Start
+
+Click the white SyncShot mark on the left side of the MacBook notch to open the top shelf. On displays without a notch it appears below the menu bar. Scroll horizontally with a trackpad or use a mouse wheel. Hover over a screenshot for pin, delete, copy, share and download actions. Switch to Text for clipboard history. Click the mark again, use the up arrow or press Escape to close. Opening and closing respect Reduce Motion.
 
 1. Launch SyncShot from Applications (or use the menu bar icon)
 2. Capture:

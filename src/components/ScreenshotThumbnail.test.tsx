@@ -104,6 +104,20 @@ describe("ScreenshotThumbnail add image", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("scrolls the shelf horizontally with a mouse and preserves native trackpad scrolling", () => {
+    const toggle = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={["/managed/shot.png"]} onToggleCollapsed={toggle} />);
+    const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+    Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 1600 } });
+    fireEvent.wheel(scroller, { deltaY: 105 });
+    expect(scroller.scrollLeft).toBe(105);
+    fireEvent.wheel(scroller, { deltaX: 80, deltaY: 8 });
+    fireEvent.wheel(scroller, { deltaY: 20, ctrlKey: true });
+    expect(scroller.scrollLeft).toBe(105);
+    fireEvent.click(view.getByRole("button", { name: "Collapse SyncShot" }));
+    expect(toggle).toHaveBeenCalledOnce();
+  });
+
   it("reports real rail input without treating a parked pointer as activity", () => {
     const onActivity = vi.fn();
     const view = render(
@@ -115,7 +129,7 @@ describe("ScreenshotThumbnail add image", () => {
       />,
     );
     const rail = view.container.querySelector(".bs-glass-rail");
-    const scroller = view.container.querySelector(".overflow-y-auto");
+    const scroller = view.container.querySelector("[data-thumb-scroll]");
 
     expect(rail).toBeTruthy();
     expect(scroller).toBeTruthy();
@@ -169,7 +183,8 @@ describe("ThumbnailItem", () => {
       expect(view.getByRole("button", { name: "Unpin screenshot" })).toBeTruthy();
       expect(view.queryByRole("button", { name: /^Delete$/ })).toBeNull();
       act(() => useSyncStore.setState({ screenshots: [{ ...item, pinned: false }] }));
-      expect(view.getByRole("button", { name: "Pin screenshot" })).toBeTruthy();
+      const pin = view.getByRole("button", { name: "Pin screenshot" });
+      expect(pin.matches("[data-rail-thumbnail] > .rail-action")).toBe(true);
       expect(view.getByRole("button", { name: /^Delete$/ })).toBeTruthy();
     } finally {
       view.unmount();
@@ -397,6 +412,11 @@ describe("ThumbnailItem", () => {
     const download = view.getByRole("button", { name: "Download image" });
     expect(download.className).toContain("bottom-1.5 right-1.5");
 
+    for (const name of ["Delete", "Copy image", "Copy share link", "Download image"]) {
+      const button = view.getByRole("button", { name });
+      expect(button.matches("[data-rail-thumbnail] > .rail-action")).toBe(true);
+      expect(button.className).toContain("focus-visible:opacity-100");
+    }
     fireEvent.click(download);
     await waitFor(() => {
       expect(downloadScreenshotToDownloads).toHaveBeenCalledWith("/managed/original.png");

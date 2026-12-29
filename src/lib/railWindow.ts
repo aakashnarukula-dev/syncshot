@@ -1,6 +1,6 @@
 /**
- * Windowing math for the edge-rail lists: fixed-height slots in a vertical
- * column, so the visible index range is pure arithmetic — no per-item
+ * Windowing math for the top shelf: fixed-width slots in a horizontal
+ * strip, so the visible index range is pure arithmetic — no per-item
  * measurement, no IntersectionObservers.
  */
 
@@ -17,8 +17,8 @@ export interface WindowRange {
 export const RAIL_THUMB_BUFFER = 12;
 
 /**
- * Forward-only preload range for a newest-first rail. Items below the viewport
- * are older and are what a downward scroll reveals next. Items above were
+ * Forward-only preload range for a newest-first rail. Items beyond the viewport
+ * are older and are what a forward scroll reveals next. Earlier items were
  * already visible/cached, so re-requesting them would steal bandwidth from the
  * useful forward buffer.
  */
@@ -34,42 +34,42 @@ export function computePreloadRange(
 }
 
 export function computeWindowRange(
-  scrollTop: number,
-  viewportHeight: number,
+  scrollLeft: number,
+  viewportWidth: number,
   count: number,
-  itemHeight: number,
+  itemWidth: number,
   gap: number,
   overscan: number,
 ): WindowRange {
-  if (count <= 0 || itemHeight <= 0) return { start: 0, end: 0 };
-  const stride = itemHeight + gap;
-  const first = Math.floor(Math.max(0, scrollTop) / stride);
-  const last = Math.ceil((Math.max(0, scrollTop) + Math.max(0, viewportHeight)) / stride);
+  if (count <= 0 || itemWidth <= 0) return { start: 0, end: 0 };
+  const stride = itemWidth + gap;
+  const first = Math.floor(Math.max(0, scrollLeft) / stride);
+  const last = Math.ceil((Math.max(0, scrollLeft) + Math.max(0, viewportWidth)) / stride);
   return {
     start: Math.max(0, first - overscan),
     end: Math.min(count, last + overscan),
   };
 }
 
-export function windowTotalHeight(count: number, itemHeight: number, gap: number): number {
+export function windowTotalWidth(count: number, itemWidth: number, gap: number): number {
   if (count <= 0) return 0;
-  return count * itemHeight + (count - 1) * gap;
+  return count * itemWidth + (count - 1) * gap;
 }
 
-export function windowItemTop(index: number, itemHeight: number, gap: number): number {
-  return index * (itemHeight + gap);
+export function windowItemOffset(index: number, itemWidth: number, gap: number): number {
+  return index * (itemWidth + gap);
 }
 
 /** Start the next Firestore metadata page while the preloaded thumbnail buffer
  * is still ahead of the viewport, not after the user reaches the final tile. */
 export function shouldLoadMore(
-  scrollTop: number,
-  viewportHeight: number,
-  totalHeight: number,
+  scrollLeft: number,
+  viewportWidth: number,
+  totalWidth: number,
   itemStride: number,
   buffer = RAIL_THUMB_BUFFER,
 ): boolean {
-  if (totalHeight <= 0 || itemStride <= 0) return false;
-  const remaining = totalHeight - (Math.max(0, scrollTop) + Math.max(0, viewportHeight));
+  if (totalWidth <= 0 || itemStride <= 0) return false;
+  const remaining = totalWidth - (Math.max(0, scrollLeft) + Math.max(0, viewportWidth));
   return remaining <= itemStride * Math.max(0, buffer);
 }

@@ -1,11 +1,13 @@
-"""Stage signed installers and publish Android updates through Firebase."""
+"""Verify locally and release directly from the MacBook Air to Firebase."""
 import argparse
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import plistlib
 import re
 import subprocess
@@ -52,20 +54,34 @@ def checksum(stream):
     return digest.hexdigest()
 
 
-def verify_native_release():
-    # Run before either installer can enter Storage. Never wait for a hosted
-    # runner from the publishing command. An Android-only publisher on another
-    # OS still gets the independent check when its update manifest is pushed.
+MAC_APP = ROOT / "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/SyncShot.app"
+APK = ROOT / "android/app/build/outputs/apk/release/app-release.apk"
+
+
+def verify_release():
     if platform.system() != "Darwin":
-        print("Native Apple Silicon verification will run on the release manifest push.")
-        return
-    script = ROOT / "scripts" / "check-apple-silicon.sh"
-    # A Rosetta shell on Apple Silicon should launch a native shell as well.
-    subprocess.run(["/usr/bin/arch", "-arm64", "/bin/bash", str(script)], cwd=ROOT, check=True)
+        raise SystemExit("Run releases on the Apple Silicon MacBook Air.")
+    os.environ["JAVA_HOME"] = os.getenv("SYNCSHOT_ANDROID_JAVA_HOME",
+                                        "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
+    subprocess.run(["/usr/bin/arch", "-arm64", "/bin/bash", str(ROOT / "scripts/check-release.sh")],
+                   cwd=ROOT, check=True)
+
+
+def access_token():
+    # Reuse the project-specific Firebase CLI login for Storage and FCM.
+    # Keep the short-lived token in a pipe, never argv, a log or a file.
+    cli = Path(shutil.which("firebase")).resolve()
+    return subprocess.check_output(["node", "-e", """
+        const auth = require(process.argv[1] + '/auth');
+        const account = auth.getProjectDefaultAccount(process.cwd());
+        if (!account) throw Error('Sign in with firebase login first');
+        auth.setActiveAccount({}, account);
+        require(process.argv[1] + '/apiv2').getAccessToken()
+          .then(token => process.stdout.write(token));
+    """, str(cli.parent.parent)], cwd=SITE, text=True).strip()
 
 
 def publish(file, folder, name, content_type):
-    verify_native_release()
     with file.open("rb") as stream:
         digest = checksum(stream)
     storage_name = f"{Path(name).stem}-{digest}.apk" if folder == "android" else name
@@ -78,10 +94,18 @@ def publish(file, folder, name, content_type):
         if error.code != 404:
             raise
         # Immutable object. A simultaneous publisher cannot overwrite these bytes.
-        subprocess.run(["gcloud", "storage", "cp", "--if-generation-match=0",
-                        "--cache-control=public,max-age=31536000,immutable",
-                        f"--content-type={content_type}", f'--content-disposition=attachment; filename="{name}"',
-                        str(file), f"gs://{BUCKET}/{key}"], check=True)
+        with file.open("rb") as body:
+            upload = Request(f"https://storage.googleapis.com/{BUCKET}/{quote(key)}",
+                             method="PUT", data=body, headers={
+                                 "Authorization": f"Bearer {access_token()}",
+                                 "x-goog-if-generation-match": "0",
+                                 "Content-Length": str(file.stat().st_size),
+                                 "Cache-Control": "public,max-age=31536000,immutable",
+                                 "Content-Type": content_type,
+                                 "Content-Disposition": f'attachment; filename="{name}"',
+                             })
+            with urlopen(upload, timeout=180):
+                pass
         with urlopen(url, timeout=45) as response:
             remote = checksum(response)
     if remote != digest:
@@ -89,8 +113,7 @@ def publish(file, folder, name, content_type):
     return url, digest
 
 
-def android(file, notes, channel):
-    feed = SITE / "public" / channel.feed.removeprefix("/")
+def inspect_android(file, channel):
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or
                Path.home() / "Library/Android/sdk")
     builds = [p for p in (sdk / "build-tools").iterdir() if re.fullmatch(r"\d+\.\d+\.\d+", p.name)]
@@ -103,7 +126,11 @@ def android(file, notes, channel):
     pkg = re.search(r"^package: name='com\.app\.syncshot' versionCode='(\d+)' versionName='(\d+\.\d+\.\d+)'", info, re.M)
     if not pkg or "application-debuggable" in info:
         raise SystemExit("Expected a SyncShot release APK.")
-    code, version = pkg.groups()
+    return pkg.groups()
+
+
+def android(file, notes, channel, code, version):
+    feed = SITE / "public" / channel.feed.removeprefix("/")
     if feed.exists() and int(code) < json.loads(feed.read_text())["versionCode"]:
         raise SystemExit("Refusing to downgrade Android feed.")
     try:
@@ -141,7 +168,7 @@ def announce_android(channel, validate_only=False):
         },
         "android": {"priority": "HIGH", "collapse_key": "syncshot-app-update", "ttl": "604800s"},
     }
-    token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+    token = access_token()
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{PROJECT}/messages:send",
         data=json.dumps({"message": message, "validate_only": validate_only}).encode(),
@@ -153,7 +180,7 @@ def announce_android(channel, validate_only=False):
     print(f"{verb} Android {live['versionName']} through FCM ({name}).")
 
 
-def macos(bundle):
+def inspect_mac(bundle):
     with (bundle / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     version = info["CFBundleShortVersionString"]
@@ -163,54 +190,97 @@ def macos(bundle):
     binary = bundle / "Contents/MacOS" / info["CFBundleExecutable"]
     if subprocess.check_output(["lipo", "-archs", binary], text=True).strip() != "arm64":
         raise SystemExit("Expected the Apple Silicon build.")
+    if version != json.loads((ROOT / "package.json").read_text())["version"]:
+        raise SystemExit("Built Mac version does not match package.json.")
+    return version
+
+
+def macos(bundle, version):
     with tempfile.TemporaryDirectory() as directory:
         name = f"SyncShot-macOS-{version}-Apple-Silicon.zip"
         archive = Path(directory) / name
         subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", bundle, archive], check=True)
-        return publish(archive, "macos", name, "application/zip")[0]
+        return publish(archive, "macos", name, "application/zip")
 
 
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
+def verify_download(path, url, digest):
+    with urlopen(Request(SITE_URL + path, headers={"Cache-Control": "no-cache"}), timeout=90) as response:
+        if response.url != url or checksum(response) != digest:
+            raise SystemExit(f"Live {path} does not match the verified installer.")
+
+
+def check_live_config(redirects, new_mac_version):
+    # Hosting promotes every redirect and feed together. Never silently revert
+    # another channel if a different release has gone live since checkout.
+    for channel in ANDROID_CHANNELS.values():
+        feed = json.loads((SITE / "public" / channel.feed[1:]).read_text())
+        with urlopen(Request(SITE_URL + channel.feed, headers={"Cache-Control": "no-cache"}), timeout=30) as response:
+            if json.load(response) != feed or redirects[channel.download]["destination"] != feed["url"]:
+                raise SystemExit(f"Reconcile {channel.feed} with the live Android release first.")
+    current = redirects["/download/mac"]["destination"]
+    with urlopen(SITE_URL + "/download/mac", timeout=45) as response:
+        if response.url != current:
+            raise SystemExit("Reconcile the live Mac redirect before deploying.")
+    match = re.search(r"SyncShot-macOS-(\d+\.\d+\.\d+)-Apple-Silicon\.zip", current)
+    if new_mac_version and (not match or tuple(map(int, new_mac_version.split("."))) <=
+                            tuple(map(int, match[1].split(".")))):
+        raise SystemExit("Increase the Mac version before releasing.")
+
+
+def release(target, channel, notes):
+    verify_release()
+    version = inspect_mac(MAC_APP)
+    code, android_version = inspect_android(APK, channel)
+    if target == "check":
+        print(f"Verified local Mac {version} and Android {android_version}.")
+        return
+
+    config = SITE / "firebase.json"
+    data = json.loads(config.read_text())
+    redirects = {r["source"]: r for r in data["hosting"]["redirects"]}
+    ship_mac = target in ("mac", "both")
+    ship_android = target in ("android", "both")
+    check_live_config(redirects, version if ship_mac else None)
+    if ship_mac:
+        mac_url, mac_digest = macos(MAC_APP, version)
+        redirects["/download/mac"]["destination"] = mac_url
+    if ship_android:
+        redirects[channel.download]["destination"] = android(APK, notes, channel, code, android_version)
+    write_json(config, data)
+    subprocess.run(["firebase", "deploy", "--only", "hosting:landing", "--project", PROJECT, "--non-interactive"],
+                   cwd=SITE, check=True)
+    if ship_mac:
+        verify_download("/download/mac", mac_url, mac_digest)
+    if ship_android:
+        announce_android(channel)
+    print(f"Verified {target} release at {SITE_URL}.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--android-apk", type=Path)
-    group.add_argument("--mac-app", type=Path)
-    group.add_argument("--promote-android", action="store_true", help="Deploy Hosting, verify the live APK, and send its update push.")
-    group.add_argument("--announce-android", action="store_true", help="Retry announcing an already-live Android release.")
-    group.add_argument("--validate-announcement", action="store_true", help="Validate the live release and FCM request without sending it.")
-    parser.add_argument("--notes", default="", help="Release notes to show in Android. Use with --android-apk.")
-    parser.add_argument("--android-channel", choices=ANDROID_CHANNELS, default="current",
-                        help="Use v2 or legacy only with that channel’s signing key.")
+    group.add_argument("target", nargs="?", choices=["check", "mac", "android", "both"])
+    group.add_argument("--announce-android", action="store_true", help="Retry an already-live announcement.")
+    group.add_argument("--validate-announcement", action="store_true", help="Validate without sending an alert.")
+    parser.add_argument("--notes", default="", help="Android release notes")
+    parser.add_argument("--android-channel", choices=ANDROID_CHANNELS, default="current")
     args = parser.parse_args()
     channel = ANDROID_CHANNELS[args.android_channel]
-    if args.notes and (not args.android_apk or len(args.notes.encode()) > 1000):
-        parser.error("--notes requires --android-apk and must be 1000 bytes or fewer")
-    if args.promote_android or args.announce_android or args.validate_announcement:
-        if args.promote_android:
-            subprocess.run(["firebase", "deploy", "--only", "hosting:landing", "--project", PROJECT, "--non-interactive"],
-                           cwd=SITE, check=True)
+    if args.notes and (args.target not in ("android", "both") or len(args.notes.encode()) > 1000):
+        parser.error("--notes requires android or both and must be 1000 bytes or fewer")
+    if args.announce_android or args.validate_announcement:
         announce_android(channel, validate_only=args.validate_announcement)
-        return
-    if args.android_apk:
-        source, url = channel.download, android(args.android_apk, args.notes.strip(), channel)
     else:
-        source, url = "/download/mac", macos(args.mac_app)
-    config = SITE / "firebase.json"
-    data = json.loads(config.read_text())
-    redirects = data["hosting"].setdefault("redirects", [])
-    redirects[:] = [entry for entry in redirects if entry["source"] != source]
-    redirects.append({"source": source, "destination": url, "type": 302})
-    redirects.sort(key=lambda entry: entry["source"])
-    write_json(config, data)
-    print(f"Verified {url}.")
-    if args.android_apk:
-        print("Run scripts/firebase-release.py --promote-android to publish and announce the release.")
-    else:
-        print(f"Deploy hosting:landing to promote {source}.")
+        with Path(__file__).open() as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.error("Another SyncShot release is already running.")
+            release(args.target, channel, args.notes.strip())
 
 
 if __name__ == "__main__":

@@ -1798,7 +1798,7 @@ pub async fn request_capture_permission(app: AppHandle) -> Result<bool, String> 
     .map_err(|e| format!("Permission task failed: {e}"))?
 }
 
-/// Place and size the rail together so its midpoint stays fixed during expansion.
+/// Place and size the rail together so the notch launcher stays fixed during expansion.
 #[tauri::command]
 pub async fn set_rail_frame(
     window: tauri::WebviewWindow,

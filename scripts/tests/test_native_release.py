@@ -6,7 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, patch
+import hashlib
+from urllib.error import HTTPError
 
 
 def load_script(name):
@@ -19,35 +21,6 @@ def load_script(name):
 
 
 publisher = load_script("firebase-release")
-retry = load_script("retry-native-job")
-
-
-class PublisherTest(unittest.TestCase):
-    def test_native_failure_stops_both_installers_before_any_storage_access(self):
-        with (patch.object(publisher.platform, "system", return_value="Darwin"),
-              patch.object(publisher.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")) as run,
-              patch.object(publisher, "urlopen") as remote, tempfile.TemporaryDirectory() as tmp):
-            for folder, name in [("macos", "app.zip"), ("android", "app.apk")]:
-                artifact = Path(tmp) / name
-                artifact.write_bytes(b"fixture")
-                with self.assertRaises(subprocess.CalledProcessError):
-                    publisher.publish(artifact, folder, name, "application/octet-stream")
-                self.assertEqual(run.call_args.args[0][:3], ["/usr/bin/arch", "-arm64", "/bin/bash"])
-                self.assertTrue(run.call_args.args[0][3].endswith("/scripts/check-apple-silicon.sh"))
-                self.assertTrue(run.call_args.kwargs["check"])
-            self.assertEqual(run.call_count, 2)
-            remote.assert_not_called()
-
-    def test_verified_installer_continues_to_normal_digest_check(self):
-        with (patch.object(publisher.platform, "system", return_value="Darwin"),
-              patch.object(publisher.subprocess, "run") as run,
-              patch.object(publisher, "urlopen") as remote, tempfile.TemporaryDirectory() as tmp):
-            artifact = Path(tmp) / "app.zip"
-            artifact.write_bytes(b"fixture")
-            remote.return_value.__enter__.return_value.read.side_effect = [b"fixture", b""]
-            publisher.publish(artifact, "macos", artifact.name, "application/zip")
-            run.assert_called_once()
-            remote.assert_called_once()
 
 
 class ArchitectureTest(unittest.TestCase):
@@ -76,55 +49,99 @@ class ArchitectureTest(unittest.TestCase):
                 self.assertFalse(marker.exists())
 
 
-class RecoveryTest(unittest.TestCase):
+class PublisherTest(unittest.TestCase):
     def setUp(self):
-        self.run = dict(id=100, run_attempt=1, conclusion="failure", event="release",
-                        path=".github/workflows/native-release.yml")
-        self.job = dict(id=200, name="native", runner_id=0, runner_name="", labels=["macos-26"],
-                        steps=[], conclusion="cancelled")
-        self.notice = dict(annotation_level="failure",
-                           message="The job was not acquired by Runner of type hosted even after multiple attempts")
+        self.channel = publisher.ANDROID_CHANNELS["current"]
 
-    def check(self, expected, *, notice=None, already_retried=False):
-        attempt = self.run["run_attempt"]
-        records = {
-            f"actions/runs/100/attempts/{attempt}/jobs": {"jobs": [self.job]},
-            "check-runs/200/annotations": [notice or self.notice],
-            "actions/runs/100": {"status": "completed", "run_attempt": attempt + int(already_retried)},
-        }
-        api = Mock(side_effect=lambda path, post=False: None if post else records[path])
-        self.assertEqual(retry.recover(self.run, api), expected)
-        writes = [c for c in api.call_args_list if c.kwargs.get("post")]
-        self.assertEqual(writes, [call("actions/jobs/200/rerun", post=True)] if expected else [])
+    def test_no_non_mac_bypass(self):
+        with patch.object(publisher.platform, "system", return_value="Linux"), \
+                patch.object(publisher.subprocess, "run") as run:
+            with self.assertRaises(SystemExit):
+                publisher.verify_release()
+            run.assert_not_called()
 
-    def test_capacity_only_with_a_fixed_budget(self):
-        for event in ["push", "release", "workflow_dispatch"]:
-            self.run.update(event=event, run_attempt=1)
-            self.job.update(labels=["macos-26"])
-            self.check(True)
-            self.run.update(run_attempt=2)
-            self.job.update(labels=["macos-15"])
-            self.check(True)
-            self.run.update(run_attempt=3)
-            self.check(False)
+    def test_failed_build_blocks_all_uploads_and_deploys(self):
+        with (patch.object(publisher.platform, "system", return_value="Darwin"),
+              patch.object(publisher.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")) as run,
+              patch.object(publisher, "urlopen") as network):
+            for target in ("mac", "android", "both", "check"):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    publisher.release(target, self.channel, "")
+                self.assertEqual(run.call_args.args[0][:3], ["/usr/bin/arch", "-arm64", "/bin/bash"])
+                self.assertTrue(run.call_args.args[0][3].endswith("/scripts/check-release.sh"))
+                self.assertTrue(run.call_args.kwargs["check"])
+            self.assertEqual(run.call_count, 4)
+            network.assert_not_called()
 
-    def test_manual_verify_only(self):
-        self.run.update(path=".github/workflows/verify.yml", event="workflow_dispatch")
-        self.job.update(name="desktop")
-        self.check(True)
-        self.run.update(event="push")
-        self.check(False)
+    def test_check_only_and_release_order(self):
+        for target, expected in {
+            "check": [],
+            "mac": ["guard", "mac", "deploy", "verify"],
+            "android": ["guard", "android", "deploy", "announce"],
+            "both": ["guard", "mac", "android", "deploy", "verify", "announce"],
+        }.items():
+            events = []
+            def record(name, value=None):
+                def step(*args, **kwargs):
+                    events.append(name)
+                    return value
+                return step
 
-    def test_no_retry_for_other_failures_or_an_existing_retry(self):
-        self.check(False, already_retried=True)
-        self.check(False, notice=dict(annotation_level="notice", message="Capacity constraints"))
-        self.check(False, notice=dict(annotation_level="failure", message="Checkout failed"))
-        for change in [dict(steps=[{"name": "Set up job"}]), dict(runner_id=42),
-                       dict(runner_name="GitHub Actions"), dict(conclusion="failure"),
-                       dict(labels=["macos-26-intel"]), dict(name="android")]:
-            with patch.dict(self.job, change):
-                self.check(False)
-        for change in [dict(event="pull_request"), dict(conclusion="cancelled"),
-                       dict(conclusion="success"), dict(path="unrelated.yml")]:
-            with patch.dict(self.run, change):
-                self.check(False)
+            with (self.subTest(target=target), patch("builtins.print"),
+                  patch.object(publisher, "verify_release", record("checks")),
+                  patch.object(publisher, "inspect_mac", record("signature", "1.0.1")),
+                  patch.object(publisher, "inspect_android", record("cert", ("12", "2.0.0"))),
+                  patch.object(publisher, "check_live_config", record("guard")),
+                  patch.object(publisher, "macos", record("mac", ("mac-url", "sha"))),
+                  patch.object(publisher, "android", record("android", "apk-url")),
+                  patch.object(publisher, "write_json") as write,
+                  patch.object(publisher.subprocess, "run", side_effect=record("deploy")) as deploy,
+                  patch.object(publisher, "verify_download", record("verify")),
+                  patch.object(publisher, "announce_android", record("announce"))):
+                publisher.release(target, self.channel, "test")
+                self.assertEqual(events, ["checks", "signature", "cert"] + expected)
+                if target == "check":
+                    write.assert_not_called()
+                else:
+                    self.assertEqual(deploy.call_args.args[0], ["firebase", "deploy", "--only",
+                                                               "hosting:landing", "--project", "syncshot-v2", "--non-interactive"])
+                    self.assertTrue(deploy.call_args.kwargs["check"])
+                    redirects = {a["source"]: a["destination"] for a in write.call_args.args[1]["hosting"]["redirects"]}
+                    self.assertEqual(redirects["/download/mac"] == "mac-url", target != "android")
+                    self.assertEqual(redirects[self.channel.download] == "apk-url", target != "mac")
+
+    def test_immutable_upload_and_checksum(self):
+        with (tempfile.TemporaryDirectory() as directory, patch.object(publisher, "urlopen") as network,
+              patch.object(publisher, "access_token", return_value="fixture")):
+            file = Path(directory) / "app.zip"
+            file.write_bytes(b"test")
+            missing = HTTPError("url", 404, "missing", {}, None)
+            remote = MagicMock()
+            remote.__enter__.return_value.read.side_effect = [b"test", b""]
+            network.side_effect = [missing, MagicMock(), remote]
+            _, digest = publisher.publish(file, "macos", file.name, "application/zip")
+            self.assertEqual(digest, hashlib.sha256(b"test").hexdigest())
+            request = network.call_args_list[1].args[0]
+            self.assertEqual(request.get_method(), "PUT")
+            self.assertEqual(request.get_header("X-goog-if-generation-match"), "0")
+            remote.__enter__.return_value.read.side_effect = [b"other", b""]
+            network.side_effect = [remote]
+            with self.assertRaisesRegex(SystemExit, "different SHA-256"):
+                publisher.publish(file, "macos", file.name, "application/zip")
+
+    def test_changed_channel_is_not_silently_overwritten(self):
+        with patch.object(publisher, "urlopen") as network:
+            network.return_value.__enter__.return_value.read.return_value = b'{"versionCode": 999999}'
+            with self.assertRaisesRegex(SystemExit, "Reconcile"):
+                publisher.check_live_config({}, "1.0.0")
+
+    def test_bad_redirect_or_bytes_cannot_pass_verification(self):
+        with patch.object(publisher, "urlopen") as network:
+            response = network.return_value.__enter__.return_value
+            response.url = "wrong"
+            with self.assertRaises(SystemExit):
+                publisher.verify_download("/download/mac", "url", "sha")
+            response.url = "url"
+            response.read.side_effect = [b"bad", b""]
+            with self.assertRaises(SystemExit):
+                publisher.verify_download("/download/mac", "url", "sha")

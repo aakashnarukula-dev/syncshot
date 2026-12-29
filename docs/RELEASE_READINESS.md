@@ -79,7 +79,7 @@ The phone's installed 2.0.10 build reported Firebase Storage HTTP 403 before scr
 
 The missing role was granted only to `service-424325660516@gcp-sa-firebasestorage.iam.gserviceaccount.com` in `syncshot-v2`, preserving existing IAM bindings. Ownership, subscription/trial checks, and upload limits were not relaxed. Both existing account entitlements were still active.
 
-Before future Storage-rule rollouts, authenticate gcloud and run `node firebase/scripts/check-storage-access.mjs syncshot-v2`. It is read-only and fails if the cross-service permission is missing; its regression tests run in CI. Also verify a real authenticated image upload after deployment; emulator success alone is insufficient.
+Before future Storage-rule rollouts, authenticate gcloud and run `node firebase/scripts/check-storage-access.mjs syncshot-v2`. It is read-only and fails if the cross-service permission is missing; its regression tests run in the local release suite. Also verify a real authenticated image upload after deployment; emulator success alone is insufficient.
 
 The current verified Mac bundle was installed at `/Applications/SyncShot.app` and launched. The previous bundle is retained under `src-tauri/target/release/previous-installation/SyncShot.app`; app data was preserved. Updating the phone remains blocked by the older APK's signing certificate, not by this cloud permission repair.
 

@@ -75,7 +75,7 @@ Opinionated constraints for building better interfaces with agents.
 
 ## Install and verify SyncShot
 
-SyncShot has a desktop app, an Android app, Firebase Functions and a landing site. Use [the README's install and usage steps](README.md) for a released app. For a source build, follow [the development setup](CONTRIBUTING.md), including the desktop system prerequisites. From the root, run `pnpm install`, then use `pnpm tauri dev` for the desktop app and `pnpm test` for the JavaScript suite. Follow the README for the Android build and pairing flow. Confirm a test capture transfers on a disposable pair. Installer publishing and Firebase deploys are separate release steps.
+SyncShot has a desktop app, an Android app, Firebase Functions and a landing site. Use [the README's install and usage steps](README.md) for a released app. For a source build, follow [the development setup](CONTRIBUTING.md), including the desktop system prerequisites. From the root, run `pnpm install`, then use `pnpm tauri dev` for the desktop app and `pnpm test` for the JavaScript suite. Follow the README for the Android build and pairing flow. Confirm a test capture transfers on a disposable pair. Use only the Apple Silicon MacBook Air for builds, tests and releases. Follow the [direct Firebase release commands](README.md#release-from-the-macbook-air) for every release. Keep GitHub Actions disabled and do not restore workflows. GitHub stores source and version history only.
 
 ## Set up and verify SyncShot
 

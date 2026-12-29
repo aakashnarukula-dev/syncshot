@@ -1,10 +1,11 @@
 {
   "name": "syncshot",
   "private": true,
-  "version": "0.2.52",
+  "version": "0.2.53",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "release": "python3 -B scripts/firebase-release.py",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",

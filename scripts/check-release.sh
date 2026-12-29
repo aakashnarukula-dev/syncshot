@@ -1,0 +1,35 @@
+#!/bin/bash
+# Run from the release Mac. Nothing here can publish or send notifications.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+export JAVA_HOME="${SYNCSHOT_ANDROID_JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
+rules_java="${SYNCSHOT_RULES_JAVA_HOME:-/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home}"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" NEXT_TELEMETRY_DISABLED=1
+for tool in "$DEVELOPER_DIR/usr/bin/clang" "$JAVA_HOME/bin/java" "$rules_java/bin/java" "$ANDROID_HOME/platform-tools/adb"; do
+  [[ -x "$tool" ]] || { echo "Missing release tool: $tool" >&2; exit 1; }
+done
+command -v firebase >/dev/null
+./scripts/check-apple-silicon.sh
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+for test in rail_position rail_hover; do
+  xcrun clang -fobjc-arc -framework AppKit -framework WebKit "src-tauri/tests/$test.m" -o "$tmp/$test"
+  "$tmp/$test" dist/assets/*.css
+done
+pnpm tauri build --bundles app --target aarch64-apple-darwin -- --locked
+python3 -B -m unittest discover -s scripts/tests -v
+python3 -B -m unittest discover -s android/tests -v
+(cd android && ./gradlew --no-daemon --max-workers=2 assembleDebug testDebugUnitTest assembleRelease)
+pnpm --dir syncshot-landing install --frozen-lockfile
+pnpm --dir syncshot-landing build
+npm ci --prefix firebase/functions
+npm --prefix firebase/functions run build
+node --test firebase/functions/access.test.cjs firebase/scripts/storage-access.test.mjs
+(
+  cd firebase
+  export JAVA_HOME="$rules_java" PATH="$rules_java/bin:$PATH"
+  firebase emulators:exec --project demo-syncshot --config emulators.test.json --only firestore,storage 'node --test rules.test.mjs'
+)

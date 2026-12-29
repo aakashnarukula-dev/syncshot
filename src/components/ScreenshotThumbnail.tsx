@@ -3,13 +3,13 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import fallbackDragIcon from "../../src-tauri/icons/32x32.png?inline";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { Check, Copy, Download, ImageOff, Link2, Loader2, Pin, PinOff, Trash2 } from "lucide-react";
+import { Check, ChevronUp, Copy, Crop, Download, ImageOff, Link2, Loader2, Pin, PinOff, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { useSyncStore } from "@/stores/syncStore";
 import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
 import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
-import { computePreloadRange, computeWindowRange, RAIL_THUMB_BUFFER, shouldLoadMore, windowItemTop, windowTotalHeight, type WindowRange } from "@/lib/railWindow";
+import { computePreloadRange, computeWindowRange, RAIL_THUMB_BUFFER, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
 import type { ColumnView } from "@/App";
 
@@ -59,6 +59,24 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   onDragStateChange,
 }: ScreenshotThumbnailProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const shelfRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const shelf = shelfRef.current;
+    if (!shelf) return;
+    // Trackpads scroll horizontally on their own. Also support a vertical
+    // mouse wheel, including line/page deltas on external mice.
+    const scroll = (event: WheelEvent) => {
+      if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      const list = shelf.querySelector<HTMLElement>("[data-thumb-scroll]:not(.hidden)");
+      if (!list || list.scrollWidth <= list.clientWidth) return;
+      event.preventDefault();
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1;
+      list.scrollLeft += event.deltaY * step;
+    };
+    shelf.addEventListener("wheel", scroll, { passive: false });
+    return () => shelf.removeEventListener("wheel", scroll);
+  }, []);
 
   useEffect(() => {
     if (isCollapsed) return;
@@ -110,12 +128,14 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         onPointerDown={event => { if (event.button === 0) { event.preventDefault(); onToggleCollapsed(); } }}
         onClick={event => { if (event.detail === 0) onToggleCollapsed(); }}
         aria-label={isCollapsed ? "Show screenshots" : "Hide screenshots"}
-        className={`bs-edge-pill fixed left-0 top-1/2 z-30 -translate-y-1/2 h-[72px] w-[24px] overflow-hidden flex items-center justify-center border border-l-0 border-border cursor-pointer transition-[background,box-shadow] `}
+        title={isCollapsed ? "Show screenshots" : "Hide screenshots"}
+        className="bs-edge-pill fixed top-0 z-30 flex items-center justify-center cursor-pointer"
       >
-        {isCollapsed ? <MaterialSymbol name="photo_library" className="size-3.5" aria-hidden="true" /> : <MaterialSymbol name="keyboard_arrow_left" className="size-3.5" aria-hidden="true" />}
+        <Crop size={20} aria-hidden="true" />
       </button>
       <div
-        className={`bs-glass-rail relative h-full w-full min-h-0 overflow-hidden select-none flex-row rounded-r-[20px] border border-l-0 border-border ${isCollapsed ? "hidden" : "flex"}`}
+        ref={shelfRef}
+        className={`bs-glass-rail fixed inset-x-0 bottom-0 overflow-hidden select-none ${isCollapsed ? "hidden" : "flex"}`}
         onPointerMove={event => {
           if (event.movementX || event.movementY) onActivity?.();
         }}
@@ -123,9 +143,9 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
         onKeyDownCapture={onActivity}
         onWheelCapture={onActivity}
       >
-        <div className="flex-1 min-w-0 flex flex-col pl-[24px]">
+        <div className="flex-1 min-w-0 flex flex-col">
           {/* Screenshots / Text segmented toggle, pinned above the active list. */}
-          <div className="shrink-0 pt-3 pb-1.5 pr-3 pl-1">
+          <div className="shrink-0 px-3 py-2.5">
             <input
               ref={imageInputRef}
               type="file"
@@ -139,15 +159,18 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
               }}
             />
             <div className="flex h-8 items-center gap-1">
-              <div className="flex h-full min-w-0 flex-1 items-center gap-0.5 rounded-full bg-card p-0.5 ring-1 ring-inset ring-border">
+              <div className="bs-shelf-brand flex-1 items-center gap-2 pl-1 text-sm font-semibold">
+                <Crop size={17} aria-hidden="true" /> SyncShot
+              </div>
+              <div className="flex h-full min-w-0 items-center gap-0.5 rounded-full bg-white/10 p-0.5">
                 <button
                   type="button"
                   onClick={() => onColumnViewChange("screenshots")}
                   aria-pressed={columnView === "screenshots"}
-                  className={`flex h-full grow items-center justify-center gap-1 rounded-full px-1 text-xs leading-none cursor-pointer transition-colors ${
+                  className={`flex h-full grow items-center justify-center gap-1.5 rounded-full px-3 text-xs leading-none cursor-pointer transition-colors ${
                     columnView === "screenshots"
-                      ? "bg-secondary text-secondary-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      ? "bg-white text-neutral-950"
+                      : "text-white/75 hover:bg-white/10 hover:text-white"
                   }`}
                 >
                   <MaterialSymbol name="photo_library" className="size-3.5 shrink-0" aria-hidden="true" />
@@ -157,33 +180,40 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
                   type="button"
                   onClick={() => onColumnViewChange("clipboard")}
                   aria-pressed={columnView === "clipboard"}
-                  className={`flex h-full grow items-center justify-center gap-1 rounded-full px-1 text-xs leading-none cursor-pointer transition-colors ${
+                  className={`flex h-full grow items-center justify-center gap-1.5 rounded-full px-3 text-xs leading-none cursor-pointer transition-colors ${
                     columnView === "clipboard"
-                      ? "bg-secondary text-secondary-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      ? "bg-white text-neutral-950"
+                      : "text-white/75 hover:bg-white/10 hover:text-white"
                   }`}
                 >
                   <MaterialSymbol name="content_paste" className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="whitespace-nowrap leading-none">Text</span>
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onColumnViewChange("screenshots");
-                  imageInputRef.current?.click();
-                }}
-                aria-label="Add image"
-                title="Add image"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-              >
-                <MaterialSymbol name="add_photo_alternate" className="size-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex flex-1 justify-end gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onColumnViewChange("screenshots");
+                    imageInputRef.current?.click();
+                  }}
+                  aria-label="Add image"
+                  title="Add image"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                >
+                  <MaterialSymbol name="add_photo_alternate" className="size-4" aria-hidden="true" />
+                </button>
+                <button type="button" onClick={onToggleCollapsed} title="Collapse SyncShot"
+                  aria-label="Collapse SyncShot"
+                  className="flex size-8 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer">
+                  <ChevronUp size={17} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
 
           {receivingDrop && (
-            <div role="status" className="pointer-events-none absolute inset-2 left-7 z-20 grid place-items-center rounded-xl border-2 border-dashed border-primary bg-card/90 px-3 text-center text-sm font-medium">
+            <div role="status" className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-primary bg-card/90 px-3 text-center text-sm font-medium">
               Drop images to add
             </div>
           )}
@@ -215,29 +245,17 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
 });
 
 // ---------------------------------------------------------------------------
-// Virtualized screenshot list. Tiles are fixed-height 4:3 slots, so the
-// visible index range is pure arithmetic off scrollTop — only ~viewport +
-// overscan tiles exist in the DOM (~16-30) instead of the whole library
-// (~371 tiles / ~4k nodes / 742 IntersectionObservers, whose synchronous
-// full-column mount+layout is what froze every pill click and ballooned the
-// layer tree WindowServer choked on).
-// ---------------------------------------------------------------------------
-
-const LIST_GAP = 20; // matches the old gap-5 flex column (and App's THUMB_GAP)
-const OVERSCAN = 2; // enough to avoid scroll pop-in without decoding a whole cache
-// pl-1 + pr-3 horizontal padding inside the scroll container.
-const LIST_PAD_X = 16;
-// Fallback before first measure: 240px rail − 24px launcher − padding, 4:3.
-const DEFAULT_ITEM_HEIGHT = Math.round(((240 - 24 - LIST_PAD_X) * 3) / 4);
+// Window fixed-width slots along the shelf. Keep just the visible previews
+// and a small overscan buffer mounted, even for a large synced library.
+const LIST_GAP = 12;
+const OVERSCAN = 2;
+const ITEM_WIDTH = 190;
 
 interface VirtualThumbListProps {
   paths: string[];
   /** False while the column is collapsed or the Text view is active — the list
    * is display-hidden (zero layout) but keeps its mounted tiles + state. */
   revealed: boolean;
-  /** The parent's openSignal: bumped after the native window reached its final
-   * geometry, so a cold reveal (mounted while the window was still pill-sized,
-   * clientWidth 0) gets a guaranteed post-resize layout pass. */
   onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
   isReadOnly: (path: string) => boolean;
@@ -264,50 +282,45 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
   const rafRef = useRef(0);
   const preloadSignatureRef = useRef("");
   const [layout, setLayout] = useState<{
-    itemHeight: number;
     visibleStart: number;
     visibleEnd: number;
   } & WindowRange>({
-    itemHeight: DEFAULT_ITEM_HEIGHT,
     start: 0,
     end: 0,
     visibleStart: 0,
     visibleEnd: 0,
   });
 
-  // Re-derive item height + visible range from the live scroll box. Skipped
+  // Compute the visible range from the live horizontal scroll box. Skipped
   // entirely while display-hidden (clientWidth 0) so a hidden-but-mounted
   // column never recomputes to an empty range and drops its tiles.
   const sync = useCallback(() => {
     const el = scrollRef.current;
     if (!el || el.clientWidth === 0) return;
-    const innerWidth = Math.max(0, el.clientWidth - LIST_PAD_X);
-    const itemHeight = Math.max(1, Math.round((innerWidth * 3) / 4));
+
     const range = computeWindowRange(
-      el.scrollTop,
-      el.clientHeight,
+      el.scrollLeft,
+      el.clientWidth,
       paths.length,
-      itemHeight,
+      ITEM_WIDTH,
       LIST_GAP,
       OVERSCAN,
     );
     const visible = computeWindowRange(
-      el.scrollTop,
-      el.clientHeight,
+      el.scrollLeft,
+      el.clientWidth,
       paths.length,
-      itemHeight,
+      ITEM_WIDTH,
       LIST_GAP,
       0,
     );
     setLayout((prev) =>
-      prev.itemHeight === itemHeight &&
       prev.start === range.start &&
       prev.end === range.end &&
       prev.visibleStart === visible.start &&
       prev.visibleEnd === visible.end
         ? prev
         : {
-            itemHeight,
             ...range,
             visibleStart: visible.start,
             visibleEnd: visible.end,
@@ -361,22 +374,22 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
   useEffect(() => {
     const el = scrollRef.current;
     if (!revealed || !el) return;
-    const stride = layout.itemHeight + LIST_GAP;
-    if (shouldLoadMore(el.scrollTop, el.clientHeight, el.scrollHeight, stride)) {
+    const stride = ITEM_WIDTH + LIST_GAP;
+    if (shouldLoadMore(el.scrollLeft, el.clientWidth, el.scrollWidth, stride)) {
       onLoadMore?.();
     }
-  }, [layout.itemHeight, onLoadMore, paths.length, revealed]);
+  }, [onLoadMore, paths.length, revealed]);
 
   const handleScroll = () => {
     onActivity?.();
     const el = scrollRef.current;
-    const stride = layout.itemHeight + LIST_GAP;
+    const stride = ITEM_WIDTH + LIST_GAP;
     if (
       el &&
       shouldLoadMore(
-        el.scrollTop,
-        el.clientHeight,
-        el.scrollHeight,
+        el.scrollLeft,
+        el.clientWidth,
+        el.scrollWidth,
         stride,
         RAIL_THUMB_BUFFER,
       )
@@ -390,7 +403,7 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
     });
   };
 
-  const { itemHeight, start, end } = layout;
+  const { start, end } = layout;
   if (paths.length === 0) {
     return (
       <div className={`flex-1 min-w-0 items-center justify-center px-5 text-center ${revealed ? "flex" : "hidden"}`}>
@@ -407,22 +420,22 @@ function VirtualThumbList({ paths: sourcePaths, revealed, onEdit, onRemove, isRe
       ref={scrollRef}
       data-thumb-scroll
       onScroll={handleScroll}
-      className={`flex-1 min-w-0 overflow-y-auto pt-1 pb-4 pr-3 pl-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] ${
+      className={`flex-1 min-h-0 min-w-0 overflow-x-auto overflow-y-hidden pb-3 px-3 overscroll-x-contain [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] ${
         revealed ? "block" : "hidden"
       }`}
       style={{ background: "transparent" }}
     >
       <div
-        className="relative w-full"
-        style={{ height: windowTotalHeight(paths.length, itemHeight, LIST_GAP) }}
+        className="relative h-full mx-auto"
+        style={{ width: windowTotalWidth(paths.length, ITEM_WIDTH, LIST_GAP) }}
       >
         {paths.slice(start, end).map((path, offset) => {
           const index = start + offset;
           return (
             <div
               key={stagingById.get(cloudScreenshotId(path) ?? "") ?? path}
-              className="absolute inset-x-0"
-              style={{ top: windowItemTop(index, itemHeight, LIST_GAP), height: itemHeight }}
+              className="absolute inset-y-0"
+              style={{ left: windowItemOffset(index, ITEM_WIDTH, LIST_GAP), width: ITEM_WIDTH }}
             >
               <ThumbnailItem path={path} warmDrag={revealed && index >= layout.visibleStart && index < layout.visibleEnd} onEdit={onEdit} onRemove={onRemove} readOnly={isReadOnly(path)} onDragStateChange={onDragStateChange} />
             </div>
@@ -1081,7 +1094,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       const { setScreenshotPinned } = await import("@/lib/sync/screenshots");
       if (useSyncStore.getState().uid !== uid) return;
       const saving = setScreenshotPinned(uid, pinId, !pinned);
-      if (!pinned) list?.scrollTo({ top: 0 });
+      if (!pinned) list?.scrollTo({ left: 0 });
       await saving;
     } catch {
       toast.error("Couldn't update pin");
@@ -1092,7 +1105,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
   return (
     <div
-      className={`group relative h-full w-full overflow-visible transition-all duration-200 ease-in ${
+      data-rail-thumbnail
+      className={`relative h-full w-full overflow-visible transition-all duration-200 ease-in ${
         isExiting && !pinned ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
       }`}
     >
@@ -1190,7 +1204,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           //     Tauri's asset protocol supplies CORS headers.
           crossOrigin={/^(blob:|data:|https?:\/\/)/i.test(src) ? undefined : "anonymous"}
           decoding="async"
-          className={`relative block h-full w-full object-cover select-none rounded-md ${
+          className={`relative block h-full w-full object-contain bg-white/10 select-none rounded-lg ${
             src.startsWith("data:") ? "opacity-100" : ready ? "opacity-100 transition-opacity duration-200" : "opacity-0"
           }`}
           // WebKit's HTML drag negotiation can consume the first gesture in
@@ -1269,7 +1283,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           aria-pressed={pinned}
           aria-label={pinned ? "Unpin screenshot" : "Pin screenshot"}
           title={pinned ? "Unpin screenshot" : "Pin screenshot"}
-          className={`absolute top-1.5 left-1.5 z-10 flex size-6 items-center justify-center rounded-full bg-neutral-900/80 text-white shadow-md transition-opacity hover:bg-blue-600/90 focus-visible:opacity-100 disabled:cursor-wait ${pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+          className={`absolute top-1.5 left-1.5 z-10 flex size-6 items-center justify-center rounded-full bg-neutral-900/80 text-white shadow-md transition-opacity hover:bg-blue-600/90 focus-visible:opacity-100 disabled:cursor-wait ${pinned ? "opacity-100" : "opacity-0 rail-action"}`}
         >
           {pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
         </button>
@@ -1285,7 +1299,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           onPointerDown={(e) => e.stopPropagation()}
           aria-label="Delete"
           title="Delete"
-          className={`absolute top-1.5 ${pinId ? "left-8" : "left-1.5"} size-6 rounded-full bg-neutral-900/80 hover:bg-red-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity`}
+          className={`absolute top-1.5 ${pinId ? "left-8" : "left-1.5"} size-6 rounded-full bg-neutral-900/80 hover:bg-red-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 rail-action focus-visible:opacity-100 transition-opacity`}
         >
           <Trash2 className="size-3" aria-hidden="true" />
         </button>
@@ -1300,7 +1314,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         onPointerDown={(e) => e.stopPropagation()}
         aria-label="Copy image"
         title="Copy image"
-        className="absolute top-1.5 right-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-blue-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+        className="absolute top-1.5 right-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-blue-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer opacity-0 rail-action focus-visible:opacity-100 transition-opacity"
       >
         {isCopied ? (
           <Check className="size-3" aria-hidden="true" />
@@ -1320,7 +1334,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           disabled={isSharing}
           aria-label="Copy share link"
           title="Copy share link"
-          className="absolute bottom-1.5 left-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-blue-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer disabled:cursor-wait opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+          className="absolute bottom-1.5 left-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-blue-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer disabled:cursor-wait opacity-0 rail-action focus-visible:opacity-100 transition-opacity"
         >
           {isSharing ? (
             <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -1341,7 +1355,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           disabled={isDownloading}
           aria-label="Download image"
           title="Download image"
-          className="absolute bottom-1.5 right-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-emerald-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer disabled:cursor-wait opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+          className="absolute bottom-1.5 right-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-emerald-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer disabled:cursor-wait opacity-0 rail-action focus-visible:opacity-100 transition-opacity"
         >
           {isDownloading ? (
             <Loader2 className="size-3 animate-spin" aria-hidden="true" />
