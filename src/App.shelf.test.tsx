@@ -1,7 +1,8 @@
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useSyncStore } from "@/stores/syncStore";
 import App from "./App";
 
 const { shelf, open } = vi.hoisted(() => ({ shelf: vi.fn(), open: vi.fn() }));
@@ -19,6 +20,7 @@ const frame = { width: 40, height: 38, reveal: false };
 const row = () => shelf.mock.lastCall![0];
 
 beforeEach(async () => {
+  useSyncStore.getState().reset();
   vi.useFakeTimers();
   Object.assign(getCurrentWindow(), {
     onDragDropEvent: async () => () => {},
@@ -35,7 +37,9 @@ beforeEach(async () => {
   vi.mocked(invoke).mockClear();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  cleanup();
+  await vi.dynamicImportSettled();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -55,6 +59,19 @@ it("leaves the row available for retry if opening the preview fails", async () =
   await act(async () => row().onEdit("/Desktop/fixture.png"));
   expect(open).toHaveBeenCalledOnce();
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("honors the action deadline when deleting the final screenshot", async () => {
+  row().onScreenshotAction();
+  await advance(220); // The delete animation removes the item before the row closes.
+  await act(async () => row().onRemove("/tmp/syncshot-fixture.png"));
+  expect(invoke).toHaveBeenCalledWith("delete_file", { path: "/tmp/syncshot-fixture.png" });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", { ...frame, reveal: true });
+  await act(async () => { hover("outside"); });
+  await advance(1779);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
 it("checks for hover and closes after two seconds of inactivity", async () => {

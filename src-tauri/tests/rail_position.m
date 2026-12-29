@@ -5,6 +5,13 @@
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Use distinct screen identities so this can run on a single-display Mac.
+        NSScreen *source = (NSScreen *)[NSObject new];
+        NSScreen *destination = (NSScreen *)[NSObject new];
+        assert(railPlacementScreen(source, destination, YES) == source);
+        assert(railPlacementScreen(source, destination, NO) == destination);
+        assert(railPlacementScreen(nil, destination, YES) == destination);
+        assert(railPlacementScreen(source, nil, YES) == source);
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 40, 38)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         WKWebView *view = [[WKWebView alloc] initWithFrame:window.contentView.bounds

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { startDragMock, prepareDragMock, releaseDragMock } = vi.hoisted(() => ({
   startDragMock: vi.fn().mockResolvedValue(undefined),
@@ -203,6 +203,10 @@ describe("ScreenshotThumbnail shelf", () => {
 });
 
 describe("ThumbnailItem", () => {
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -417,6 +421,55 @@ describe("ThumbnailItem", () => {
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(releaseDragMock).toHaveBeenCalledWith(source);
     view.unmount();
+  });
+
+  it("waits for the file drag callback after its tile leaves the list", async () => {
+    const onDragStateChange = vi.fn();
+    const view = render(<ThumbnailItem path="/tmp/syncshot-fixture.png" onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+    await waitFor(() => expect(startDragMock).toHaveBeenCalledTimes(1));
+    view.unmount();
+    expect(onDragStateChange.mock.calls).toEqual([[true]]);
+    startDragMock.mock.calls[0][1]({ result: "Dropped", cursorPos: { x: 2600, y: -100 } });
+    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("ends a file drag when native button-up is observed without a drop callback", async () => {
+    vi.useFakeTimers();
+    const onDragStateChange = vi.fn();
+    const buttonStates = [true, false];
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "primary_mouse_button_down" ? buttonStates.shift() : undefined,
+    );
+    const view = render(<ThumbnailItem path="/tmp/syncshot-fixture.png" onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    await act(async () => {
+      fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+      await vi.dynamicImportSettled();
+    });
+    expect(startDragMock).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(onDragStateChange.mock.calls).toEqual([[true]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+    view.unmount();
+  });
+
+  it("waits for the promised image drop after its tile leaves the list", async () => {
+    prepareDragMock.mockReturnValueOnce(new Promise(() => {}));
+    const onDragStateChange = vi.fn();
+    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag",
+      expect.objectContaining({ onEnd: expect.anything() })));
+    const options = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_promised_drag")?.[1] as
+      { onEnd: { onmessage: (dropped: boolean) => void } };
+    view.unmount();
+    expect(onDragStateChange.mock.calls).toEqual([[true]]);
+    options.onEnd.onmessage(true);
+    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
   });
 
   it("uses the native cloud drag when preparing a local copy fails first", async () => {

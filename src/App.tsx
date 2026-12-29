@@ -1304,7 +1304,7 @@ function MainApp() {
     const stagingPath = importScreenshotPath();
     cacheThumbBlob(stagingPath, file);
     updateThumbs((prev) => [stagingPath, ...prev.filter((path) => path !== stagingPath)]);
-    recordRailActivity();
+    keepRailOpenAfterAction();
 
     const upload = Promise.all([
       import("@/lib/sync/screenshots"),
@@ -1327,7 +1327,7 @@ function MainApp() {
     });
     uploadsRef.current.set(stagingPath, upload);
     return upload.finally(() => uploadsRef.current.delete(stagingPath));
-  }, [openPairing, recordRailActivity, updateThumbs]);
+  }, [keepRailOpenAfterAction, openPairing, updateThumbs]);
 
   const addDroppedImages = useCallback(async (paths: string[]) => {
     const owner = useSyncStore.getState().uid;
@@ -1460,7 +1460,7 @@ function MainApp() {
       return;
     }
     pendingRemovalPathsRef.current.add(path);
-    const remaining = updateThumbs((prev) => prev.filter((p) => p !== path));
+    updateThumbs((prev) => prev.filter((p) => p !== path));
     // Free (and revoke) the deleted shot's cached thumbnail blob URL.
     dropThumb(path);
     // Propagate the delete to Firebase so the doc + Storage blobs are removed
@@ -1493,16 +1493,6 @@ function MainApp() {
       dropThumb(path);
     };
     void remove();
-    if (remaining.length === 0) {
-      // Keep the launcher available after the last item is deleted rather than
-      // leaving the user with an invisible app surface.
-      railActionHold.current = false;
-      isCollapsedRef.current = true;
-      setIsCollapsed(true);
-      setMode("thumbnail");
-
-      try { await showCollapsedThumbnail(); } catch {}
-    }
   }, [mergeThumbPages, saveDir, updateThumbs]);
 
   const isReadOnlyScreenshot = useCallback(

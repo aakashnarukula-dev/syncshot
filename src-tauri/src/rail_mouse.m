@@ -10,6 +10,12 @@ static NSScreen *railScreenAtPoint(NSPoint point) {
     return nil;
 }
 
+static NSScreen *railPlacementScreen(NSScreen *windowScreen, NSScreen *pointerScreen, BOOL anchored) {
+    // An open shelf belongs to its launcher display until the close finishes.
+    // The collapsed launcher can then follow the cursor to another display.
+    return (anchored ? windowScreen ?: pointerScreen : pointerScreen ?: windowScreen) ?: NSScreen.mainScreen;
+}
+
 // Coordinates are AppKit points. Keep the launcher in the same screen
 // position when the single capture-excluded window grows around it.
 static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea) {
@@ -359,8 +365,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         NSPointInRect(pointer, self.launcher)) [self refreshCursor];
     if (window.attachedSheet || NSEvent.pressedMouseButtons || self.preferredHeight <= 0) return;
     NSRect frame = window.frame;
-    NSScreen *screen = NSPointInRect(pointer, frame) ? window.screen : railScreenAtPoint(pointer);
-    screen = screen ?: window.screen;
+    NSScreen *screen = railPlacementScreen(window.screen, railScreenAtPoint(pointer), self.preferredWidth > 40);
     if (!screen) return;
     NSRect launcher = launcherForScreen(screen);
     NSRect target = shelfFrame(screen.visibleFrame, launcher, self.preferredWidth, self.preferredHeight);
@@ -438,11 +443,11 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     WKWebView *view = (__bridge WKWebView *)rawView;
     NSWindow *window = view.window;
     if (!window) return false;
-    NSScreen *screen = railScreenAtPoint(NSEvent.mouseLocation) ?: window.screen ?: NSScreen.mainScreen;
-    if (!screen) return false;
-
     SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
     if (!mouse) return false;
+    BOOL anchored = window.isVisible && (!reveal || mouse.preferredWidth > 40);
+    NSScreen *screen = railPlacementScreen(window.screen, railScreenAtPoint(NSEvent.mouseLocation), anchored);
+    if (!screen) return false;
     BOOL closing = width <= 40;
     BOOL animate = window.isVisible && view != window.contentView &&
                    !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;

@@ -623,7 +623,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const dragWarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragActiveRef = useRef(false);
-  const finishDragRef = useRef<(() => void) | null>(null);
   // Ends a drag that is still waiting for its file when the button is released,
   // so the very next press starts a new drag instead of being ignored.
   const abandonPendingDragRef = useRef<(() => void) | null>(null);
@@ -697,7 +696,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     window.addEventListener("pointercancel", onPointerUp, true);
     return () => {
       mountedRef.current = false;
-      finishDragRef.current?.();
+      // Once AppKit starts a drag, its completion outlives this virtual tile.
+      abandonPendingDragRef.current?.();
       pointerHeldRef.current = false;
       releaseDragPointer();
       window.removeEventListener("pointerup", onPointerUp, true);
@@ -889,7 +889,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
     let started = false;
     let finished = false;
-    let watchdog: ReturnType<typeof setTimeout> | null = null;
+    let releaseCheck: ReturnType<typeof setTimeout> | undefined;
     const pendingHint = setTimeout(() => {
       if (!started && !finished && mountedRef.current) setDragPending(true);
     }, 120);
@@ -901,15 +901,24 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       if (finished) return;
       finished = true;
       clearPendingHint();
-      if (watchdog) clearTimeout(watchdog);
-      finishDragRef.current = null;
+      clearTimeout(releaseCheck);
       if (abandonPendingDragRef.current === finish) abandonPendingDragRef.current = null;
       dragActiveRef.current = false;
       pointerHeldRef.current = false;
       releaseDragPointer();
       onDragStateChange?.(false);
     };
-    finishDragRef.current = finish;
+    const watchRelease = (onReleased: () => void) => {
+      if (finished) return;
+      releaseCheck = setTimeout(async () => {
+        const held = await invoke<boolean>("primary_mouse_button_down").catch(() => undefined);
+        if (finished) return;
+        // AppKit usually reports the drop directly. The button state also
+        // covers a lost callback or a drop that never sends WebKit pointerup.
+        if (held === false) onReleased();
+        else watchRelease(onReleased);
+      }, 250);
+    };
     abandonPendingDragRef.current = finish;
     void (async () => {
       try {
@@ -957,31 +966,31 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           };
           try {
             await invoke("start_promised_drag", { url: prepared.url, name: prepared.name, onEnd: channel });
-            if (!finished) watchdog = setTimeout(finish, 300_000);
+            watchRelease(finish);
           } catch (error) { finish(); throw error; }
           return;
         }
         dragPreparationRef.current = null;
         const { source } = prepared;
+        const finishFileDrag = (allowReceiverTime: boolean) => {
+          if (finished) return;
+          // Even without a result callback, a receiving app may need time
+          // to read the staged file after the button is released.
+          setTimeout(() => {
+            void import("@/lib/sync/screenshots").then(({ releaseScreenshotDragSource }) =>
+              releaseScreenshotDragSource(source),
+            );
+          }, allowReceiverTime ? 120_000 : 0);
+          finish();
+        };
         try {
           await startDrag({ item: [source.path], icon: iconForDrag(dragImageRef.current) }, ({ result }) => {
             dragDiagnostic(`result ${result === "Dropped" ? "dropped" : "cancelled"}`);
-            // Target apps may read file after macOS reports drop. Keep cloud
-            // copy briefly after success; cancellation needs no grace period.
-            const delay = result === "Dropped" ? 120_000 : 0;
-            setTimeout(() => {
-              void import("@/lib/sync/screenshots").then(({ releaseScreenshotDragSource }) =>
-                releaseScreenshotDragSource(source),
-              );
-            }, delay);
-            finish();
+            finishFileDrag(result === "Dropped");
           });
-          // A missed native completion callback must not pin the rail open.
-          if (!finished) watchdog = setTimeout(finish, 300_000);
+          watchRelease(() => finishFileDrag(true));
         } catch (error) {
-          const { releaseScreenshotDragSource } = await import("@/lib/sync/screenshots");
-          await releaseScreenshotDragSource(source);
-          finish();
+          finishFileDrag(false);
           throw error;
         }
       } catch (error) {
