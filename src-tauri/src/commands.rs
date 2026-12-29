@@ -2294,6 +2294,8 @@ fn native_capture_fullscreen_blocking(
                 window_to_exclude: u32,
                 path: *const std::ffi::c_char,
                 pixels_ready_ms: *mut u64,
+                filter_ms: *mut u64,
+                used_local: *mut bool,
                 context: *mut std::ffi::c_void,
                 receive: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
             ) -> bool;
@@ -2308,12 +2310,16 @@ fn native_capture_fullscreen_blocking(
             let staging = screenshot_path.with_extension("part");
             if let Ok(native_path) = std::ffi::CString::new(staging.as_os_str().as_bytes()) {
                 let mut pixels_ready_ms = 0;
+                let mut filter_ms = 0;
+                let mut used_local = false;
                 if unsafe {
                     syncshot_capture_display_png(
                         display,
                         window_number,
                         native_path.as_ptr(),
                         &mut pixels_ready_ms,
+                        &mut filter_ms,
+                        &mut used_local,
                         std::ptr::from_mut(preview).cast(),
                         receive_preview,
                     )
@@ -2323,9 +2329,11 @@ fn native_capture_fullscreen_blocking(
                         return Err(format!("Could not save screenshot: {error}"));
                     }
                     capture_diagnostic(&format!(
-                        "fullscreen screencapturekit pixels-ms={} file-ready-ms={}",
+                        "fullscreen screencapturekit pixels-ms={} file-ready-ms={} filter-ms={} lookup={}",
                         pixels_ready_ms,
                         start.elapsed().as_millis(),
+                        filter_ms,
+                        if used_local { "own" } else { "all" },
                     ));
                     return Ok(path_str);
                 }

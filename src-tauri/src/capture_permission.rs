@@ -96,7 +96,15 @@ pub fn request() -> Result<bool, String> {
         match child.try_wait() {
             Ok(Some(status)) => return permission_result(status.code()),
             Ok(None) if started.elapsed() < Duration::from_secs(120) => {
-                std::thread::sleep(Duration::from_millis(25));
+                // Already-granted helpers generally exit in the first few
+                // milliseconds. Avoid rounding a fast exit up to 25 ms. Back
+                // off promptly while a real permission dialog is on screen.
+                let interval = if started.elapsed() < Duration::from_millis(50) {
+                    2
+                } else {
+                    25
+                };
+                std::thread::sleep(Duration::from_millis(interval));
             }
             result => {
                 let _ = child.kill();

@@ -19,6 +19,9 @@ for test in rail_position rail_hover rail_render; do
   xcrun clang -O2 -fobjc-arc -framework AppKit -framework WebKit -framework QuartzCore -framework Metal "src-tauri/tests/$test.m" -o "$tmp/$test"
   "$tmp/$test" dist/assets/*.css
 done
+xcrun clang -O2 -fobjc-arc -framework AppKit -framework ScreenCaptureKit -framework ImageIO \
+  src-tauri/tests/fullscreen_lookup.m -o "$tmp/fullscreen_lookup"
+"$tmp/fullscreen_lookup"
 pnpm tauri build --bundles app --target aarch64-apple-darwin -- --locked
 python3 -B -m unittest discover -s scripts/tests -v
 python3 -B -m unittest discover -s android/tests -v

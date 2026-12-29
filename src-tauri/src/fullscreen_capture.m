@@ -24,6 +24,17 @@ static bool writeFastPNG(CGImageRef image, const char *path) {
     return saved;
 }
 
+static CGImageRef scaledPreview(CGImageRef image, size_t w, size_t h, CGColorSpaceRef color) CF_RETURNS_RETAINED {
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, w, h, 8, 0, color,
+        (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    if (!bitmap) return NULL;
+    CGContextSetInterpolationQuality(bitmap, kCGInterpolationLow);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, w, h), image);
+    CGImageRef scaled = CGBitmapContextCreateImage(bitmap);
+    CGContextRelease(bitmap);
+    return scaled;
+}
+
 // Create the rail preview while the display pixels are resident. Returning a
 // small JPEG avoids a second full-resolution PNG read and decode in WebKit.
 static void makePreview(CGImageRef image, void *context,
@@ -33,15 +44,23 @@ static void makePreview(CGImageRef image, void *context,
     double scale = MIN(1.0, 512.0 / MAX(w, h));
     w = MAX(1, lround(w * scale));
     h = MAX(1, lround(h * scale));
-    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef bitmap = CGBitmapContextCreate(NULL, w, h, 8, 0, color,
-        (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-    CGColorSpaceRelease(color);
-    if (!bitmap) return;
-    CGContextSetInterpolationQuality(bitmap, kCGInterpolationLow);
-    CGContextDrawImage(bitmap, CGRectMake(0, 0, w, h), image);
-    CGImageRef small = CGBitmapContextCreateImage(bitmap);
-    CGContextRelease(bitmap);
+    // Converting directly into a small sRGB bitmap can make Core Graphics
+    // allocate a full-resolution color-converted copy. Resize RGB pixels
+    // in their original space and color-manage just the thumbnail.
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!srgb) return;
+    CGColorSpaceRef source = CGImageGetColorSpace(image);
+    CGImageRef small = NULL;
+    if (source && CGColorSpaceGetModel(source) == kCGColorSpaceModelRGB &&
+        !CFEqual(source, srgb) && CGColorSpaceSupportsOutput(source)) {
+        CGImageRef scaled = scaledPreview(image, w, h, source);
+        if (scaled) {
+            small = scaledPreview(scaled, w, h, srgb);
+            CGImageRelease(scaled);
+        }
+    }
+    if (!small) small = scaledPreview(image, w, h, srgb);
+    CGColorSpaceRelease(srgb);
     if (!small) return;
     NSMutableData *bytes = [NSMutableData data];
     CGImageDestinationRef dest = CGImageDestinationCreateWithData(
@@ -55,65 +74,98 @@ static void makePreview(CGImageRef image, void *context,
     CGImageRelease(small);
 }
 
-// Called only on the capture blocking pool. No capture stream stays alive.
-bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, const char *path, uint64_t *pixelsReadyMs,
+// The only inputs needed to exclude our rail are a display and our own
+// window. Never substitute another display or an unfiltered screenshot.
+API_AVAILABLE(macos(14.0))
+static SCContentFilter *railFilter(SCShareableContent *content, uint32_t displayID, uint32_t windowID) {
+    if (!displayID || !windowID) return nil;
+    SCDisplay *display = nil;
+    for (SCDisplay *candidate in content.displays) {
+        if (candidate.displayID == displayID) {
+            display = candidate;
+            break;
+        }
+    }
+    if (!display) return nil;
+    for (SCWindow *window in content.windows) {
+        if (window.windowID == windowID) {
+            return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[window]];
+        }
+    }
+    return nil;
+}
+
+// Run on the blocking capture worker. Only metadata is queried here. A
+// suspended lookup cannot initiate a second, late screenshot after timeout.
+API_AVAILABLE(macos(14.0))
+static SCContentFilter *lookupRailFilter(uint32_t displayID, uint32_t windowID,
+                                          BOOL local, dispatch_time_t deadline) {
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    __block SCContentFilter *filter = nil;
+    void (^receive)(SCShareableContent *, NSError *) = ^(SCShareableContent *content, NSError *error) {
+        if (!error) filter = railFilter(content, displayID, windowID);
+        dispatch_semaphore_signal(ready);
+    };
+    if (local) {
+        if (@available(macOS 14.4, *)) {
+            [SCShareableContent getCurrentProcessShareableContentWithCompletionHandler:receive];
+        } else return nil;
+    } else {
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+            completionHandler:receive];
+    }
+    if (dispatch_semaphore_wait(ready, deadline)) return nil;
+    return filter;
+}
+
+API_AVAILABLE(macos(14.0))
+static CGImageRef captureWithFilter(SCContentFilter *filter, dispatch_time_t deadline) CF_RETURNS_RETAINED {
+    if (!filter) return NULL;
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config.width = (size_t)round(filter.contentRect.size.width * filter.pointPixelScale);
+    config.height = (size_t)round(filter.contentRect.size.height * filter.pointPixelScale);
+    if (!config.width || !config.height) return NULL;
+    config.showsCursor = NO;
+    __block id image = nil;
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    [SCScreenshotManager captureImageWithFilter:filter configuration:config
+        completionHandler:^(CGImageRef captured, NSError *error) {
+            if (!error && captured) image = (__bridge id)captured;
+            dispatch_semaphore_signal(finished);
+        }];
+    if (dispatch_semaphore_wait(finished, deadline) || !image) return NULL;
+    return CGImageRetain((__bridge CGImageRef)image);
+}
+
+// No prewarming, retained filter, or ongoing screen stream. The usual
+// permission checks run before this entry point, and ScreenCaptureKit still
+// authorizes the actual full-display capture independently.
+bool syncshot_capture_display_png(uint32_t displayID, uint32_t windowToExclude, const char *path,
+                                  uint64_t *pixelsReadyMs, uint64_t *filterMs, bool *usedLocal,
                                   void *context, void (*receive)(void *, const uint8_t *, size_t)) {
     if (@available(macOS 14.0, *)) {
         @autoreleasepool {
             double start = NSProcessInfo.processInfo.systemUptime;
-            __block id image = nil;
-            dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                onScreenWindowsOnly:YES
-                completionHandler:^(SCShareableContent *content, NSError *error) {
-                    SCDisplay *display = nil;
-                    for (SCDisplay *candidate in content.displays) {
-                        if (candidate.displayID == displayID) {
-                            display = candidate;
-                            break;
-                        }
-                    }
-                    if (error || !display) {
-                        dispatch_semaphore_signal(finished);
-                        return;
-                    }
-
-                    NSArray<SCWindow *> *excluded = @[];
-                    if (windowToExclude != 0) {
-                        for (SCWindow *window in content.windows) {
-                            if (window.windowID == windowToExclude) {
-                                excluded = @[window];
-                                break;
-                            }
-                        }
-                        // Never silently capture our own rail when the window
-                        // list races a display or space transition. Let Rust
-                        // use its hide-and-capture fallback.
-                        if (!excluded.count) {
-                            dispatch_semaphore_signal(finished);
-                            return;
-                        }
-                    }
-                    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                                       excludingWindows:excluded];
-                    SCStreamConfiguration *config = [SCStreamConfiguration new];
-                    config.width = (size_t)round(filter.contentRect.size.width * filter.pointPixelScale);
-                    config.height = (size_t)round(filter.contentRect.size.height * filter.pointPixelScale);
-                    config.showsCursor = NO;
-                    [SCScreenshotManager captureImageWithFilter:filter configuration:config
-                        completionHandler:^(CGImageRef captured, NSError *captureError) {
-                            if (!captureError && captured) image = (__bridge id)captured;
-                            dispatch_semaphore_signal(finished);
-                        }];
-                }];
-
-            if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))
-                || !image) return false;
-
+            dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC);
+            __attribute__((objc_precise_lifetime)) id image = nil;
+            // Some systems omit the target from the redacted list. Keep
+            // the original authorized lookup and the same total timeout.
+            for (int pass = 0; pass < 2 && !image; ++pass) {
+                if (NSProcessInfo.processInfo.systemUptime - start >= 2) break;
+                @autoreleasepool {
+                    SCContentFilter *filter = lookupRailFilter(displayID, windowToExclude, pass == 0, deadline);
+                    if (!filter) continue;
+                    if (NSProcessInfo.processInfo.systemUptime - start >= 2) break;
+                    *filterMs = (uint64_t)((NSProcessInfo.processInfo.systemUptime - start) * 1000);
+                    *usedLocal = pass == 0;
+                    image = CFBridgingRelease(captureWithFilter(filter, deadline));
+                }
+            }
+            if (!image) return false;
             *pixelsReadyMs = (uint64_t)((NSProcessInfo.processInfo.systemUptime - start) * 1000);
             CGImageRef screenshot = (__bridge CGImageRef)image;
-            // Never pass borrowed Rust pointers to asynchronous completion blocks.
-            makePreview(screenshot, context, receive);
+            // Release JPEG scratch objects before allocating the PNG bitmap.
+            @autoreleasepool { makePreview(screenshot, context, receive); }
             if (writeFastPNG(screenshot, path)) return true;
 
             // Keep ImageIO as a fallback for unsupported bitmap layouts.
