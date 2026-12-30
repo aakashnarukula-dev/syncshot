@@ -11,11 +11,12 @@ const { startDragMock, prepareDragMock, releaseDragMock } = vi.hoisted(() => ({
 
 vi.mock("@/lib/thumbCache", () => ({
   dropThumb: vi.fn(),
-  requestRemoteThumbUrl: vi.fn(() => ({ promise: Promise.resolve(null), release: vi.fn() })),
+  requestRemoteThumbUrl: vi.fn(() => ({ promise: Promise.resolve(null), release: vi.fn(), prioritize: vi.fn() })),
   getCachedThumbUrl: vi.fn(() => "data:image/png;base64,iVBORw0KGgo="),
   requestThumbUrl: vi.fn(() => ({
     promise: Promise.resolve(null),
     release: vi.fn(),
+    prioritize: vi.fn(),
   })),
 }));
 
@@ -28,12 +29,14 @@ const { copyScreenshotToClipboard, downloadScreenshotToDownloads } = vi.hoisted(
   downloadScreenshotToDownloads: vi.fn().mockResolvedValue("/Users/test/Downloads/shot.png"),
 }));
 vi.mock("@/lib/sync/screenshots", () => ({
-  preloadScreenshotPaths: vi.fn(),
+  findDocForCachePath: vi.fn(() => null),
   copyScreenshotToClipboard,
   setScreenshotPinned: vi.fn().mockResolvedValue(undefined),
   shareScreenshotLink: vi.fn().mockResolvedValue("https://example.test/shot"),
   downloadScreenshotToDownloads,
   prepareScreenshotDragSource: prepareDragMock,
+  receivedCacheName: () => "older.png",
+  resolveScreenshotFullImageUrl: (item: { fullUrl: string }) => Promise.resolve(item.fullUrl),
   releaseScreenshotDragSource: releaseDragMock,
 }));
 
@@ -44,6 +47,7 @@ import { ScreenshotThumbnail, ThumbnailItem } from "./ScreenshotThumbnail";
 import { cloudScreenshotPath } from "@/lib/sync/order";
 import { useSyncStore } from "@/stores/syncStore";
 import type { ScreenshotDoc } from "@/lib/sync/types";
+import { prepareScreenshotDragSource } from "@/lib/sync/screenshots";
 
 const columnProps = {
   paths: [] as string[],
@@ -58,6 +62,7 @@ const columnProps = {
 };
 
 describe("ScreenshotThumbnail shelf", () => {
+  beforeEach(() => expect(prepareScreenshotDragSource).toBe(prepareDragMock));
   afterEach(async () => {
     // A measured viewport starts lazy preloads. Drain them before the next
     // test changes the drag mocks or the screenshot store.
@@ -155,59 +160,47 @@ describe("ScreenshotThumbnail shelf", () => {
     expect(scroller.scrollLeft).toBe(810);
   });
 
-  it("keeps the current row visible until history has both pixels and first-drag files", async () => {
-    const dragSources = await import("@/lib/sync/screenshots");
-    expect(dragSources.prepareScreenshotDragSource).toBe(prepareDragMock);
+  it("scrolls forward and back while older thumbnail requests never settle", async () => {
+    const { getCachedThumbUrl, requestRemoteThumbUrl } = await import("@/lib/thumbCache");
+    const old = Array.from({ length: 10_000 }, (_, i) => ({
+      id: `old-${i}`, sha256: "v1", status: "full", fullPath: "original.png",
+      thumbUrl: `https://storage.googleapis.com/thumb-${i}.webp`,
+    } as ScreenshotDoc));
+    const paths = old.map(item => cloudScreenshotPath(item.id, item.sha256));
     const previous = useSyncStore.getState().screenshots;
-    const item = { id: "older", sha256: "v1", status: "full", fullPath: "original.png" } as ScreenshotDoc;
-    const oldPath = cloudScreenshotPath(item.id, item.sha256);
-    const paths = [...Array.from({ length: 12 }, (_, i) => `/managed/shot-${i}.png`), oldPath];
-    const original = { path: "/tmp/syncshot-cloud-warm.png", temporary: true };
-    let finishPreparation!: (source: typeof original) => void;
-    const pending = new Promise<typeof original>(resolve => { finishPreparation = resolve; });
-    prepareDragMock.mockImplementation(path => path === oldPath ? pending : Promise.resolve({ path, temporary: false }));
-    const invokeMock = vi.mocked(invoke);
-    invokeMock.mockClear().mockImplementation(async command =>
-      command === "staged_drag_press" ? 23 :
-        command === "prepare_local_drag_image" ? "/tmp/syncshot-drag-lease.png" :
-          command === "start_staged_drag" ? true : undefined);
-    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
-    useSyncStore.setState({ screenshots: [item] });
+    vi.mocked(getCachedThumbUrl).mockReturnValue(null);
+    const release = vi.fn();
+    const prioritize = vi.fn();
+    vi.mocked(requestRemoteThumbUrl).mockImplementation(() => ({
+      promise: new Promise(() => {}), release, prioritize,
+    }));
+    prepareDragMock.mockClear();
+    useSyncStore.setState({ screenshots: old });
     const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} />);
     try {
       const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
-      Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 2626 } });
+      Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 2_020_000 } });
       fireEvent.resize(window);
-      fireEvent.wheel(scroller, { deltaX: 2200 });
+      fireEvent.wheel(scroller, { deltaX: 1_200_000 });
+      fireEvent.scroll(scroller);
+      expect(scroller.scrollLeft).toBe(1_200_000);
+      expect(view.container.querySelectorAll("[data-rail-thumbnail]").length).toBeLessThanOrEqual(10);
+      expect(release).toHaveBeenCalled();
+      fireEvent.wheel(scroller, { deltaX: -700 });
+      fireEvent.scroll(scroller);
+      expect(scroller.scrollLeft).toBe(1_199_300);
+      fireEvent.wheel(scroller, { deltaX: -1_300_000 });
+      fireEvent.scroll(scroller);
       expect(scroller.scrollLeft).toBe(0);
-      expect(view.getByText("Loading screenshot history…")).toBeInTheDocument();
-      const last = scroller.querySelector<HTMLElement>(".absolute[style*='2424px']")!;
-      expect(last).toBeTruthy();
-      fireEvent.load(last.querySelector("img")!);
-      await waitFor(() => expect(prepareDragMock).toHaveBeenCalledWith(oldPath));
-      expect(scroller.scrollLeft).toBe(0);
-      await act(async () => { finishPreparation(original); });
-      expect(scroller.scrollLeft).toBeGreaterThan(2000);
       expect(view.queryByText("Loading screenshot history…")).toBeNull();
-      await act(async () => {
-        fireEvent(last.querySelector("[data-rail-image]")!, new Event("syncshot-start-drag"));
-        await vi.dynamicImportSettled();
-      });
-      expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
-        path: "/tmp/syncshot-drag-lease.png", expectedPress: 23,
-      }));
-      expect(prepareDragMock.mock.calls.filter(([path]) => path === oldPath)).toHaveLength(1);
-      const drag = invokeMock.mock.calls.find(([command]) => command === "start_staged_drag")?.[1] as
-        { onEnd: { onmessage: (dropped: boolean) => void } };
-      drag.onEnd.onmessage(true);
-      expect(releaseDragMock).not.toHaveBeenCalledWith(original);
+      expect(prepareDragMock).not.toHaveBeenCalled();
     } finally {
       view.unmount();
-      finishPreparation(original);
       useSyncStore.setState({ screenshots: previous });
-      prepareDragMock.mockReset().mockImplementation(path => Promise.resolve({ path, temporary: false }));
-      invokeMock.mockReset().mockResolvedValue(undefined);
-      platform.mockRestore();
+      vi.mocked(getCachedThumbUrl).mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+      vi.mocked(requestRemoteThumbUrl).mockImplementation(() => ({
+        promise: Promise.resolve(null), release: vi.fn(), prioritize: vi.fn(),
+      }));
     }
   });
 
@@ -284,7 +277,7 @@ describe("ThumbnailItem", () => {
     releaseDragMock.mockClear();
   });
 
-  it("falls back to the versioned URL after an inline preview fails to decode", () => {
+  it("falls back to the versioned URL after an inline preview fails to decode", async () => {
     const item = { id: "bad", sha256: "abc", thumbUrl: "https://example.test/thumb",
       preview: "data:image/png;base64,iVBORw0KGgo=" } as ScreenshotDoc;
     const previous = useSyncStore.getState().screenshots;
@@ -292,7 +285,7 @@ describe("ThumbnailItem", () => {
     const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)} onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
     try {
       fireEvent.error(view.getByAltText("Screenshot preview"));
-      expect(view.getByAltText("Screenshot preview").getAttribute("src")).toBe(item.thumbUrl + "?syncshotVersion=abc");
+      await waitFor(() => expect(view.getByAltText("Screenshot preview").getAttribute("src")).toBe(item.thumbUrl + "?syncshotVersion=abc"));
     } finally {
       view.unmount();
       useSyncStore.setState({ screenshots: previous });
@@ -493,6 +486,34 @@ describe("ThumbnailItem", () => {
     view.unmount();
   });
 
+  it("starts a native file promise immediately for a cold original with a known URL", async () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    await import("@/lib/sync/screenshots");
+    const previous = useSyncStore.getState().screenshots;
+    const item = { id: "cold", sha256: "v1", fullUrl: "https://storage.googleapis.com/original.png",
+      fullPath: "original.png", status: "full" } as ScreenshotDoc;
+    useSyncStore.setState({ screenshots: [item] });
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "staged_drag_press" ? 17 : command === "start_promised_drag" ? true : undefined);
+    const onDragStateChange = vi.fn();
+    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)} onEdit={vi.fn()}
+      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    try {
+      fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag", expect.objectContaining({
+        url: item.fullUrl, filename: "older.png", expectedPress: 17,
+      })));
+      expect(prepareDragMock).not.toHaveBeenCalled();
+      const result = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_promised_drag")?.[1] as
+        { onEnd: { onmessage: (dropped: boolean) => void } };
+      result.onEnd.onmessage(true);
+      expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ screenshots: previous });
+    }
+  });
+
   it("keeps AppKit out of a cold drag until the original is staged", async () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     let ready!: (source: { path: string; temporary: boolean }) => void;
@@ -605,19 +626,21 @@ describe("ThumbnailItem", () => {
   it("ends a file drag when native button-up is observed without a drop callback", async () => {
     vi.useFakeTimers();
     const onDragStateChange = vi.fn();
-    const buttonStates = [true, false];
+    let buttonHeld = true;
     vi.mocked(invoke).mockImplementation(async command =>
-      command === "primary_mouse_button_down" ? buttonStates.shift() : undefined,
+      command === "primary_mouse_button_down" ? buttonHeld : undefined,
     );
     const view = render(<ThumbnailItem path="/tmp/syncshot-fixture.png" onEdit={vi.fn()}
       onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
     await act(async () => {
       fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
       await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(startDragMock).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(onDragStateChange.mock.calls).toEqual([[true]]);
+    buttonHeld = false;
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
     view.unmount();

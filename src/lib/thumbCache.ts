@@ -35,15 +35,16 @@ const MAX_INFLIGHT = 8;
  * tile may fall back to the remote Firebase URL. */
 export class ThumbLocalError extends Error {}
 
-const cache = new LruCache<string, string>(CACHE_CAP, (_path, url) => {
-  if (url.startsWith("blob:")) URL.revokeObjectURL(url);
-});
+const cache = new LruCache<string, { url: string; bytes: number }>(CACHE_CAP, (_path, entry) => {
+  if (entry.url.startsWith("blob:")) URL.revokeObjectURL(entry.url);
+}, { max: 6 * 1024 * 1024, sizeOf: entry => entry.bytes });
 const gate = new TaskGate(MAX_INFLIGHT);
 
 interface InflightEntry {
   promise: Promise<string | null>;
   refs: number;
   cancel: () => void;
+  prioritize: () => void;
 }
 const inflight = new Map<string, InflightEntry>();
 
@@ -54,15 +55,17 @@ function requestBytes(
   path: string,
   load: () => Promise<ArrayBuffer>,
   mime: string,
+  visible = false,
+  upgradePreview = false,
 ): ThumbRequest {
   const cached = cache.get(path);
-  if (cached) {
-    return { promise: Promise.resolve(cached), release: () => {} };
+  if (cached && !(upgradePreview && cached.url.startsWith("data:"))) {
+    return { promise: Promise.resolve(cached.url), release: () => {}, prioritize: () => {} };
   }
 
   let entry = inflight.get(path);
   if (!entry) {
-    const handle = gate.schedule(load);
+    const handle = gate.schedule(load, visible);
     const promise = handle.promise.then(
       (bytes) => {
         if (inflight.get(path) !== entry) return null;
@@ -70,7 +73,8 @@ function requestBytes(
         if (bytes === null) return null;
         if (bytes.byteLength === 0) throw new ThumbLocalError("empty thumbnail");
         const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-        cache.set(path, url);
+        cache.delete(path);
+        cache.set(path, { url, bytes: bytes.byteLength });
         return url;
       },
       (err) => {
@@ -79,15 +83,17 @@ function requestBytes(
         throw err instanceof ThumbLocalError ? err : new ThumbLocalError(String(err));
       },
     );
-    entry = { promise, refs: 0, cancel: handle.cancel };
+    entry = { promise, refs: 0, cancel: handle.cancel, prioritize: handle.prioritize };
     inflight.set(path, entry);
   }
 
+  if (visible) entry.prioritize();
   entry.refs += 1;
   let released = false;
   const tracked = entry;
   return {
     promise: entry.promise,
+    prioritize: entry.prioritize,
     release: () => {
       if (released) return;
       released = true;
@@ -100,19 +106,21 @@ function requestBytes(
 /** Synchronous cache hit (refreshes LRU recency) — lets a remounting tile
  * commit its thumbnail in its initial render, before any effect runs. */
 export function getCachedThumbUrl(path: string): string | null {
-  return cache.get(path) ?? null;
+  return cache.get(path)?.url ?? null;
 }
 
 /** Seed an in-memory preview without writing the selected image to disk. */
 export function cacheThumbBlob(path: string, blob: Blob): string {
   const url = URL.createObjectURL(blob);
-  cache.set(path, url);
+  cache.delete(path);
+  cache.set(path, { url, bytes: blob.size });
   return url;
 }
 
 /** Seed a tiny editor-generated preview synchronously across webviews. */
 export function cacheThumbDataUrl(path: string, dataUrl: string): string {
-  cache.set(path, dataUrl);
+  cache.delete(path);
+  cache.set(path, { url: dataUrl, bytes: dataUrl.length * 2 });
   return dataUrl;
 }
 
@@ -123,13 +131,15 @@ export interface ThumbRequest {
   /** The requesting tile went away. The queued IPC is dropped once no tile
    * still wants this path; an already-running request completes and caches. */
   release: () => void;
+  prioritize: () => void;
 }
 
-export function requestThumbUrl(path: string): ThumbRequest {
+export function requestThumbUrl(path: string, visible = false): ThumbRequest {
   return requestBytes(
     path,
     () => invoke<ArrayBuffer>("get_screenshot_thumbnail", { path, maxPx: THUMB_MAX_PX }),
     "image/png",
+    visible,
   );
 }
 
@@ -143,11 +153,13 @@ export function requestThumbUrl(path: string): ThumbRequest {
  * `path` includes the screenshot content version, so an edited screenshot can
  * never reuse its predecessor's pixels. No screenshot bytes are persisted.
  */
-export function requestRemoteThumbUrl(path: string, url: string): ThumbRequest {
+export function requestRemoteThumbUrl(path: string, url: string, visible = false): ThumbRequest {
   return requestBytes(
     path,
     () => invoke<ArrayBuffer>("read_remote_image_bytes", { url }),
     "image/webp",
+    visible,
+    true,
   );
 }
 
@@ -169,11 +181,11 @@ export async function cloneThumb(from: string, to: string): Promise<void> {
   // WebP. Keep that instead of copying a full-size optimistic import preview.
   if (cache.get(to)) return;
   const started = session;
-  const source = cache.get(from) ?? await primeThumb(from);
+  const source = cache.get(from)?.url ?? await primeThumb(from);
   if (!source) return;
   const blob = await fetch(source).then((response) => response.blob());
-  if (session === started && !cache.get(to) && cache.get(from) === source) {
-    cache.set(to, URL.createObjectURL(blob));
+  if (session === started && !cache.get(to) && cache.get(from)?.url === source) {
+    cache.set(to, { url: URL.createObjectURL(blob), bytes: blob.size });
   }
 }
 

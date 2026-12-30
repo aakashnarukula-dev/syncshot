@@ -103,6 +103,24 @@ function blobToImage(blob: Blob): Promise<HTMLImageElement> {
   });
 }
 
+/** Small pixels for the timeline's first paint, generated from the existing
+ * thumbnail so publishing never decodes the full capture twice. */
+export async function makeInlineThumb(thumb: Blob): Promise<string | null> {
+  const image = await blobToImage(thumb);
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  for (const edge of [96, 48]) {
+    const scale = Math.min(1, edge / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL("image/jpeg", .6);
+    if (url.length <= 4096) return url;
+  }
+  return null;
+}
+
 /** Original main-thread pipeline — the fallback when the worker can't run. */
 async function makeThumbMainThread(blob: Blob): Promise<ThumbResult> {
   const img = await blobToImage(blob);

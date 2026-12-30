@@ -371,6 +371,13 @@ fn remote_image_memory_cache() -> &'static Mutex<RemoteImageMemoryCache> {
     REMOTE_IMAGE_MEMORY_CACHE.get_or_init(|| Mutex::new(RemoteImageMemoryCache::default()))
 }
 
+pub(crate) fn remote_image_generation() -> Result<u64, String> {
+    remote_image_memory_cache()
+        .lock()
+        .map(|cache| cache.generation)
+        .map_err(|_| "Image cache unavailable".into())
+}
+
 fn cached_remote_image(url: &str) -> Option<bytes::Bytes> {
     let mut cache = remote_image_memory_cache().lock().ok()?;
     let index = cache.entries.iter().position(|(key, _)| key == url)?;

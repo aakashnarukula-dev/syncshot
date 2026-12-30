@@ -2,6 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { LruCache } from "./lruCache";
 
 describe("LruCache", () => {
+  it("evicts by bytes even when the entry count has room", () => {
+    const cache = new LruCache<string, string>(64, undefined, { max: 5, sizeOf: value => value.length });
+    cache.set("one", "ab");
+    cache.set("two", "cd");
+    cache.get("one");
+    cache.set("three", "ef");
+    expect(cache.has("two")).toBe(false);
+    expect(cache.has("one")).toBe(true);
+    expect(cache.has("three")).toBe(true);
+  });
   it("stores and retrieves values", () => {
     const lru = new LruCache<string, number>(3);
     lru.set("a", 1);

@@ -6,10 +6,12 @@
  */
 export class LruCache<K, V> {
   private map = new Map<K, V>();
+  private weight = 0;
 
   constructor(
     private readonly capacity: number,
     private readonly onEvict?: (key: K, value: V) => void,
+    private readonly budget?: { max: number; sizeOf: (value: V) => number },
   ) {
     if (capacity < 1) throw new Error("LruCache capacity must be >= 1");
   }
@@ -36,13 +38,18 @@ export class LruCache<K, V> {
   }
 
   set(key: K, value: V): void {
-    if (this.map.has(key)) this.map.delete(key);
+    if (this.budget) {
+      if (this.map.has(key)) this.weight -= this.budget.sizeOf(this.map.get(key)!);
+      this.weight += this.budget.sizeOf(value);
+    }
+    this.map.delete(key);
     this.map.set(key, value);
-    while (this.map.size > this.capacity) {
+    // A single explicit import may be larger than the thumbnail budget.
+    // Keep that active preview, and trim it as soon as a newer entry arrives.
+    while (this.map.size > this.capacity ||
+      (this.budget && this.weight > this.budget.max && this.map.size > 1)) {
       const oldest = this.map.keys().next().value as K;
-      const evicted = this.map.get(oldest)!;
-      this.map.delete(oldest);
-      this.onEvict?.(oldest, evicted);
+      this.delete(oldest);
     }
   }
 
@@ -51,6 +58,7 @@ export class LruCache<K, V> {
     if (!this.map.has(key)) return false;
     const value = this.map.get(key)!;
     this.map.delete(key);
+    this.weight -= this.budget?.sizeOf(value) ?? 0;
     this.onEvict?.(key, value);
     return true;
   }
@@ -58,5 +66,6 @@ export class LruCache<K, V> {
   clear(): void {
     for (const [key, value] of this.map) this.onEvict?.(key, value);
     this.map.clear();
+    this.weight = 0;
   }
 }

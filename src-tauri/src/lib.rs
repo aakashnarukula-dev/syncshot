@@ -462,6 +462,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             staged_drag::start_staged_drag,
             #[cfg(target_os = "macos")]
+            staged_drag::start_promised_drag,
+            #[cfg(target_os = "macos")]
             staged_drag::staged_drag_press,
             commands::set_rail_frame,
             commands::drag_diagnostic,

@@ -39,7 +39,7 @@ import {
 import { db, storage } from "./firebase";
 import { sha256Hex } from "./hash";
 import { retryWatch } from "./retryWatch";
-import { makeThumb } from "./thumbs";
+import { makeInlineThumb, makeThumb } from "./thumbs";
 import { createDownloadUrlCache } from "./downloadUrlCache";
 import { cacheThumbBlob, cacheThumbDataUrl, getCachedThumbUrl, requestRemoteThumbUrl, thumbnailSession } from "@/lib/thumbCache";
 import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
@@ -83,7 +83,8 @@ export function inlinePreview(value: unknown): string | null {
 }
 
 async function encodePreview(thumb: Blob): Promise<string | null> {
-  if (!thumb.size || thumb.size > 16_384) return null;
+  if (!thumb.size) return null;
+  if (thumb.size > 3000) return inlinePreview(await makeInlineThumb(thumb));
   const bytes = new Uint8Array(await readBlobArrayBuffer(thumb));
   return inlinePreview(`data:${thumb.type};base64,${btoa(String.fromCharCode(...bytes))}`);
 }
@@ -748,25 +749,6 @@ export function preloadScreenshotImages(
   );
 
   for (const item of [...visible, ...buffer]) void primeCloudThumbnail(item).catch(() => {});
-}
-
-/** Prime the live virtual window after scroll. Visible paths come first, then
- * the overscan paths; local/import staging entries are ignored. */
-export function preloadScreenshotPaths(
-  visiblePaths: string[],
-  bufferedPaths: string[],
-): void {
-  const visible = visiblePaths
-    .map((path) => findDocForCachePath(path))
-    .filter((item): item is ScreenshotDoc => !!item);
-  const visibleIds = new Set(visible.map((item) => item.id));
-  const buffer = bufferedPaths
-    .map((path) => findDocForCachePath(path))
-    .filter((item): item is ScreenshotDoc => !!item && !visibleIds.has(item.id));
-  preloadScreenshotImages(
-    [...visible, ...buffer.slice(0, RAIL_THUMB_BUFFER_SCREENSHOTS)],
-    visible.length,
-  );
 }
 
 /** Clear native full-image bytes at an auth boundary. */

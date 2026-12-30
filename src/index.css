@@ -174,40 +174,6 @@ html[data-native-pill] .bs-edge-pill:focus-visible {
 
 :root:not([data-native-pill]) .bs-edge-pill:hover { background: #242424; }
 
-/* Thumbnail loading skeleton — dark slot with a gradient sweep. The sweep is a
-   translateX on a pseudo-element (GPU transform only) so it stays cheap while
-   many items shimmer during a fast scroll. */
-.bs-thumb-shimmer {
-  background-color: var(--muted);
-  overflow: hidden;
-}
-
-.bs-thumb-shimmer::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    100deg,
-    transparent 30%,
-    color-mix(in srgb, var(--foreground) 8%, transparent) 50%,
-    transparent 70%
-  );
-  transform: translateX(-100%);
-  animation: bs-thumb-shimmer-sweep 1.4s ease-in-out infinite;
-}
-
-@keyframes bs-thumb-shimmer-sweep {
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-/* Once the image is in, stop the sweep so off-screen-loaded rows don't keep
-   compositing an invisible animation. */
-.bs-thumb-shimmer-done::after {
-  animation: none;
-}
-
 :focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

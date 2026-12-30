@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { useSyncStore } from "@/stores/syncStore";
 import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
 import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
-import { computePreloadRange, computeWindowRange, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
+import { computeWindowRange, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
 import { TaskGate } from "@/lib/taskGate";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
 import type { ColumnView } from "@/App";
@@ -21,6 +21,12 @@ import type { ColumnView } from "@/App";
 const loadClipboardColumnList = () =>
   import("./ClipboardX/ClipboardColumnList").then((m) => ({ default: m.ClipboardColumnList }));
 const ClipboardColumnList = lazy(loadClipboardColumnList);
+
+let screenshotActions: Promise<typeof import("@/lib/sync/screenshots")> | undefined;
+const loadScreenshotActions = () => screenshotActions ??= import("@/lib/sync/screenshots").catch(error => {
+  screenshotActions = undefined;
+  throw error;
+});
 
 interface ScreenshotThumbnailProps {
   revealPath?: string;
@@ -68,7 +74,6 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
 }: ScreenshotThumbnailProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
-  const scrollShots = useRef<((pixels: number) => void) | null>(null);
 
   useEffect(() => {
     const shelf = shelfRef.current;
@@ -87,7 +92,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
       event.preventDefault();
       if (!event.shiftKey && Math.abs(dx) < Math.abs(event.deltaY)) return;
       const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1;
-      scrollShots.current?.(dx * step);
+      list.scrollLeft = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, list.scrollLeft + dx * step));
     };
     shelf.addEventListener("wheel", scroll, { passive: false });
     return () => shelf.removeEventListener("wheel", scroll);
@@ -249,7 +254,6 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
             onLoadMore={onLoadMore}
             onDragStateChange={onDragStateChange}
             onScreenshotAction={onScreenshotAction}
-            scrollByRef={scrollShots}
           />
 
           {!isCollapsed && columnView === "clipboard" ? (
@@ -272,12 +276,11 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
 // Window fixed-width slots along the shelf. Keep just the visible previews
 // and a small overscan buffer mounted, even for a large synced library.
 const LIST_GAP = 12;
-const OVERSCAN = 1;
+// Keep only a few thumbnails on either side so reversing direction also hits the cache.
+const OVERSCAN = 3;
 const ITEM_WIDTH = 190;
-const DRAG_LOOKAHEAD = 3;
 const SHELF_WIDTH = 1024;
 const dragWarmGate = new TaskGate(2);
-const dragSeekGate = new TaskGate(3);
 
 type RailLayout = WindowRange & { visibleStart: number; visibleEnd: number };
 
@@ -303,10 +306,9 @@ interface VirtualThumbListProps {
   onLoadMore?: () => void;
   onScreenshotAction?: () => void;
   onDragStateChange?: (active: boolean) => void;
-  scrollByRef: React.RefObject<((pixels: number) => void) | null>;
 }
 
-function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction, scrollByRef }: VirtualThumbListProps) {
+function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
   const pinnedIds = useSyncStore(useShallow((state) => state.screenshots.filter((item) => item.pinned).map((item) => item.id)));
   const paths = useMemo(() => {
@@ -323,127 +325,41 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastRevealed = useRef<string | undefined>(undefined);
   const pendingReveal = useRef<{ path: string; index: number } | null>(null);
-  const preloadSignatureRef = useRef("");
-  const committedLeft = useRef(0);
-  const wantedLeft = useRef<number | null>(null);
-  const historyStarted = useRef<number | null>(null);
   const [layout, setLayout] = useState(() => layoutAt(0, SHELF_WIDTH - 24, paths.length));
-  const [preparing, setPreparing] = useState<RailLayout | null>(null);
-  const [readyPaths, setReadyPaths] = useState<ReadonlySet<string>>(() => new Set());
-  const reportReady = useCallback((path: string, ready: boolean) => {
-    setReadyPaths(previous => {
-      if (previous.has(path) === ready) return previous;
-      const next = new Set(previous);
-      if (ready) next.add(path);
-      else next.delete(path);
-      return next;
-    });
-  }, []);
+  const revealIndex = revealPath ? paths.indexOf(revealPath) : -1;
 
-  const revealIndex = useMemo(
-    () => revealPath ? paths.indexOf(revealPath) : -1,
-    [paths, revealPath],
-  );
-  const requestPosition = useCallback((requested: number, reveal = false) => {
+  const syncLayout = useCallback(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    const viewport = Math.max(1, (el.clientWidth || SHELF_WIDTH) - 24);
-    const left = Math.min(Math.max(0, requested), Math.max(0, windowTotalWidth(paths.length, ITEM_WIDTH, LIST_GAP) - viewport));
-    const next = layoutAt(left, viewport, paths.length);
-    if (revealed && shouldLoadMore(left, viewport, windowTotalWidth(paths.length, ITEM_WIDTH, LIST_GAP), ITEM_WIDTH + LIST_GAP)) {
-      onLoadMore?.();
+    if (!el || !revealed || !el.clientWidth) return;
+    const viewport = Math.max(1, el.clientWidth - 24);
+    const pending = pendingReveal.current;
+    if (pending && pending.path === revealPath) {
+      const right = windowItemOffset(pending.index, ITEM_WIDTH, LIST_GAP) + ITEM_WIDTH;
+      el.scrollLeft = Math.max(0, right - viewport);
+      lastRevealed.current = pending.path;
+      pendingReveal.current = null;
     }
-    // Keep the current cards interactive during a cold seek. A wheel gesture
-    // enters the new range only after its pixels and drag sources are ready.
-    if (!reveal && left !== committedLeft.current && paths.slice(next.visibleStart, next.visibleEnd)
-      .some(path => isCloudScreenshotPath(path) && !readyPaths.has(path))) {
-      historyStarted.current ??= performance.now();
-      wantedLeft.current = left;
-      setPreparing(previous => previous?.visibleStart === next.visibleStart && previous.visibleEnd === next.visibleEnd ? previous : next);
-      return;
-    }
-    if (historyStarted.current !== null) {
-      if (!reveal && left !== committedLeft.current) {
-        dragDiagnostic(`history-ready ms=${Math.round(performance.now() - historyStarted.current)}`);
-      }
-      historyStarted.current = null;
-    }
-    wantedLeft.current = null;
-    setPreparing(null);
-    committedLeft.current = left;
-    if (Math.abs(el.scrollLeft - left) > 0.5 && el.clientWidth > 0) el.scrollLeft = left;
-    setLayout((prev) =>
+    // Read the real scroll position. Metadata, images and drag sources can
+    // finish independently. Only an explicit capture reveal writes here.
+    const next = layoutAt(el.scrollLeft, viewport, paths.length);
+    setLayout(prev =>
       prev.start === next.start && prev.end === next.end &&
       prev.visibleStart === next.visibleStart && prev.visibleEnd === next.visibleEnd ? prev : next,
     );
-  }, [onLoadMore, paths, readyPaths, revealed]);
+    if (shouldLoadMore(el.scrollLeft, viewport, windowTotalWidth(paths.length, ITEM_WIDTH, LIST_GAP), ITEM_WIDTH + LIST_GAP)) {
+      onLoadMore?.();
+    }
+  }, [onLoadMore, paths.length, revealPath, revealed]);
 
   useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
     if (revealPath && revealPath !== lastRevealed.current && revealIndex >= 0) {
       pendingReveal.current = { path: revealPath, index: revealIndex };
     }
-    const sync = () => {
-      const pending = pendingReveal.current;
-      if (revealed && el.clientWidth && pending && pending.path === revealPath) {
-        const right = windowItemOffset(pending.index, ITEM_WIDTH, LIST_GAP) + ITEM_WIDTH;
-        lastRevealed.current = pending.path;
-        pendingReveal.current = null;
-        requestPosition(right - Math.max(1, el.clientWidth - 24), true);
-      } else {
-        requestPosition(wantedLeft.current ?? (revealed ? el.scrollLeft : committedLeft.current));
-      }
-    };
-    sync();
-    scrollByRef.current = pixels => requestPosition((wantedLeft.current ?? el.scrollLeft) + pixels);
-    const onResize = () => sync();
-    window.addEventListener("resize", onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      scrollByRef.current = null;
-    };
-  }, [requestPosition, revealIndex, revealPath, revealed, scrollByRef]);
+    syncLayout();
+    window.addEventListener("resize", syncLayout);
+    return () => window.removeEventListener("resize", syncLayout);
+  }, [revealIndex, revealPath, syncLayout]);
 
-  // Cloud bytes follow the virtual window, not the Firestore page. The actual
-  // visible paths are primed first; mounted overscan paths become a small next-
-  // scroll buffer. Dynamic import keeps Firebase off the first-paint chunk.
-  useEffect(() => {
-    if (!revealed || layout.visibleEnd <= layout.visibleStart) return;
-    const viewport = preparing ?? layout;
-    const visiblePaths = paths.slice(viewport.visibleStart, viewport.visibleEnd);
-    const preloadRange = computePreloadRange(
-      viewport.visibleStart,
-      viewport.visibleEnd,
-      paths.length,
-    );
-    const bufferedPaths = paths.slice(preloadRange.start, preloadRange.end);
-    const signature = `${visiblePaths.join("\n")}\0${bufferedPaths.join("\n")}`;
-    if (preloadSignatureRef.current === signature) return;
-    preloadSignatureRef.current = signature;
-    void import("@/lib/sync/screenshots").then(({ preloadScreenshotPaths }) => {
-      preloadScreenshotPaths(visiblePaths, bufferedPaths);
-    }).catch(() => {});
-  }, [layout, paths, preparing, revealed]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el || !revealed) return;
-    onActivity?.();
-    if (Math.abs(el.scrollLeft - committedLeft.current) <= 0.5) return;
-    const target = el.scrollLeft;
-    // Keyboard focus and native scroll events can bypass the wheel handler.
-    el.scrollLeft = committedLeft.current;
-    requestPosition(target);
-  };
-
-  const indices = new Set<number>();
-  for (const range of preparing ? [layout, preparing] : [layout]) {
-    for (let index = Math.max(0, range.start - DRAG_LOOKAHEAD);
-      index < Math.min(paths.length, range.end + DRAG_LOOKAHEAD); index++) {
-      indices.add(index);
-    }
-  }
   if (paths.length === 0) {
     return (
       <div className={`flex-1 min-w-0 items-center justify-center px-5 text-center ${revealed ? "flex" : "hidden"}`}>
@@ -457,24 +373,18 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
   }
   return (
     <div className={revealed ? "relative flex flex-1 min-h-0 min-w-0" : "hidden"}>
-      {revealed && preparing && (
-        <span role="status" className="pointer-events-none absolute bottom-1 right-3 z-10 rounded bg-black/80 px-2 py-0.5 text-xs text-white/80">
-          Loading screenshot history…
-        </span>
-      )}
       <div
         ref={scrollRef}
         data-thumb-scroll
-        onScroll={handleScroll}
+        onScroll={() => { onActivity?.(); syncLayout(); }}
         className={`flex-1 min-h-0 min-w-0 overflow-x-auto overflow-y-hidden pb-3 px-3 overscroll-x-contain [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] ${
           revealed ? "block" : "hidden"
         }`}
       >
         <div className="relative h-full mx-auto" style={{ width: windowTotalWidth(paths.length, ITEM_WIDTH, LIST_GAP) }}>
-          {[...indices].sort((a, b) => a - b).map(index => {
-            const path = paths[index];
-            const visible = index >= layout.visibleStart && index < layout.visibleEnd;
-            const requested = !!preparing && index >= preparing.visibleStart && index < preparing.visibleEnd;
+          {paths.slice(layout.start, layout.end).map((path, offset) => {
+            const index = layout.start + offset;
+            const visible = revealed && index >= layout.visibleStart && index < layout.visibleEnd;
             return (
               <div
                 key={stagingById.get(cloudScreenshotId(path) ?? "") ?? path}
@@ -483,10 +393,8 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
               >
                 <ThumbnailItem
                   path={path}
-                  warmDrag={visible || requested}
-                  warmHistory={visible || requested || (revealed && !preparing)}
-                  seeking={requested && !visible}
-                  onPrepared={reportReady}
+                  visible={visible}
+                  warmDrag={visible}
                   onEdit={onEdit}
                   onRemove={onRemove}
                   readOnly={isReadOnly(path)}
@@ -504,9 +412,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
 
 interface ThumbnailItemProps {
   warmDrag?: boolean;
-  warmHistory?: boolean;
-  seeking?: boolean;
-  onPrepared?: (path: string, ready: boolean) => void;
+  visible?: boolean;
   path: string;
   onEdit: (path: string) => void | Promise<void>;
   onRemove: (path: string) => void;
@@ -594,19 +500,17 @@ function iconForDrag(image: HTMLImageElement | null): string {
   } catch { return fallbackDragIcon; }
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, warmHistory = false, seeking = false, onPrepared, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction }: ThumbnailItemProps) {
+export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, visible = false, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
   const pinned = useSyncStore((state) => !!pinId && state.screenshots.some((item) => item.id === pinId && item.pinned));
-  const cloudHasOriginal = useSyncStore(state => !!cloudId && state.screenshots
-    .some(item => item.id === cloudId && path === cloudScreenshotPath(item.id, item.sha256) &&
-      item.status === "full" && !!item.fullPath));
+  const cloudOriginal = useSyncStore(state => cloudId ? state.screenshots
+    .find(item => item.id === cloudId && path === cloudScreenshotPath(item.id, item.sha256) &&
+      item.status === "full" && !!item.fullPath) : undefined);
   const [pinBusy, setPinBusy] = useState(false);
   // New Mac/Android uploads persist a tokenized thumbnail URL in Firestore.
-  // Select only this primitive so unrelated realtime snapshots do not rerender
-  // the tile. Rendering it immediately removes Firebase metadata + native IPC
-  // from the visible path; native RAM preloading races in parallel as backup.
+  // The URL avoids a separate Storage metadata round trip.
   const directRemoteSrc = useSyncStore((state) => {
     if (!cloudId) return "";
     const item = state.screenshots.find((candidate) => candidate.id === cloudId);
@@ -623,7 +527,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // Cache-first: a tile whose thumbnail blob URL is already in the module
   // cache commits it in its INITIAL state — remounting (scroll-back, or a
   // future column remount) paints with zero IPC, zero effects-first flash.
-  const [src, setSrc] = useState<string>(() => getCachedThumbUrl(path) || inlineSrc || (onPrepared ? "" : directRemoteSrc));
+  const [src, setSrc] = useState<string>(() => getCachedThumbUrl(path) || inlineSrc);
   // URL availability is not pixel availability. Keep the shimmer visible until
   // WebKit actually decodes and paints the image (onLoad), including direct
   // Firebase URLs restored from Firestore.
@@ -643,16 +547,21 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     exitingRef.current = false;
     setIsExiting(false);
   }, [pinned]);
-  const readyRef = useRef(false);
   const dragImageRef = useRef<HTMLImageElement>(null);
+  const thumbnailRequest = useRef<ReturnType<typeof requestThumbUrl> | null>(null);
+  const visibleRef = useRef(visible);
+  useLayoutEffect(() => {
+    visibleRef.current = visible;
+    if (visible) thumbnailRequest.current?.prioritize?.();
+  }, [visible]);
   const remoteFallbackRef = useRef<Promise<string | null> | null>(null);
   const dragPreparationRef = useRef<{
     path: string;
     source: Promise<ScreenshotDragSource>;
     cancel?: () => void;
     prioritize?: () => void;
+    ready?: ScreenshotDragSource;
   } | null>(null);
-  const [preparedPath, setPreparedPath] = useState("");
   const dragWarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragActiveRef = useRef(false);
@@ -694,35 +603,30 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (pending) {
       pending.cancel?.();
       void pending.source.then(async (source) => {
-        const { releaseScreenshotDragSource } = await import("@/lib/sync/screenshots");
+        const { releaseScreenshotDragSource } = await loadScreenshotActions();
         await releaseScreenshotDragSource(source);
       }).catch(() => {});
     }
   }, []);
 
-  const prepareDrag = useCallback((priority?: "visible" | "nearby" | "seek") => {
+  const prepareDrag = useCallback((background = false) => {
     const previous = dragPreparationRef.current;
     if (previous?.path === path) {
-      if (priority !== "nearby") previous.prioritize?.();
+      if (!background) previous.prioritize?.();
       return previous.source;
     }
     if (previous) releaseDragPreparation();
-    const load = () => import("@/lib/sync/screenshots").then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
-    // A real scroll can prepare its destination while the previous viewport's
-    // bounded warm-up finishes. Speculation cannot consume the seek slots.
-    const gate = priority === "seek" ? dragSeekGate : dragWarmGate;
-    const task = priority && gate.schedule(load, priority !== "nearby");
+    const load = () => loadScreenshotActions().then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
+    const task = background ? dragWarmGate.schedule(load) : null;
     const source = task ? task.promise.then(result => {
       if (!result) throw new Error("Drag preparation cancelled");
       return result;
     }) : load();
-    const preparing = {
-      path, source,
-      cancel: task ? task.cancel : undefined,
-      prioritize: task ? task.prioritize : undefined,
+    const preparing: NonNullable<typeof dragPreparationRef.current> = {
+      path, source, cancel: task?.cancel, prioritize: task?.prioritize,
     };
     dragPreparationRef.current = preparing;
-    void source.catch(() => {
+    void source.then(result => { preparing.ready = result; }, () => {
       if (dragPreparationRef.current === preparing) dragPreparationRef.current = null;
     });
     return source;
@@ -735,30 +639,13 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     releaseDragPreparation(path);
   }, [path, releaseDragPreparation]);
 
-  // A bounded rolling set of mounted tiles owns file links independently of
-  // drags. Give the requested viewport priority over the speculative strip.
+  // Local captures are cheap to retain as hard links. Browsing cloud history
+  // only fetches thumbnails. Full files are warmed when a pointer rests.
   useEffect(() => {
-    const warmCloud = warmHistory && cloudHasOriginal;
-    if (isUploading || (cloudId ? !warmCloud : !warmDrag)) return;
-    let current = true;
-    const delay = seeking ? 120 : warmDrag ? 0 : 180;
-    const timer = setTimeout(() => {
-      const pending = prepareDrag(warmCloud ? (seeking ? "seek" : warmDrag ? "visible" : "nearby") : undefined);
-      const admit = () => { if (current && warmCloud) setPreparedPath(path); };
-      // Leave a failed download accessible for open/share/retry once its
-      // preview settles. It must not strand the rest of the scroll range.
-      void pending.then(admit, admit);
-    }, delay);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [warmDrag, warmHistory, seeking, isUploading, cloudId, cloudHasOriginal, path, prepareDrag]);
-
-  useLayoutEffect(() => () => onPrepared?.(path, false), [onPrepared, path]);
-  useLayoutEffect(() => {
-    onPrepared?.(path, (ready || failed) && (!cloudHasOriginal || preparedPath === path));
-  }, [onPrepared, path, ready, failed, cloudHasOriginal, preparedPath]);
+    if (!warmDrag || cloudId || isUploading) return;
+    const timer = setTimeout(() => { void prepareDrag(true).catch(() => {}); }, 0);
+    return () => clearTimeout(timer);
+  }, [warmDrag, isUploading, cloudId, prepareDrag]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -798,7 +685,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // capture's `shot_{ts}.png` (via the publish-time path→docId map).
   const resolveFallbackUrl = async (): Promise<string | null> => {
     try {
-      const { findDocForCachePath, storageDownloadUrl } = await import("@/lib/sync/screenshots");
+      const { findDocForCachePath, storageDownloadUrl } = await loadScreenshotActions();
       const match = findDocForCachePath(path);
       if (match?.thumbUrl) return match.thumbUrl;
       const storagePath = match?.thumbPath || match?.fullPath;
@@ -825,8 +712,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     // An inline hint may be truncated or stale. Let the ordinary URL/file
     // pipeline run after a decode error, even if a preloader reseeded it.
     if (cached && cached === rejected) dropThumb(path);
-    const preview = inlineSrc || cached;
-    const usable = cached?.startsWith("blob:") ? cached : preview;
+    const usable = cached?.startsWith("data:") && cloudId ? null : cached;
     if (usable && usable !== rejected) {
       if (cached && cached !== usable) dropThumb(path);
       setSrc(usable);
@@ -845,25 +731,22 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         // The shelf and its preloader share one request for the WebP. Use
         // WebKit's URL only if native retrieval fails.
         if (directRemoteSrc) {
-          setSrc(onPrepared ? "" : directRemoteSrc);
           setReady(false);
-          readyRef.current = false;
           setFailed(false);
-          request = requestRemoteThumbUrl(path, directRemoteSrc);
+          request = requestRemoteThumbUrl(path, directRemoteSrc, visibleRef.current);
+          thumbnailRequest.current = request;
           remoteFallbackRef.current = request.promise;
           try {
             const url = await request.promise;
             if (cancelled) return;
             remoteFallbackRef.current = null;
-            if (!readyRef.current) {
-              setSrc(url || directRemoteSrc);
-              setReady(false);
-              setFailed(false);
-            }
+            setSrc(url || directRemoteSrc);
+            setReady(false);
+            setFailed(false);
           } catch {
             if (!cancelled) {
               remoteFallbackRef.current = null;
-              if (onPrepared) setSrc(directRemoteSrc);
+              setSrc(directRemoteSrc);
             }
           }
           return;
@@ -875,10 +758,11 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         const remote = await withTimeout(resolveFallbackUrl(), REMOTE_TIMEOUT_MS);
         if (cancelled) return;
         if (!remote) {
-          setFailed(true);
+          if ((!cached || cached === rejected) && (!inlineSrc || inlineSrc === rejected)) setFailed(true);
           return;
         }
-        request = requestRemoteThumbUrl(path, remote);
+        request = requestRemoteThumbUrl(path, remote, visibleRef.current);
+        thumbnailRequest.current = request;
         try {
           const url = await request.promise;
           if (cancelled) return;
@@ -900,11 +784,13 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       return () => {
         cancelled = true;
         remoteFallbackRef.current = null;
+        thumbnailRequest.current = null;
         request?.release();
       };
     }
 
-    const request = requestThumbUrl(path);
+    const request = requestThumbUrl(path, visibleRef.current);
+    thumbnailRequest.current = request;
 
     const commit = (url: string) => {
       if (cancelled) return;
@@ -953,10 +839,11 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
     return () => {
       cancelled = true;
+      thumbnailRequest.current = null;
       request.release();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [directRemoteSrc, inlineSrc, onPrepared, path, rejected]);
+  }, [directRemoteSrc, inlineSrc, path, rejected]);
 
   const beginDrag = () => {
     if (dragActiveRef.current) return;
@@ -1008,8 +895,29 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (usesAppKit) watchRelease();
     void (async () => {
       try {
-        // Warm originals can start immediately. For a cold image, keep the
-        // hold cancellable while the original is prepared off the UI thread.
+        // Start the OS gesture with a promise if the original is still cold.
+        // AppKit asks for the file after an accepting destination drops it.
+        if (usesAppKit && cloudOriginal?.fullUrl && !dragPreparationRef.current?.ready) {
+          const { receivedCacheName, resolveScreenshotFullImageUrl } = await loadScreenshotActions();
+          const [url, expectedPress] = await Promise.all([resolveScreenshotFullImageUrl(cloudOriginal), press]);
+          if (!url || finished || !mountedRef.current || !pointerHeldRef.current || expectedPress == null) return;
+          const onEnd = new Channel<boolean>();
+          onEnd.onmessage = dropped => {
+            dragDiagnostic(dropped ? "promise accepted" : "promise cancelled");
+            finish();
+          };
+          abandonPendingDragRef.current = null;
+          clearPendingHint();
+          releaseDragPointer();
+          started = await invoke<boolean>("start_promised_drag", {
+            url, filename: receivedCacheName(cloudOriginal), icon: iconForDrag(dragImageRef.current),
+            expectedPress, onEnd,
+          });
+          if (started) dragDiagnostic(`promise-start ms=${Math.round(performance.now() - dragStartedAt)}`);
+          return;
+        }
+        // Local or hover-warmed files use the ordinary file URL and image
+        // representations accepted by existing native and browser receivers.
         const [prepared, expectedPress] = await Promise.all([prepareDrag(), press]);
         const waited = Math.round(performance.now() - dragStartedAt);
         // Native drag must begin while mouse button is still held. Delayed
@@ -1021,7 +929,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         }
         // Keep the viewport's warm file for repeat drags. Give the recipient
         // a separate hard link with its own lifetime, even after scrolling out.
-        const retained = warmHistory && cloudHasOriginal && prepared.temporary;
+        const retained = !!cloudOriginal && prepared.temporary;
         const source = retained
           ? { path: await invoke<string>("prepare_local_drag_image", { path: prepared.path }), temporary: true }
           : prepared;
@@ -1040,7 +948,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           // Even without a result callback, a receiving app may need time
           // to read the staged file after the button is released.
           setTimeout(() => {
-            void import("@/lib/sync/screenshots").then(({ releaseScreenshotDragSource }) =>
+            void loadScreenshotActions().then(({ releaseScreenshotDragSource }) =>
               releaseScreenshotDragSource(source),
             );
           }, allowReceiverTime ? 120_000 : 0);
@@ -1099,7 +1007,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     setIsSharing(true);
     try {
       const [{ shareScreenshotLink }, { getDevice }] = await Promise.all([
-        import("@/lib/sync/screenshots"),
+        loadScreenshotActions(),
         import("@/lib/sync/engine"),
       ]);
       const device = getDevice();
@@ -1135,7 +1043,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     clearTimeout(copyFeedbackTimerRef.current ?? undefined);
     let copied = false;
     try {
-      const { copyScreenshotToClipboard } = await import("@/lib/sync/screenshots");
+      const { copyScreenshotToClipboard } = await loadScreenshotActions();
       copied = await copyScreenshotToClipboard(path);
     } catch (error) {
       console.error("copy image failed:", error);
@@ -1149,7 +1057,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (isDownloading) return;
     onScreenshotAction?.();
     setIsDownloading(true);
-    import("@/lib/sync/screenshots")
+    loadScreenshotActions()
       .then(({ downloadScreenshotToDownloads }) => downloadScreenshotToDownloads(path))
       .then((savedPath) => {
         const filename = savedPath.split(/[\\/]/).pop() || "image";
@@ -1209,7 +1117,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     const list = button.closest("[data-thumb-scroll]");
     setPinBusy(true);
     try {
-      const { setScreenshotPinned } = await import("@/lib/sync/screenshots");
+      const { setScreenshotPinned } = await loadScreenshotActions();
       if (useSyncStore.getState().uid !== uid) return;
       const saving = setScreenshotPinned(uid, pinId, !pinned);
       if (!pinned) list?.scrollTo({ left: 0 });
@@ -1222,10 +1130,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   };
 
   const copyFeedback = copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "";
+  const preview = inlineSrc && inlineSrc !== rejected ? inlineSrc : "";
   return (
     <div
       data-rail-thumbnail
-      style={onPrepared && cloudId && !ready && !failed && !src.startsWith("data:") ? { visibility: "hidden" } : undefined}
       className={`relative h-full w-full overflow-visible transition-all duration-200 ease-in ${
         isExiting && !pinned ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
       }`}
@@ -1235,12 +1143,11 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             if (isUploading) return;
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
             dragWarmTimerRef.current = setTimeout(() => {
-              void prepareDrag().catch(() => {});
+              void prepareDrag(true).catch(() => {});
             }, 150);
           }}
           onMouseLeave={() => {
             if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
-            if (warmHistory && cloudHasOriginal) return;
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
             dragReleaseTimerRef.current = setTimeout(() => {
               if (!dragActiveRef.current && !pointerHeldRef.current) releaseDragPreparation();
@@ -1261,7 +1168,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             };
             event.currentTarget.setPointerCapture?.(event.pointerId);
             if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
-            void prepareDrag().catch(() => {});
+            if (!cloudOriginal?.fullUrl || dragPreparationRef.current) void prepareDrag().catch(() => {});
           }}
           onPointerMove={(event) => {
             const pointer = dragPointerRef.current;
@@ -1285,17 +1192,18 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           }}
           onClick={openPressedImage}
       >
-      {/* Skeleton keeps the slot's fixed size and animates while the thumbnail
-          decodes, so fast scrolling shows a shimmer instead of blank gaps.
-          Hidden once the image is ready OR the tile reached its terminal
-          "unavailable" state — it never loops back to the shimmer. */}
-      <div
-        aria-hidden="true"
-        className={`absolute inset-0 rounded-md bs-thumb-shimmer transition-opacity duration-200 ${
-          ready || failed ? "opacity-0 bs-thumb-shimmer-done" : "opacity-100"
-        }`}
-      />
-      {failed ? (
+      {preview && (preview !== src || failed) && (!ready || failed) && (
+        <img src={preview} alt="" aria-hidden="true" draggable={false}
+          onError={() => setRejected(preview)}
+          className="pointer-events-none absolute inset-0 size-full rounded-lg object-contain" />
+      )}
+      {!ready && !preview && !failed && !src.startsWith("data:") && (
+        <span className="pointer-events-none absolute inset-0 grid place-items-center rounded-lg border border-white/10 text-white/35"
+          aria-label="Thumbnail loading" role="img">
+          <ImageOff className="size-5" aria-hidden="true" />
+        </span>
+      )}
+      {failed && !preview ? (
         // Terminal "unavailable" tile: no valid blob anywhere (orphaned/corrupted
         // doc, or a synced shot whose bytes never downloaded). Static, not
         // clickable-to-edit — but the delete + share buttons below stay usable so
@@ -1307,7 +1215,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           <ImageOff className="size-6" aria-hidden="true" />
           <span className="text-[11px] font-medium">Unavailable</span>
         </div>
-      ) : src ? (
+      ) : src && !failed ? (
         <img
           ref={dragImageRef}
           src={src}
@@ -1333,7 +1241,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           // Track a small pointer movement ourselves, then start the OS drag.
           draggable={false}
           onLoad={() => {
-            readyRef.current = true;
             setReady(true);
             setFailed(false);
           }}
@@ -1341,7 +1248,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             e.preventDefault();
           }}
           onError={() => {
-            readyRef.current = false;
             setReady(false);
             const cached = getCachedThumbUrl(path);
             if (src.startsWith("data:") && src !== rejected) {
