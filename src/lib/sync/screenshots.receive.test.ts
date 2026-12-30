@@ -11,6 +11,7 @@ const { invokeMock, getDownloadURL, refMock } = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: invokeMock,
+  Channel: class { id = 47; onmessage = (_percent: number) => {}; },
   convertFileSrc: vi.fn((p: string) => p),
 }));
 
@@ -71,6 +72,35 @@ describe("screenshot drag source", () => {
     getDownloadURL.mockReset();
     useSyncStore.getState().reset();
     invalidateStorageDownloadUrl("users/u1/screenshots/doc123/full.png");
+  });
+
+  it("releases a download slot when an unpublished original scrolls away", async () => {
+    useSyncStore.getState().setScreenshots([makeDoc({ status: "thumb" })], false);
+    const controller = new AbortController();
+    const pending = prepareScreenshotDragSource(cloudScreenshotPath("doc123", "abc"),
+      { signal: controller.signal, onProgress: vi.fn() });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("cancels native staging once, abort before acknowledgement = %s", async early => {
+    useSyncStore.getState().setScreenshots([makeDoc({ fullUrl: "https://example.test/image" })], false);
+    const controller = new AbortController();
+    const onProgress = vi.fn();
+    invokeMock.mockImplementation(async (command, { progress }) => {
+      if (command !== "stage_drag_image") return;
+      if (early) controller.abort();
+      progress.onmessage(0);
+      if (!early) controller.abort();
+      progress.onmessage(75);
+      throw new Error("cancelled");
+    });
+    await expect(prepareScreenshotDragSource(cloudScreenshotPath("doc123", "abc"),
+      { signal: controller.signal, onProgress })).rejects.toThrow("cancelled");
+    expect(invokeMock).toHaveBeenCalledWith("cancel_drag_image", { id: 47 });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(onProgress).not.toHaveBeenCalled();
   });
 
   it("holds the first cloud drag until the original is published", async () => {

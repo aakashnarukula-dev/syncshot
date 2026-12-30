@@ -458,6 +458,8 @@ pub fn run() {
             play_screenshot_sound,
             rename_screenshot_to_doc_id,
             download_temporary_image,
+            commands::stage_drag_image,
+            commands::cancel_drag_image,
             commands::prepare_local_drag_image,
             #[cfg(target_os = "macos")]
             staged_drag::start_staged_drag,

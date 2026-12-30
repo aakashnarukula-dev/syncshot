@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { startDragMock, prepareDragMock, releaseDragMock } = vi.hoisted(() => ({
   startDragMock: vi.fn().mockResolvedValue(undefined),
-  prepareDragMock: vi.fn((path: string) => Promise.resolve({ path, temporary: false })),
+  prepareDragMock: vi.fn((path: string, _transfer?: { signal: AbortSignal; onProgress: (n: number) => void }) => Promise.resolve({ path, temporary: false })),
   releaseDragMock: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -196,6 +196,9 @@ describe("ScreenshotThumbnail shelf", () => {
       fireEvent.scroll(scroller);
       expect(scroller.scrollLeft).toBe(1_200_000);
       expect(view.container.querySelectorAll("[data-rail-thumbnail]").length).toBeLessThanOrEqual(10);
+      const controls = view.container.querySelectorAll('[aria-label="Copy image"]');
+      expect(controls.length).toBeGreaterThan(0);
+      expect(controls.length).toBeLessThanOrEqual(4);
       expect(release).toHaveBeenCalled();
       fireEvent.wheel(scroller, { deltaX: -700 });
       fireEvent.scroll(scroller);
@@ -344,12 +347,12 @@ describe("ThumbnailItem", () => {
     const updated = { path: "/tmp/syncshot-drag-updated.png", temporary: true };
     prepareDragMock.mockResolvedValueOnce(previous).mockResolvedValueOnce(updated);
     const props = { onEdit: vi.fn(), onRemove: vi.fn(), readOnly: false };
-    const view = render(<ThumbnailItem {...props} path="syncshot-cloud://shot@previous" />);
+    const view = render(<ThumbnailItem {...props} path="/managed/previous.png" />);
     const button = view.getByRole("button", { name: "Open screenshot" });
     fireEvent.pointerDown(button, { button: 0 });
     await act(async () => { await vi.dynamicImportSettled(); });
     fireEvent.pointerUp(window);
-    view.rerender(<ThumbnailItem {...props} path="syncshot-cloud://shot@updated" />);
+    view.rerender(<ThumbnailItem {...props} path="/managed/updated.png" />);
     await waitFor(() => expect(releaseDragMock).toHaveBeenCalledWith(previous));
     fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
     await waitFor(() => expect(startDragMock).toHaveBeenCalledWith(
@@ -379,7 +382,7 @@ describe("ThumbnailItem", () => {
     const onDragStateChange = vi.fn();
     const onEdit = vi.fn();
     const view = render(
-      <ThumbnailItem path="syncshot-cloud://one" onEdit={onEdit} onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />,
+      <ThumbnailItem path="/managed/one.png" onEdit={onEdit} onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />,
     );
     const image = view.getByAltText("Screenshot preview");
     expect(image).toHaveAttribute("draggable", "false");
@@ -514,11 +517,19 @@ describe("ThumbnailItem", () => {
     const view = render(<ThumbnailItem path={path} onEdit={vi.fn()} onRemove={vi.fn()}
       readOnly={false} visible warmDrag onDragStateChange={onDragStateChange} />);
     try {
-      expect(view.getByText("Preparing to drag")).toBeTruthy();
+      const button = view.getByRole("button", { name: "Open screenshot" });
+      expect(view.queryByText("Preparing to drag")).toBeNull();
+      expect(button).toHaveAttribute("data-drag-disabled");
+      expect(button).toHaveClass("cursor-not-allowed");
       await waitFor(() => expect(prepareDragMock).toHaveBeenCalledOnce());
       expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
+      const transfer = prepareDragMock.mock.calls[0][1]!;
+      act(() => transfer.onProgress(45));
+      const cover = view.container.querySelector("[data-drag-readiness]")!;
+      expect(cover).toHaveStyle({ transform: "translateY(-45%)" });
+      expect(cover.querySelector("canvas")).toHaveStyle({ transform: "translateY(45%)" });
       await act(async () => { prepared({ path: "/tmp/syncshot-cloud-original.png", temporary: true }); });
-      expect(view.queryByText("Preparing to drag")).toBeNull();
+      expect(button).not.toHaveAttribute("data-drag-disabled");
       fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
       await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
         path: "/tmp/syncshot-drag-first.png", expectedPress: 17,
@@ -534,30 +545,53 @@ describe("ThumbnailItem", () => {
     }
   });
 
-  it("keeps AppKit out of a cold drag until the original is staged", async () => {
+  it.each([true, false])("blocks an early press, movement before ready = %s", async moveEarly => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     let ready!: (source: { path: string; temporary: boolean }) => void;
     prepareDragMock.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
-    vi.mocked(invoke).mockImplementation(async command =>
-      command === "staged_drag_press" ? 17 : command === "start_staged_drag" ? true : undefined,
-    );
     const onDragStateChange = vi.fn();
-    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
-      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
-    fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
-    await waitFor(() => expect(view.getByText("Preparing drag")).toBeTruthy());
-    expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
-    expect(startDragMock).not.toHaveBeenCalled();
+    const edit = vi.fn();
+    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={edit}
+      onRemove={vi.fn()} readOnly={false} visible warmDrag onDragStateChange={onDragStateChange} />);
+    const button = view.getByRole("button", { name: "Open screenshot" });
+    fireEvent(button, new Event("syncshot-image-press"));
+    const down = () => fireEvent.pointerDown(button, { button: 0, pointerId: 9, clientX: 10, clientY: 10 });
+    if (moveEarly) down();
+    await waitFor(() => expect(prepareDragMock).toHaveBeenCalledOnce());
+    if (moveEarly) fireEvent(button, new Event("syncshot-start-drag"));
     await act(async () => { ready({ path: "/tmp/syncshot-cloud-cold.png", temporary: true }); });
-    expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
-      path: "/tmp/syncshot-cloud-cold.png", expectedPress: 17,
-    }));
-    const result = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_staged_drag")?.[1] as
-      { onEnd: { onmessage: (dropped: boolean) => void } };
+    if (!moveEarly) down();
+    fireEvent.pointerMove(button, { buttons: 1, pointerId: 9, clientX: 30, clientY: 10 });
+    fireEvent(button, new Event("syncshot-start-drag"));
+    fireEvent.pointerUp(window);
+    fireEvent.click(button);
+    expect(edit).not.toHaveBeenCalled();
+    expect(onDragStateChange).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("staged_drag_press");
+    expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
     view.unmount();
-    expect(onDragStateChange.mock.calls).toEqual([[true]]);
-    result.onEnd.onmessage(true);
-    expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("cancels a scrolled-away original and ignores its late progress and completion", async () => {
+    let ready!: (source: { path: string; temporary: boolean }) => void;
+    prepareDragMock.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+    const props = { onEdit: vi.fn(), onRemove: vi.fn(), readOnly: false, visible: true, warmDrag: true };
+    const view = render(<ThumbnailItem {...props} path="syncshot-cloud://cold" />);
+    const button = view.getByRole("button", { name: "Open screenshot" });
+    fireEvent.mouseEnter(button);
+    await waitFor(() => expect(prepareDragMock).toHaveBeenCalledOnce());
+    const transfer = prepareDragMock.mock.calls[0][1]!;
+    view.rerender(<ThumbnailItem {...props} path="syncshot-cloud://new" />);
+    expect(transfer.signal.aborted).toBe(true);
+    await act(async () => {
+      transfer.onProgress(95);
+      ready({ path: "/tmp/syncshot-cloud-cold.png", temporary: true });
+    });
+    expect(button).toHaveAttribute("data-drag-disabled");
+    expect(view.container.querySelector("[data-drag-readiness]")).toBeNull();
+    expect(button).toHaveStyle({ filter: "blur(4px)" });
+    expect(releaseDragMock).toHaveBeenCalledWith({ path: "/tmp/syncshot-cloud-cold.png", temporary: true });
+    view.unmount();
   });
 
   it("abandons a pending remote drag if the button is released outside the shelf", async () => {
@@ -570,7 +604,7 @@ describe("ThumbnailItem", () => {
       command === "staged_drag_press" ? press : undefined,
     );
     const onDragStateChange = vi.fn();
-    const view = render(<ThumbnailItem path="syncshot-cloud://cold" onEdit={vi.fn()}
+    const view = render(<ThumbnailItem path="/managed/cold.png" onEdit={vi.fn()}
       onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
     await act(async () => {
       fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
@@ -595,7 +629,7 @@ describe("ThumbnailItem", () => {
     let press = 17;
     vi.mocked(invoke).mockImplementation(async command => command === "staged_drag_press" ? press : undefined);
     const onDragStateChange = vi.fn();
-    const view = render(<ThumbnailItem path="syncshot-cloud://older" onEdit={vi.fn()}
+    const view = render(<ThumbnailItem path="/managed/older.png" onEdit={vi.fn()}
       onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
     await act(async () => {
       fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
@@ -614,7 +648,7 @@ describe("ThumbnailItem", () => {
     const source = { path: "/tmp/syncshot-cloud-two.png", temporary: true };
     prepareDragMock.mockResolvedValueOnce(source);
     const view = render(
-      <ThumbnailItem path="syncshot-cloud://two" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />,
+      <ThumbnailItem path="/managed/two.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />,
     );
     const image = view.getByAltText("Screenshot preview");
     fireEvent.pointerDown(image, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });

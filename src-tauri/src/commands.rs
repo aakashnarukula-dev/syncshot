@@ -596,10 +596,54 @@ impl Drop for PartialDragFile {
     }
 }
 
-/// Stream a visible screenshot into a private temporary file. Warming a
-/// shelf tile never fills or evicts the in-memory cache of decoded previews.
 #[tauri::command]
 pub async fn download_temporary_image(url: String, name: String) -> Result<String, String> {
+    stream_temporary_image(url, name, None).await
+}
+
+type DragTransfers = Mutex<HashMap<u32, tokio::sync::oneshot::Sender<()>>>;
+
+fn drag_transfers() -> &'static DragTransfers {
+    static TRANSFERS: OnceLock<DragTransfers> = OnceLock::new();
+    TRANSFERS.get_or_init(Mutex::default)
+}
+
+#[tauri::command]
+pub fn cancel_drag_image(id: u32) {
+    if let Some(cancel) = drag_transfers().lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+        let _ = cancel.send(());
+    }
+}
+
+/// A channel belongs to one tile request, even when a rapid reversal
+/// creates another request for the same file. Never cancel an editor save.
+#[tauri::command]
+pub async fn stage_drag_image(
+    url: String,
+    name: String,
+    progress: tauri::ipc::Channel<u8>,
+) -> Result<String, String> {
+    let id = progress.id();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    drag_transfers().lock().map_err(|_| "Drag queue unavailable")?.insert(id, cancel);
+    // Acknowledge registration so an already unmounted tile can cancel.
+    let _ = progress.send(0);
+    let result = tokio::select! {
+        biased;
+        _ = cancelled => Err("Drag preparation cancelled".into()),
+        result = stream_temporary_image(url, name, Some(&progress)) => result,
+    };
+    drag_transfers().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    result
+}
+
+/// Stream directly to disk. The last part of the reveal belongs to the
+/// completed file, including flush, name validation and atomic publication.
+async fn stream_temporary_image(
+    url: String,
+    name: String,
+    progress: Option<&tauri::ipc::Channel<u8>>,
+) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     validate_synced_image_url(&url)?;
@@ -629,6 +673,8 @@ pub async fn download_temporary_image(url: String, name: String) -> Result<Strin
     let partial = PartialDragFile(partial);
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
+    let total = response.content_length().filter(|&n| n > 0);
+    let mut last_percent = 0;
     let mut header = Vec::with_capacity(64);
     while let Some(bytes) = response.chunk().await.map_err(|_| "Screenshot transfer was interrupted")? {
         size += bytes.len() as u64;
@@ -641,6 +687,13 @@ pub async fn download_temporary_image(url: String, name: String) -> Result<Strin
         let remaining = 64 - header.len();
         header.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
         file.write_all(&bytes).await.map_err(|error| error.to_string())?;
+        if let (Some(channel), Some(total)) = (progress, total) {
+            let percent = ((size * 95 / total).min(95)) as u8;
+            if percent >= last_percent + 5 {
+                let _ = channel.send(percent);
+                last_percent = percent;
+            }
+        }
     }
     if size == 0 {
         return Err("The screenshot file is empty".into());

@@ -159,7 +159,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @property BOOL pill;
 @property NSPoint origin;
 @property NSTimeInterval lastHover;
-@property BOOL ownsPointingCursor;
+@property(strong) NSCursor *railCursor;
 @property BOOL cursorProbePending;
 @property BOOL cursorProbeQueued;
 @property BOOL probingRail;
@@ -274,13 +274,16 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
             [weakMouse finishGenie:current.closing];
     });
 }
-- (void)setPointingCursor:(BOOL)pointing {
-    if (pointing) {
-        [NSCursor.pointingHandCursor set];
-    } else if (self.ownsPointingCursor && NSCursor.currentCursor == NSCursor.pointingHandCursor) {
+- (void)applyRailCursor:(NSCursor *)cursor {
+    if (cursor) {
+        [cursor set];
+    } else if (self.railCursor && NSCursor.currentCursor == self.railCursor) {
         [NSCursor.arrowCursor set];
     }
-    self.ownsPointingCursor = pointing;
+    self.railCursor = cursor;
+}
+- (void)setPointingCursor:(BOOL)pointing {
+    [self applyRailCursor:pointing ? NSCursor.pointingHandCursor : nil];
 }
 - (NSPoint)screenPointer { return NSEvent.mouseLocation; }
 - (BOOL)cursorPoint:(NSPoint *)point at:(NSPoint)pointer {
@@ -368,7 +371,8 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
          "const hit=document.elementFromPoint(p.x,p.y);"
          "const old=document.querySelector('[data-rail-hover]'),next=hit?.closest('[data-rail-thumbnail]');"
          "if(old!==next){old?.removeAttribute('data-rail-hover');next?.setAttribute('data-rail-hover','')}"
-         "return !!next};document.addEventListener('scroll',p.hit,{capture:true,passive:true})}"
+         "if(hit?.closest('[data-rail-image][data-drag-disabled]'))return 2;"
+         "return next?1:0};document.addEventListener('scroll',p.hit,{capture:true,passive:true})}"
          "p.x=%ld;p.y=%ld;return p.hit()})()",
         (long)floor(point.x), (long)floor(y)];
     __weak SyncShotRailMouse *weakMouse = self;
@@ -378,8 +382,10 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         mouse.cursorProbePending = NO;
         NSPoint current;
         if (!mouse.cursorSuppressedForDrag && [mouse cursorPoint:&current at:[mouse screenPointer]]) {
-            [mouse setPointingCursor:[mouse isPillPoint:current] ||
-                (mouse.probingRail && !error && [result isKindOfClass:NSNumber.class] && [result boolValue])];
+            NSInteger hit = mouse.probingRail && !error && [result isKindOfClass:NSNumber.class] ? [result integerValue] : 0;
+            if ([mouse isPillPoint:current]) [mouse setPointingCursor:YES];
+            else if (hit == 2) [mouse applyRailCursor:NSCursor.operationNotAllowedCursor];
+            else [mouse setPointingCursor:hit == 1];
         } else {
             [mouse setPointingCursor:NO];
         }
@@ -438,6 +444,10 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 - (NSEvent *)handle:(NSEvent *)event {
     WKWebView *view = self.view;
     if (!view || !view.window || event.window != view.window) return event;
+    // Momentum delivered after a press must not recycle the selected tile.
+    if (event.type == NSEventTypeScrollWheel) {
+        return (NSEvent.pressedMouseButtons & 1) && (self.tracking || self.cursorSuppressedForDrag) ? nil : event;
+    }
     NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
     CGFloat y = view.isFlipped ? point.y : NSHeight(view.bounds) - point.y;
     if (event.type == NSEventTypeLeftMouseUp) {
@@ -586,7 +596,7 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     }];
     mouse.followTimer.tolerance = 0.05;
     [[NSRunLoop mainRunLoop] addTimer:mouse.followTimer forMode:NSRunLoopCommonModes];
-    mouse.token = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+    mouse.token = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskScrollWheel
         handler:^NSEvent *(NSEvent *event) {
             SyncShotRailMouse *current = weakMouse;
             return current ? [current handle:event] : event;

@@ -111,7 +111,6 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       else ordered = undefined;
     }
     const changed = moved || !sameScreenshot(current!.item, next.item);
-    if (moved) ordered = undefined;
     if (changed) history.set(id, next);
     const existing = richHistory.get(id);
     if (row.item.thumbUrl || row.item.fullUrl) {

@@ -20,6 +20,9 @@ export interface DownloadUrlCache {
   clear: () => void;
 }
 
+// A long scroll through compact history can resolve thousands of Storage
+// paths. Keep a bounded working set of thumbnail and original URL pairs.
+const MAX_URLS = 256;
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
 
 export function createDownloadUrlCache(
@@ -34,13 +37,20 @@ export function createDownloadUrlCache(
   return {
     get(path: string): Promise<string> {
       const hit = cache.get(path);
-      if (hit && hit.expiresAt > now()) return Promise.resolve(hit.url);
+      if (hit) {
+        cache.delete(path);
+        if (hit.expiresAt > now()) {
+          cache.set(path, hit);
+          return Promise.resolve(hit.url);
+        }
+      }
       const pending = inFlight.get(path);
       if (pending) return pending;
       const p = fetcher(path).then(
         (url) => {
           if (inFlight.get(path) === p) {
             cache.set(path, { url, expiresAt: now() + ttlMs });
+            if (cache.size > MAX_URLS) cache.delete(cache.keys().next().value!);
             inFlight.delete(path);
           }
           return url;

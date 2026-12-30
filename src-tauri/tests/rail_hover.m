@@ -27,7 +27,7 @@
     return NSPointInRect(*point, self.view.bounds);
 }
 - (BOOL)isPillPoint:(NSPoint)point { return point.y < 38 && point.x < 40; }
-- (void)setPointingCursor:(BOOL)pointing { (void)pointing; }
+- (void)applyRailCursor:(NSCursor *)cursor { self.railCursor = cursor; }
 @end
 
 static void waitFor(BOOL (^done)(void)) {
@@ -96,7 +96,15 @@ int main(int argc, const char **argv) {
         evaluate(view, @"window.zones=[];window.addEventListener('syncshot-rail-hover',"
             "e=>window.zones.push(e.detail));true");
         check(probe, 90, 50, @"1,0");  // No prior click or mouse event.
+        assert(probe.railCursor == NSCursor.pointingHandCursor);
+        evaluate(view, @"document.querySelector('[data-rail-image]').setAttribute('data-drag-disabled','true');true");
+        check(probe, 90, 50, @"1,0");
+        assert(probe.railCursor == NSCursor.operationNotAllowedCursor);
         check(probe, 220, 14, @"1,0"); // Move from image to sibling action.
+        assert(probe.railCursor == NSCursor.pointingHandCursor);
+        evaluate(view, @"document.querySelector('[data-rail-image]').removeAttribute('data-drag-disabled');true");
+        check(probe, 90, 50, @"1,0");
+        assert(probe.railCursor == NSCursor.pointingHandCursor);
         check(probe, 95, 140, @"0,1");
         check(probe, 12, 16, @"0,0"); // Pill.
         check(probe, 90, 50, @"1,0");

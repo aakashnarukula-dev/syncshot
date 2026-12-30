@@ -38,6 +38,18 @@ describe("createDownloadUrlCache", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it("bounds URLs after deep scrolling and retains recently used paths", async () => {
+    const fetcher = vi.fn(async (path: string) => path);
+    const cache = createDownloadUrlCache(fetcher);
+    for (let i = 0; i < 256; i++) await cache.get(String(i));
+    await cache.get("0");
+    await cache.get("256");
+    await cache.get("0");
+    expect(fetcher).toHaveBeenCalledTimes(257);
+    await cache.get("1");
+    expect(fetcher).toHaveBeenCalledTimes(258);
+  });
+
   it("expires entries after the TTL and refetches", async () => {
     let nowMs = 0;
     const fetcher = vi.fn((p: string) => Promise.resolve(`url:${p}`));

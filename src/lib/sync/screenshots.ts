@@ -10,7 +10,7 @@
  * cloud thumbnail directly; full bytes are fetched only for explicit actions.
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   collection,
   deleteDoc,
@@ -724,12 +724,15 @@ export function clearPreloadedScreenshotImages(): void {
 // Inline pixels can arrive before Storage has the original. Only explicit
 // actions wait for the matching live document. Never poll, substitute a
 // preview for original bytes, or complete across an edit or account change.
-async function originalForAction(path: string): Promise<ScreenshotDoc | null> {
+async function originalForAction(path: string, signal?: AbortSignal): Promise<ScreenshotDoc | null> {
+  signal?.throwIfAborted();
   const item = findDocForCachePath(path);
   if (!isCloudScreenshotPath(path) || item?.status !== "thumb") return item;
   const owner = useSyncStore.getState().uid;
   return new Promise((resolve) => {
+    const abort = () => finish(null);
     const finish = (result: ScreenshotDoc | null) => {
+      signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
       unsubscribe();
       resolve(result);
@@ -740,6 +743,7 @@ async function originalForAction(path: string): Promise<ScreenshotDoc | null> {
       if (state.uid !== owner || next?.id !== item.id || next.sha256 !== item.sha256) finish(null);
       else if (next.status === "full" && next.fullPath) finish(next);
     });
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -942,7 +946,12 @@ export async function retainCaptureForImmediateDrag(path: string): Promise<void>
 }
 
 /** A real file for an OS drag, independent of the lifetime of its source. */
-export async function prepareScreenshotDragSource(path: string): Promise<ScreenshotDragSource> {
+export async function prepareScreenshotDragSource(
+  path: string,
+  transfer?: { signal: AbortSignal; onProgress: (percent: number) => void },
+): Promise<ScreenshotDragSource> {
+  transfer?.signal.throwIfAborted();
+  const owner = useSyncStore.getState().uid;
   const doc = findDocForCachePath(path);
   const id = doc?.id ?? cloudScreenshotId(path);
   const aliases = useSyncStore.getState().localCaptureDocIds;
@@ -956,16 +965,38 @@ export async function prepareScreenshotDragSource(path: string): Promise<Screens
     } catch { /* Staging expired; try the next source or the cloud original. */ }
   }
   if (!doc) throw new Error("Screenshot file is unavailable");
-  const original = await originalForAction(path);
+  const original = await originalForAction(path, transfer?.signal);
+  transfer?.signal.throwIfAborted();
   if (!original?.fullPath) throw new Error("Screenshot is still uploading");
 
   const url = await resolveScreenshotFullImageUrl(original);
   if (!url) throw new Error("Screenshot is still uploading");
-  const localPath = await invoke<string>("download_temporary_image", {
-    url,
-    name: receivedCacheName(original),
-  });
-  return { path: localPath, temporary: true };
+  transfer?.signal.throwIfAborted();
+  const current = findDocForCachePath(path);
+  if (owner !== useSyncStore.getState().uid || !current || current.id !== original.id ||
+      current.sha256 !== original.sha256 || current.fullPath !== original.fullPath) {
+    throw new Error("Screenshot changed during preparation");
+  }
+  const name = receivedCacheName(original);
+  if (!transfer) {
+    return { path: await invoke<string>("download_temporary_image", { url, name }), temporary: true };
+  }
+  const { signal, onProgress } = transfer;
+  const progress = new Channel<number>();
+  const cancel = () => { void invoke("cancel_drag_image", { id: progress.id }).catch(() => {}); };
+  progress.onmessage = percent => {
+    if (percent === 0) {
+      if (signal.aborted) cancel();
+      else signal.addEventListener("abort", cancel, { once: true });
+    } else if (!signal.aborted) onProgress(percent);
+  };
+  try {
+    const localPath = await invoke<string>("stage_drag_image", { url, name, progress });
+    return { path: localPath, temporary: true };
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    progress.onmessage = () => {};
+  }
 }
 
 export async function releaseScreenshotDragSource(source: ScreenshotDragSource): Promise<void> {

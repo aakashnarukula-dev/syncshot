@@ -279,7 +279,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
 // and a small overscan buffer mounted, even for a large synced library.
 const LIST_GAP = 12;
 // Keep only a few thumbnails on either side so reversing direction also hits the cache.
-const OVERSCAN = 3;
+const OVERSCAN = 2;
 const ITEM_WIDTH = 190;
 const SHELF_WIDTH = 1024;
 const dragWarmGate = new TaskGate(2);
@@ -495,10 +495,16 @@ function probeImage(url: string, timeoutMs?: number, cors = true): Promise<boole
 // Resolve `p`, or null if it rejects or doesn't settle within `ms` — so a
 // hung getDownloadURL() can't stall the fallback short of its terminal state.
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
-  return Promise.race([
-    p.catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
-  ]);
+  // Release each timer as soon as the lookup settles. A long flick can
+  // otherwise leave hundreds of already-resolved races pending for 5s.
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), ms);
+    const finish = (value: T | null) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    void p.then(finish, () => finish(null));
+  });
 }
 
 // Memoized: scroll-window shifts re-render the list container, and without
@@ -528,7 +534,7 @@ function iconForDrag(image: HTMLImageElement | null): string {
   } catch { return fallbackDragIcon; }
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, visible = false, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction }: ThumbnailItemProps) {
+export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, visible = true, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
@@ -578,6 +584,24 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     setIsExiting(false);
   }, [pinned]);
   const dragImageRef = useRef<HTMLImageElement>(null);
+  // A static blur covers quick scrolls. Allocate the reveal surface only
+  // after this tile actually enters the staging queue.
+  const loadingCanvas = useRef<HTMLCanvasElement>(null);
+  // Downsample the decoded thumbnail once. Scaling this tiny surface gives
+  // a soft preview without decoding the original or animating a blur filter.
+  const paintLoadingPreview = useCallback((image: HTMLImageElement | null) => {
+    const canvas = loadingCanvas.current;
+    if (!canvas || !image?.naturalWidth || !image.naturalHeight) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+    const width = image.naturalWidth * scale;
+    const height = image.naturalHeight * scale;
+    context.fillStyle = "#27272a";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+  }, []);
   const thumbnailRequest = useRef<ReturnType<typeof requestThumbUrl> | null>(null);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
@@ -597,11 +621,29 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // Ends a drag that is still waiting for its file when the button is released,
   // so the very next press starts a new drag instead of being ignored.
   const abandonPendingDragRef = useRef<(() => void) | null>(null);
-  // Shown only when a drag waits for a cold cloud download, so the user keeps
-  // holding the button instead of letting go before the OS drag can start.
+  // Only a permitted press waiting for native drag startup can show this hint.
   const [dragPending, setDragPending] = useState(false);
-  const [stagedDrag, setStagedDrag] = useState<{ path: string; state: "loading" | "ready" | "failed" }>();
-  const dragReadiness = stagedDrag?.path === path ? stagedDrag.state : "loading";
+  const [stagedDrag, setStagedDrag] = useState<{ path: string; state: "loading" | "ready" | "failed"; percent: number }>();
+  const staged = stagedDrag?.path === path;
+  const dragReadiness = staged ? stagedDrag.state : "loading";
+  const percent = staged ? stagedDrag.percent : 0;
+  const dragDisabled = isUploading || (!!cloudId && dragReadiness !== "ready");
+  // Readiness is latched on press. A download completing under a held
+  // pointer must never turn a disabled gesture into a native drag.
+  const blockedPress = useRef(false);
+  const pressSource = useRef<"appkit" | "pointer" | null>(null);
+  const latchPress = (source: "appkit" | "pointer") => {
+    // WebKit and AppKit can report the same down on different frames.
+    // Keep the first rejection even if the image finished between them.
+    const paired = pressSource.current !== null && pressSource.current !== source;
+    blockedPress.current = dragDisabled || (paired && blockedPress.current);
+    pressSource.current = paired ? null : source;
+  };
+  useLayoutEffect(() => {
+    if (!visible || !cloudId || !staged) return;
+    const image = dragImageRef.current;
+    paintLoadingPreview(image?.naturalWidth ? image : dragButtonRef.current?.querySelector("img") ?? null);
+  }, [visible, cloudId, path, staged, paintLoadingPreview]);
   const pointerHeldRef = useRef(false);
   const dragButtonRef = useRef<HTMLButtonElement>(null);
   const dragPointerRef = useRef<{ id: number; x: number; y: number; target: HTMLButtonElement } | null>(null);
@@ -647,23 +689,32 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       return previous.source;
     }
     if (previous) releaseDragPreparation();
-    const load = () => loadScreenshotActions().then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
-    if (cloudId) setStagedDrag({ path, state: "loading" });
+    const controller = new AbortController();
+    const onProgress = (percent: number) => {
+      if (!controller.signal.aborted) setStagedDrag({ path, state: "loading", percent });
+    };
+    const load = () => loadScreenshotActions().then(({ prepareScreenshotDragSource }) =>
+      cloudId ? prepareScreenshotDragSource(path, { signal: controller.signal, onProgress }) : prepareScreenshotDragSource(path));
+    if (cloudId) onProgress(0);
     const task = dragWarmGate.schedule(load, !background);
     const source = task.promise.then(result => {
       if (!result) throw new Error("Drag preparation cancelled");
       return result;
     });
     const preparing: NonNullable<typeof dragPreparationRef.current> = {
-      path, source, cancel: task.cancel, prioritize: task.prioritize,
+      path, source, prioritize: task.prioritize,
+      cancel: () => {
+        controller.abort();
+        task.cancel();
+      },
     };
     dragPreparationRef.current = preparing;
     void source.then(() => {
-      if (cloudId && dragPreparationRef.current === preparing) setStagedDrag({ path, state: "ready" });
+      if (cloudId && dragPreparationRef.current === preparing) setStagedDrag({ path, state: "ready", percent: 100 });
     }, () => {
       if (dragPreparationRef.current !== preparing) return;
       dragPreparationRef.current = null;
-      if (cloudId) setStagedDrag({ path, state: "failed" });
+      if (cloudId) setStagedDrag({ path, state: "failed", percent: 0 });
     });
     return source;
   }, [cloudId, path, releaseDragPreparation]);
@@ -671,6 +722,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // A tile can survive when a different version takes over the same slot.
   // Pending gestures and cached files belong to the old version.
   useLayoutEffect(() => () => {
+    if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
+    if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
     abandonPendingDragRef.current?.();
     releaseDragPreparation(path);
   }, [path, releaseDragPreparation]);
@@ -679,7 +732,9 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // only loads thumbnails. A hovered or pressed card can jump the queue.
   const cloudFileAvailable = Boolean(cloudOriginal);
   useEffect(() => {
+    if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
     if (!warmDrag) {
+      if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
       if (!dragActiveRef.current && !pointerHeldRef.current) {
         releaseDragPreparation(path);
         setStagedDrag(undefined);
@@ -694,6 +749,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   useEffect(() => {
     mountedRef.current = true;
     const onPointerUp = (event: PointerEvent) => {
+      pressSource.current = null;
       if (pointerHeldRef.current) dragDiagnostic(`pointer-${event.type === "pointercancel" ? "cancel" : "up"}`);
       pointerHeldRef.current = false;
       releaseDragPointer();
@@ -891,9 +947,16 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
   const beginDrag = () => {
     if (dragActiveRef.current) return;
+    if (blockedPress.current || dragDisabled || (cloudId && dragPreparationRef.current?.path !== path)) {
+      blockedPress.current = true;
+      dragDiagnostic("blocked loading");
+      releaseDragPointer();
+      pointerHeldRef.current = false;
+      return;
+    }
     const dragStartedAt = performance.now();
     const usesAppKit = navigator.platform.startsWith("Mac");
-    dragDiagnostic(`begin prepared=${dragPreparationRef.current ? "pending" : "none"}`);
+    dragDiagnostic(`begin prepared=${cloudId ? dragReadiness : "local"}`);
     dragActiveRef.current = true;
     onDragStateChange?.(true);
     if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
@@ -1104,6 +1167,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       beginDrag();
     };
     const end = () => {
+      pressSource.current = null;
       pointerHeldRef.current = false;
       releaseDragPointer();
       abandonPendingDragRef.current?.();
@@ -1111,6 +1175,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     const press = () => {
       openedPressRef.current = false;
       suppressDragClickRef.current = false;
+      latchPress("appkit");
+      if (cloudId && !isUploading) void prepareDrag().catch(() => {});
     };
     button?.addEventListener("syncshot-image-press", press);
     button?.addEventListener("syncshot-image-click", openPressedImage);
@@ -1160,12 +1226,18 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         isExiting && !pinned ? "-translate-x-full opacity-0" : "translate-x-0 opacity-100"
       }`}
     >
-      <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot" className="relative block size-full cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-white"
+      <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot"
+          style={cloudId && visible && !staged && !failed ? { filter: "blur(4px)" } : undefined}
+          data-drag-disabled={dragDisabled || undefined}
+          aria-busy={cloudId && dragReadiness === "loading" ? true : undefined}
+          className={cn("relative block size-full overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-white",
+            dragDisabled ? "cursor-not-allowed" : "cursor-pointer")}
           onMouseEnter={() => {
             if (isUploading) return;
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
+            if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
             dragWarmTimerRef.current = setTimeout(() => {
-              void prepareDrag(true).catch(() => {});
+              void prepareDrag().catch(() => {});
             }, 150);
           }}
           onMouseLeave={() => {
@@ -1173,12 +1245,16 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
             if (warmDrag) return;
             dragReleaseTimerRef.current = setTimeout(() => {
-              if (!dragActiveRef.current && !pointerHeldRef.current) releaseDragPreparation();
+              if (!dragActiveRef.current && !pointerHeldRef.current) {
+                releaseDragPreparation(path);
+                setStagedDrag(undefined);
+              }
             }, 10_000);
           }}
           onPointerDown={(event) => {
-            dragDiagnostic(`pointer-down button=${event.button} uploading=${isUploading} active=${dragActiveRef.current} prepared=${dragPreparationRef.current ? "yes" : "no"}`);
+            dragDiagnostic(`pointer-down button=${event.button} uploading=${isUploading} active=${dragActiveRef.current} prepared=${cloudId ? dragReadiness : "local"}`);
             if (event.button !== 0 || dragActiveRef.current) return;
+            latchPress("pointer");
             openedPressRef.current = false;
             suppressDragClickRef.current = false;
             if (isUploading) return;
@@ -1217,6 +1293,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       >
       {preview && (preview !== src || failed) && (!ready || failed) && (
         <img src={preview} alt="" aria-hidden="true" draggable={false}
+          onLoad={event => paintLoadingPreview(event.currentTarget)}
           onError={() => setRejected(preview)}
           className="pointer-events-none absolute inset-0 size-full rounded-lg object-contain" />
       )}
@@ -1263,7 +1340,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           // an inactive window and emits pointercancel during the handoff.
           // Track a small pointer movement ourselves, then start the OS drag.
           draggable={false}
-          onLoad={() => {
+          onLoad={event => {
+            paintLoadingPreview(event.currentTarget);
             setReady(true);
             setFailed(false);
           }}
@@ -1302,19 +1380,27 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
         />
       ) : null}
+      {cloudId && visible && staged && !failed && (src || preview) && (
+        <span aria-hidden="true" data-drag-readiness={dragReadiness}
+          className="pointer-events-none absolute inset-0 overflow-hidden motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out"
+          style={{ transform: `translateY(-${percent}%)` }}>
+          <canvas ref={loadingCanvas} width={24} height={19}
+            className="block size-full bg-zinc-800 motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out"
+            style={{ transform: `translateY(${percent}%)` }} />
+        </span>
+      )}
       </button>
 
-      {cloudId && visible && dragReadiness !== "ready" && !failed && !dragPending && !opening && (
-        <span data-drag-readiness={dragReadiness} role="status"
-          className="pointer-events-none absolute bottom-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-neutral-950/85 px-2 py-1 text-[10px] font-medium text-white">
-          {dragReadiness === "loading" && <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-          {dragReadiness === "failed" ? "Drag unavailable" : "Preparing to drag"}
-        </span>
+      {cloudId && visible && dragReadiness === "failed" && (
+        <button type="button" onClick={() => { void prepareDrag().catch(() => {}); }}
+          className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2 cursor-pointer whitespace-nowrap rounded-full bg-neutral-950/85 px-2 py-1 text-xs text-white">
+          Retry load
+        </button>
       )}
       {dragPending || opening ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md bg-neutral-950/50 text-white">
           <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          <span className="sr-only">{opening ? "Opening screenshot" : "Preparing drag"}</span>
+          <span className="sr-only">{opening ? "Opening screenshot" : "Starting drag"}</span>
         </div>
       ) : null}
 
@@ -1325,10 +1411,9 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </div>
       ) : null}
 
-      {/* Tile actions are hover/focus-gated and use a SOLID scrim, not
-          backdrop-blur: four always-composited blur layers per tile on a
-          transparent NSWindow is pure WindowServer tax. */}
-      {!readOnly && !isUploading && pinId ? (
+      {/* Overscan warms thumbnails only. Mount action icons and accessibility
+          controls as the tile enters the viewport. */}
+      {visible && !readOnly && !isUploading && pinId ? (
         <button
           type="button"
           onClick={(event) => {
@@ -1346,7 +1431,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </button>
       ) : null}
 
-      {!readOnly && !isUploading && !pinned && !pinBusy ? (
+      {visible && !readOnly && !isUploading && !pinned && !pinBusy ? (
         <button
           type="button"
           onClick={(e) => {
@@ -1362,7 +1447,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </button>
       ) : null}
 
-      {!isUploading ? (
+      {visible && !isUploading ? (
         <>
           <button
             type="button"
@@ -1391,7 +1476,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </>
       ) : null}
 
-      {!readOnly && !isUploading ? (
+      {visible && !readOnly && !isUploading ? (
         <button
           type="button"
           onClick={(e) => {
@@ -1412,7 +1497,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         </button>
       ) : null}
 
-      {!isUploading ? (
+      {visible && !isUploading ? (
         <button
           type="button"
           onClick={(e) => {
