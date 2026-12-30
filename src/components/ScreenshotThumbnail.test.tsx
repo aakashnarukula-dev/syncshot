@@ -500,6 +500,108 @@ describe("ThumbnailItem", () => {
     view.unmount();
   });
 
+  it("restores an older original without waiting behind busy network slots", async () => {
+    vi.useFakeTimers();
+    const previous = useSyncStore.getState();
+    const items = ["saved", "busy1", "busy2"].map(id => ({
+      id, sha256: "v1", status: "full", device: { uid: "test" }, fullPath: id,
+    } as ScreenshotDoc));
+    const props = { warmDrag: true, visible: true, onRemove: vi.fn(), onEdit: vi.fn(), readOnly: false };
+    const path = (id: string) => cloudScreenshotPath(id, "v1");
+    useSyncStore.setState({ uid: "test", screenshots: items });
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "stat_file" ? { size: 1024, mtimeMs: 1 } :
+      command === "prepare_local_drag_image" ? "/tmp/drag-link.png" : undefined);
+    const saved = { path: "/tmp/test-original.png", temporary: true };
+    prepareDragMock.mockResolvedValueOnce(saved);
+    const first = render(<ThumbnailItem {...props} path={path("saved")} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(75); await vi.dynamicImportSettled(); });
+    expect(first.getByRole("button", { name: "Open screenshot" })).not.toHaveAttribute("data-drag-disabled");
+    first.unmount();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    let finish!: (source: typeof saved) => void;
+    const busy = new Promise<typeof saved>(resolve => { finish = resolve; });
+    prepareDragMock.mockReturnValueOnce(busy).mockReturnValueOnce(busy);
+    const view = render(<><ThumbnailItem {...props} path={path("busy1")} /><ThumbnailItem {...props} path={path("busy2")} /></>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(75); await vi.dynamicImportSettled(); });
+    expect(prepareDragMock).toHaveBeenCalledTimes(3);
+    const again = render(<ThumbnailItem {...props} path={path("saved")} />);
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const button = again.container.querySelector("[data-rail-image]")!;
+      expect(button).not.toHaveAttribute("data-drag-disabled");
+      fireEvent(button, new Event("syncshot-image-press"));
+      fireEvent(button, new Event("syncshot-start-drag"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(startDragMock).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith("prepare_local_drag_image", { path: saved.path });
+      expect(startDragMock.mock.calls[0][0].item).toEqual(["/tmp/drag-link.png"]);
+      expect(prepareDragMock).toHaveBeenCalledTimes(3);
+      startDragMock.mock.calls[0][1]({ result: "Cancelled" });
+    } finally {
+      view.unmount();
+      again.unmount();
+      useSyncStore.setState({ uid: previous.uid, screenshots: previous.screenshots });
+      finish({ path: "/tmp/test-busy", temporary: false });
+      await act(async () => { await vi.dynamicImportSettled(); });
+    }
+  });
+
+  it("prepares only one older neighbor after a pause and reuses it on entry", async () => {
+    vi.useFakeTimers();
+    const previous = useSyncStore.getState().screenshots;
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: "next-" + i, sha256: "v1", status: "full", fullPath: "image-" + i,
+    } as ScreenshotDoc));
+    const paths = items.map(item => cloudScreenshotPath(item.id, item.sha256));
+    useSyncStore.setState({ screenshots: items });
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} />);
+    const advance = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await vi.dynamicImportSettled();
+    });
+    try {
+      const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+      Object.defineProperty(scroller, "clientWidth", { value: 1024 });
+      fireEvent.resize(window);
+      await advance(449);
+      expect(prepareDragMock.mock.calls.map(([path]) => path)).toEqual(paths.slice(0, 5));
+      await advance(1);
+      expect(prepareDragMock.mock.calls.map(([path]) => path)).toEqual(paths.slice(0, 6));
+      scroller.scrollLeft = 202;
+      fireEvent.scroll(scroller);
+      expect(view.container.querySelectorAll("[data-rail-image]")[5]).not.toHaveAttribute("data-drag-disabled");
+      await advance(100);
+      expect(prepareDragMock).toHaveBeenCalledTimes(6);
+      view.rerender(<ScreenshotThumbnail {...columnProps} paths={paths} isCollapsed />);
+      await advance(1000);
+      expect(prepareDragMock).toHaveBeenCalledTimes(6);
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ screenshots: previous });
+    }
+  });
+
+  it("starts the inactive hovered original first and ignores fleeting tiles", async () => {
+    vi.useFakeTimers();
+    const previous = useSyncStore.getState().screenshots;
+    const items = ["other", "target"].map(id => ({ id, sha256: "v1", status: "full", fullPath: id } as ScreenshotDoc));
+    useSyncStore.setState({ screenshots: items });
+    const props = { warmDrag: true, visible: true, onRemove: vi.fn(), onEdit: vi.fn(), readOnly: false };
+    const view = render(<>{items.map(item => <ThumbnailItem key={item.id} {...props} path={cloudScreenshotPath(item.id, item.sha256)} />)}</>);
+    try {
+      const button = view.getAllByRole("button", { name: "Open screenshot" })[1];
+      button.closest("[data-rail-thumbnail]")!.setAttribute("data-rail-hover", "");
+      fireEvent(button, new Event("syncshot-image-hover"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(35); await vi.dynamicImportSettled(); });
+      expect(prepareDragMock).toHaveBeenCalledOnce();
+      expect(prepareDragMock.mock.calls[0][0]).toBe(cloudScreenshotPath("target", "v1"));
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ screenshots: previous });
+    }
+  });
+
   it("shows visible cloud drag readiness and transfers the staged original on the first ready press", async () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     const previous = useSyncStore.getState().screenshots;

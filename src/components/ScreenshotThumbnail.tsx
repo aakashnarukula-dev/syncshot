@@ -11,7 +11,8 @@ import { setHistoryViewport, useSyncStore } from "@/stores/syncStore";
 import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
 import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath, screenshotById } from "@/lib/sync/order";
 import { computeWindowRange, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
-import { TaskGate } from "@/lib/taskGate";
+import { dragFileSession, hasDragFile, parkDragFile, takeDragFile } from "@/lib/sync/dragFiles";
+import { TaskGate, type GateHandle } from "@/lib/taskGate";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
 import type { ColumnView } from "@/App";
 
@@ -422,7 +423,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
                 <ThumbnailItem
                   path={path}
                   visible={visible}
-                  warmDrag={visible}
+                  warmDrag={visible || (revealed && index === layout.visibleEnd && isCloudScreenshotPath(path))}
                   onEdit={onEdit}
                   onRemove={onRemove}
                   readOnly={isReadOnly(path)}
@@ -612,6 +613,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const dragPreparationRef = useRef<{
     path: string;
     source: Promise<ScreenshotDragSource>;
+    session: number;
+    ready: boolean;
     cancel?: () => void;
     prioritize?: () => void;
   } | null>(null);
@@ -674,8 +677,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (expectedPath !== undefined && expectedPath !== pending?.path) return;
     dragPreparationRef.current = null;
     if (pending) {
+      const reusable = pending.ready;
       pending.cancel?.();
       void pending.source.then(async (source) => {
+        if (reusable && await parkDragFile(pending.path, source, pending.session)) return;
         const { releaseScreenshotDragSource } = await loadScreenshotActions();
         await releaseScreenshotDragSource(source);
       }).catch(() => {});
@@ -695,22 +700,37 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     };
     const load = () => loadScreenshotActions().then(({ prepareScreenshotDragSource }) =>
       cloudId ? prepareScreenshotDragSource(path, { signal: controller.signal, onProgress }) : prepareScreenshotDragSource(path));
-    if (cloudId) onProgress(0);
-    const task = dragWarmGate.schedule(load, !background);
-    const source = task.promise.then(result => {
+    const session = dragFileSession();
+    let task: GateHandle<ScreenshotDragSource> | undefined;
+    let priority = !background;
+    const download = async () => {
+      controller.signal.throwIfAborted();
+      if (session !== dragFileSession()) throw new Error("Drag session ended");
+      if (cloudId) onProgress(0);
+      task = dragWarmGate.schedule(load, priority);
+      const result = await task.promise;
       if (!result) throw new Error("Drag preparation cancelled");
       return result;
-    });
+    };
+    const cached = cloudId ? takeDragFile(path) : undefined;
+    const source = cached ? cached.then(file => file ?? download()) : download();
     const preparing: NonNullable<typeof dragPreparationRef.current> = {
-      path, source, prioritize: task.prioritize,
+      path, source, session, ready: false,
+      prioritize: () => {
+        priority = true;
+        task?.prioritize();
+      },
       cancel: () => {
         controller.abort();
-        task.cancel();
+        task?.cancel();
       },
     };
     dragPreparationRef.current = preparing;
     void source.then(() => {
-      if (cloudId && dragPreparationRef.current === preparing) setStagedDrag({ path, state: "ready", percent: 100 });
+      if (cloudId && dragPreparationRef.current === preparing) {
+        preparing.ready = true;
+        setStagedDrag({ path, state: "ready", percent: 100 });
+      }
     }, () => {
       if (dragPreparationRef.current !== preparing) return;
       dragPreparationRef.current = null;
@@ -728,8 +748,9 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     releaseDragPreparation(path);
   }, [path, releaseDragPreparation]);
 
-  // Wait for the viewport to settle before staging originals. Fast scrolling
-  // only loads thumbnails. A hovered or pressed card can jump the queue.
+  // Reuse a completed file immediately. For cold files, skip transient tiles
+  // during a flick and give the pointer first choice of the two transfer slots.
+  // Only the next older image can queue speculatively after a longer pause.
   const cloudFileAvailable = Boolean(cloudOriginal);
   useEffect(() => {
     if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
@@ -742,9 +763,16 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       return;
     }
     if (isUploading || (cloudId && !cloudFileAvailable)) return;
-    const timer = setTimeout(() => { void prepareDrag(true).catch(() => {}); }, cloudId ? 200 : 0);
+    if (cloudId && visible && hasDragFile(path)) {
+      void prepareDrag(true).catch(() => {});
+      return;
+    }
+    const timer = setTimeout(() => {
+      const hovered = dragButtonRef.current?.closest("[data-rail-hover]");
+      void prepareDrag(!hovered).catch(() => {});
+    }, !cloudId ? 0 : visible ? 72 : 450);
     return () => clearTimeout(timer);
-  }, [warmDrag, isUploading, cloudId, cloudFileAvailable, path, prepareDrag, releaseDragPreparation]);
+  }, [warmDrag, visible, isUploading, cloudId, cloudFileAvailable, path, prepareDrag, releaseDragPreparation]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1178,11 +1206,21 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       latchPress("appkit");
       if (cloudId && !isUploading) void prepareDrag().catch(() => {});
     };
+    // WebKit may omit mouseenter while another application is active.
+    const hover = () => {
+      if (!cloudId || !visible || !cloudFileAvailable || dragReadiness === "ready") return;
+      if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
+      dragWarmTimerRef.current = setTimeout(() => {
+        if (button?.closest("[data-rail-hover]")) void prepareDrag().catch(() => {});
+      }, 32);
+    };
+    button?.addEventListener("syncshot-image-hover", hover);
     button?.addEventListener("syncshot-image-press", press);
     button?.addEventListener("syncshot-image-click", openPressedImage);
     button?.addEventListener("syncshot-start-drag", start);
     button?.addEventListener("syncshot-end-drag", end);
     return () => {
+      button?.removeEventListener("syncshot-image-hover", hover);
       button?.removeEventListener("syncshot-image-press", press);
       button?.removeEventListener("syncshot-image-click", openPressedImage);
       button?.removeEventListener("syncshot-start-drag", start);
@@ -1238,7 +1276,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
             dragWarmTimerRef.current = setTimeout(() => {
               void prepareDrag().catch(() => {});
-            }, 150);
+            }, cloudFileAvailable ? 32 : 150);
           }}
           onMouseLeave={() => {
             if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);

@@ -95,17 +95,20 @@ int main(int argc, const char **argv) {
         probe.launcher = NSMakeRect(0, 282, 40, 38);
         evaluate(view, @"window.zones=[];window.addEventListener('syncshot-rail-hover',"
             "e=>window.zones.push(e.detail));true");
+        evaluate(view, @"window.visits=0;document.addEventListener('syncshot-image-hover',()=>window.visits++,true);true");
         check(probe, 90, 50, @"1,0");  // No prior click or mouse event.
         assert(probe.railCursor == NSCursor.pointingHandCursor);
         evaluate(view, @"document.querySelector('[data-rail-image]').setAttribute('data-drag-disabled','true');true");
         check(probe, 90, 50, @"1,0");
         assert(probe.railCursor == NSCursor.operationNotAllowedCursor);
+        assert([evaluate(view, @"window.visits") isEqualToString:@"1"]);
         check(probe, 220, 14, @"1,0"); // Move from image to sibling action.
         assert(probe.railCursor == NSCursor.pointingHandCursor);
         evaluate(view, @"document.querySelector('[data-rail-image]').removeAttribute('data-drag-disabled');true");
         check(probe, 90, 50, @"1,0");
         assert(probe.railCursor == NSCursor.pointingHandCursor);
         check(probe, 95, 140, @"0,1");
+        assert([evaluate(view, @"window.visits") isEqualToString:@"2"]);
         check(probe, 12, 16, @"0,0"); // Pill.
         check(probe, 90, 50, @"1,0");
         assert(evaluate(view, @"getComputedStyle(document.querySelectorAll('.rail-action')[1]).pointerEvents==='none'").boolValue);

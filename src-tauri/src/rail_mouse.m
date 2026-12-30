@@ -370,7 +370,8 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
          "if(!p){p=window.__syncshotPointer={};p.hit=()=>{"
          "const hit=document.elementFromPoint(p.x,p.y);"
          "const old=document.querySelector('[data-rail-hover]'),next=hit?.closest('[data-rail-thumbnail]');"
-         "if(old!==next){old?.removeAttribute('data-rail-hover');next?.setAttribute('data-rail-hover','')}"
+         "if(old!==next){old?.removeAttribute('data-rail-hover');next?.setAttribute('data-rail-hover','');"
+         "next?.querySelector('[data-rail-image]')?.dispatchEvent(new Event('syncshot-image-hover'))}"
          "if(hit?.closest('[data-rail-image][data-drag-disabled]'))return 2;"
          "return next?1:0};document.addEventListener('scroll',p.hit,{capture:true,passive:true})}"
          "p.x=%ld;p.y=%ld;return p.hit()})()",

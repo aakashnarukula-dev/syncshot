@@ -7,9 +7,10 @@
  *   -> updateDoc(status:'full', fullPath, bytes)
  *
  * Receive path: subscribe to a small newest-first page. Tiles stream the tiny
- * cloud thumbnail directly; full bytes are fetched only for explicit actions.
+ * cloud thumbnail directly. Dragging stages a small window of originals on disk.
  */
 
+import { clearDragFiles } from "./dragFiles";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   collection,
@@ -717,6 +718,7 @@ export function preloadScreenshotImages(
 
 /** Clear native full-image bytes at an auth boundary. */
 export function clearPreloadedScreenshotImages(): void {
+  clearDragFiles();
   for (const [path, link] of recentDragCaptures) releaseRecentCapture(path, link);
   void invoke("clear_remote_image_cache").catch(() => {});
 }
