@@ -77,27 +77,19 @@ export function mergePinnedItems<T extends {
   return [...pins, ...recent.filter((item) => !item.pinned)];
 }
 
-/**
- * Cheap identity signature for a screenshot snapshot: covers every field a
- * consumer actually renders/acts on (id, status, createdAt, blob paths) plus
- * the window's hasMore flag. The engine uses it to SKIP the store write for
- * echo snapshots (cache replays, unrelated-field touches) — every skipped
- * write is a full App re-render avoided while uploads/downloads churn.
- */
-export function screenshotsSignature(
-  items: ScreenshotDoc[],
-  hasMore: boolean,
-): string {
-  let sig = hasMore ? "1" : "0";
-  for (const i of items) {
-    sig += `|${i.id}:${i.sha256}:${i.status}:${i.createdAt ?? ""}:${i.thumbPath}:${i.thumbUrl ?? ""}:${i.preview ?? ""}:${i.fullPath ?? ""}:${i.fullUrl ?? ""}:${i.pinned ? 1 : 0}:${i.pinnedAt ?? ""}`;
-  }
-  return sig;
+/** Compare records without building a signature containing every preview and URL. */
+export function sameScreenshot(a: ScreenshotDoc, b: ScreenshotDoc): boolean {
+  return a.id === b.id && a.sha256 === b.sha256 && a.createdAt === b.createdAt &&
+    a.status === b.status && a.thumbPath === b.thumbPath && a.fullPath === b.fullPath &&
+    a.thumbUrl === b.thumbUrl && a.fullUrl === b.fullUrl && a.preview === b.preview &&
+    a.width === b.width && a.height === b.height && a.bytes === b.bytes && a.mime === b.mime &&
+    a.pinned === b.pinned && a.pinnedAt === b.pinnedAt &&
+    a.device.uid === b.device.uid && a.device.deviceId === b.device.deviceId &&
+    a.device.name === b.device.name && a.device.platform === b.device.platform;
 }
 
 /**
- * Cheap identity signature for a clipboard snapshot — the clipboard twin of
- * `screenshotsSignature`. Covers everything a card renders or reorders on:
+ * Cheap identity signature for the fields a clipboard card renders or reorders on:
  * membership + order (id), the pinned flag, and createdAt (null while the
  * server timestamp resolves). `text` needs no hashing: a doc's text is
  * immutable, so the id already pins it. The engine skips the store write for
@@ -122,15 +114,6 @@ export function imageSizeError(size: number): string | null {
 /** Max clipboard text size synced (spec: 100 KB cap to stay well under 1 MB). */
 export const CLIPBOARD_MAX_BYTES = 100 * 1024;
 
-/**
- * Screenshot listener paging. The Library grid lazy-loads: it subscribes to a
- * small FIRST window (enough to fill the viewport + a little overscan — the Mac
- * grid shows ~5–12 tiles) and GROWS the live window by one page each time the
- * user scrolls near the bottom (see subscribeScreenshots / its loadMore). This
- * replaces the old fixed limit(100) that fetched + rendered every shot up front
- * and made the user wait.
- */
-export const SCREENSHOTS_PAGE_SIZE = 16;
 /** Clipboard listener page size (spec). */
 export const CLIPBOARD_LIMIT = 200;
 

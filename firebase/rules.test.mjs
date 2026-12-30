@@ -1,7 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, setDoc, getDoc, Timestamp } from 'firebase/firestore';
+import {
+ doc, setDoc, getDoc, Timestamp, collection, deleteDoc, documentId,
+ getDocsFromServer, limit, orderBy, query, startAfter, where,
+} from 'firebase/firestore';
 import { ref, uploadBytes, getBytes, listAll } from 'firebase/storage';
 let env;
 before(async () => {
@@ -48,4 +52,25 @@ test('only named release files permit public download', async () => {
  }
  await assertFails(getBytes(ref(storage, paths[2])));
  await assertFails(listAll(ref(storage, 'releases/android')));
+});
+
+test('the Mac history cursor crosses tied timestamps and a deleted boundary under owner rules', async () => {
+ const timestamp = new Timestamp(150, 123456);
+ await env.withSecurityRulesDisabled(async context => {
+  const fixtures = collection(context.firestore(), 'users', 'paid', 'screenshots');
+  await Promise.all(['c', 'b', 'a'].map(id => setDoc(doc(fixtures, id), { createdAt: timestamp })));
+  await setDoc(doc(fixtures, 'older'), { createdAt: new Timestamp(150, 122000) });
+ });
+ const owner = collection(env.authenticatedContext('paid').firestore(), 'users', 'paid', 'screenshots');
+ const sort = [orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc')];
+ const first = await assertSucceeds(getDocsFromServer(query(owner, ...sort, limit(2))));
+ assert.deepEqual(first.docs.map(item => item.id), ['c', 'b']);
+ await assertSucceeds(deleteDoc(doc(owner, 'b')));
+ const anchor = first.docs[1].get('createdAt');
+ const second = await assertSucceeds(getDocsFromServer(query(owner, ...sort, startAfter(anchor, 'b'), limit(2))));
+ assert.deepEqual(second.docs.map(item => item.id), ['a', 'older']);
+ const visible = await assertSucceeds(getDocsFromServer(query(owner, where(documentId(), 'in', ['a', 'b']))));
+ assert.deepEqual(visible.docs.map(item => item.id), ['a']);
+ const other = collection(env.authenticatedContext('trial').firestore(), 'users', 'paid', 'screenshots');
+ await assertFails(getDocsFromServer(query(other, ...sort, startAfter(anchor, 'b'), limit(2))));
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ClipboardDoc, ScreenshotDoc } from "./types";
-import { clipboardSignature, mergePinnedItems, screenshotsSignature } from "./types";
+import { clipboardSignature, mergePinnedItems, sameScreenshot } from "./types";
 
 function makeDoc(overrides: Partial<ScreenshotDoc> = {}): ScreenshotDoc {
   return {
@@ -19,38 +19,18 @@ function makeDoc(overrides: Partial<ScreenshotDoc> = {}): ScreenshotDoc {
   };
 }
 
-describe("screenshotsSignature", () => {
-  it("is stable for identical doc sets (echo snapshots can be skipped)", () => {
-    const a = [makeDoc(), makeDoc({ id: "Doc00000000000000002" })];
-    const b = [makeDoc(), makeDoc({ id: "Doc00000000000000002" })];
-    expect(screenshotsSignature(a, true)).toBe(screenshotsSignature(b, true));
+describe("sameScreenshot", () => {
+  it("ignores identical Firebase echoes", () => {
+    expect(sameScreenshot(makeDoc(), makeDoc())).toBe(true);
   });
 
-  it("changes when status flips thumb -> full", () => {
-    const a = [makeDoc({ status: "thumb", fullPath: null })];
-    const b = [makeDoc({ status: "full" })];
-    expect(screenshotsSignature(a, false)).not.toBe(screenshotsSignature(b, false));
-  });
-
-  it("changes when a screenshot is pinned or unpinned", () => {
-    const pinned = makeDoc({ pinned: true, pinnedAt: 2000 });
-    expect(screenshotsSignature([makeDoc()], false)).not.toBe(screenshotsSignature([pinned], false));
-  });
-
-  it("changes when createdAt resolves from null to a server timestamp", () => {
-    const a = [makeDoc({ createdAt: null })];
-    const b = [makeDoc({ createdAt: 123 })];
-    expect(screenshotsSignature(a, false)).not.toBe(screenshotsSignature(b, false));
-  });
-
-  it("changes with hasMore, order, and membership", () => {
-    const one = [makeDoc()];
-    const two = [makeDoc(), makeDoc({ id: "Doc00000000000000002" })];
-    expect(screenshotsSignature(one, true)).not.toBe(screenshotsSignature(one, false));
-    expect(screenshotsSignature(one, true)).not.toBe(screenshotsSignature(two, true));
-    expect(screenshotsSignature(two, true)).not.toBe(
-      screenshotsSignature([...two].reverse(), true),
-    );
+  it("notices render and action changes", () => {
+    const original = makeDoc();
+    for (const change of [
+      { id: "another" }, { status: "thumb" as const, fullPath: null },
+      { pinned: true, pinnedAt: 2000 }, { createdAt: null },
+      { fullUrl: "some-url" }, { width: 864 },
+    ]) expect(sameScreenshot(original, makeDoc(change))).toBe(false);
   });
 });
 

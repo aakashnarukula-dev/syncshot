@@ -291,7 +291,9 @@ it("renders bounded inline previews without a Storage lookup and rejects non-ima
 });
 
 it("notices a repaired preview even when the encoded length stays the same", async () => {
-  const { screenshotsSignature } = await import("./types");
-  const signature = (preview: string) => screenshotsSignature([makeDoc({ preview })], false);
-  expect(signature("data:image/png;base64,AAAA")).not.toBe(signature("data:image/png;base64,BBBB"));
+  const { sameScreenshot } = await import("./types");
+  expect(sameScreenshot(
+    makeDoc({ preview: "data:image/png;base64,AAAA" }),
+    makeDoc({ preview: "data:image/png;base64,BBBB" }),
+  )).toBe(false);
 });

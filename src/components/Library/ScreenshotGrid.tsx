@@ -21,8 +21,7 @@ export function ScreenshotGrid({ paired, onOpenPairing }: ScreenshotGridProps) {
   const sentinelRef = useRef<HTMLDivElement>(null);
 
   // Lazy paging: when the sentinel below the grid scrolls within ~600px of the
-  // viewport, pull the next older page. The engine GROWS the live Firestore
-  // window (subscribeScreenshots) so we never fetch all 100+ shots up front.
+  // viewport, pull the next page through the history cursor.
   // Re-running on screenshots.length lets a page that lands still inside the
   // prefetch margin immediately trigger the next one.
   useEffect(() => {

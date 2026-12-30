@@ -228,7 +228,6 @@ function MainApp() {
   const isCapturingRef = useRef(false);
   const [thumbs, setThumbs] = useState<string[]>([]);
   const thumbsRef = useRef<string[]>([]);
-  const pillPageLoadingRef = useRef(false);
   // A local scan or Firestore callback can observe a file while deletion is
   // still running. Suppress those paths until the operation settles so an
   // optimistic delete/replace cannot visually resurrect the old screenshot.
@@ -424,14 +423,8 @@ function MainApp() {
     });
   }, [updateThumbs]);
 
-  const loadOlderPillPage = useCallback(async () => {
-    if (pillPageLoadingRef.current) return;
-    pillPageLoadingRef.current = true;
-    try {
-      if (useSyncStore.getState().screenshotsHasMore) loadMoreScreenshots();
-    } finally {
-      pillPageLoadingRef.current = false;
-    }
+  const loadOlderPillPage = useCallback(() => {
+    if (useSyncStore.getState().screenshotsHasMore) loadMoreScreenshots();
   }, []);
 
   // The capture publisher renames an own-capture cache file to carry its doc id
@@ -845,9 +838,8 @@ function MainApp() {
     })();
   }, [legacyCacheDir, syncAuthState]);
 
-  // Cloud-only rail. Firestore already delivers newest-first and grows only
-  // when the user scrolls. Keep short-lived capture/editor staging files until
-  // their upload maps them to a stable cloud id; never hydrate from disk.
+  // Project the screenshot catalog onto the rail. Keep capture/editor staging
+  // files until upload replaces them with their stable cloud identity.
   useEffect(() => {
     const syncCloudRail = () => {
       const state = useSyncStore.getState();

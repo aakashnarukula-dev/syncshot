@@ -7,9 +7,9 @@ import { Check, ChevronUp, Copy, Crop, Download, ImageOff, Link2, Loader2, Pin, 
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { useSyncStore } from "@/stores/syncStore";
+import { setHistoryViewport, useSyncStore } from "@/stores/syncStore";
 import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
-import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath } from "@/lib/sync/order";
+import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath, screenshotById } from "@/lib/sync/order";
 import { computeWindowRange, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
 import { TaskGate } from "@/lib/taskGate";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
@@ -92,11 +92,13 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
       event.preventDefault();
       if (!event.shiftKey && Math.abs(dx) < Math.abs(event.deltaY)) return;
       const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1;
-      list.scrollLeft = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, list.scrollLeft + dx * step));
+      const old = list.scrollLeft;
+      list.scrollLeft = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, old + dx * step));
+      if (dx > 0 && old >= list.scrollWidth - list.clientWidth - 1) onLoadMore?.();
     };
     shelf.addEventListener("wheel", scroll, { passive: false });
     return () => shelf.removeEventListener("wheel", scroll);
-  }, []);
+  }, [onLoadMore]);
 
   useEffect(() => {
     if (isCollapsed) return;
@@ -330,7 +332,10 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
 
   const syncLayout = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || !revealed || !el.clientWidth) return;
+    if (!el || !revealed || !el.clientWidth) {
+      setHistoryViewport([]);
+      return;
+    }
     const viewport = Math.max(1, el.clientWidth - 24);
     const pending = pendingReveal.current;
     if (pending && pending.path === revealPath) {
@@ -342,6 +347,9 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
     // Read the real scroll position. Metadata, images and drag sources can
     // finish independently. Only an explicit capture reveal writes here.
     const next = layoutAt(el.scrollLeft, viewport, paths.length);
+    setHistoryViewport(paths.slice(next.visibleStart, next.visibleEnd)
+      .map(path => cloudScreenshotId(path) ?? localIds[path])
+      .filter((id): id is string => !!id));
     setLayout(prev =>
       prev.start === next.start && prev.end === next.end &&
       prev.visibleStart === next.visibleStart && prev.visibleEnd === next.visibleEnd ? prev : next,
@@ -349,7 +357,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
     if (shouldLoadMore(el.scrollLeft, viewport, windowTotalWidth(paths.length, ITEM_WIDTH, LIST_GAP), ITEM_WIDTH + LIST_GAP)) {
       onLoadMore?.();
     }
-  }, [onLoadMore, paths.length, revealPath, revealed]);
+  }, [localIds, onLoadMore, paths, revealPath, revealed]);
 
   useLayoutEffect(() => {
     if (revealPath && revealPath !== lastRevealed.current && revealIndex >= 0) {
@@ -359,6 +367,8 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
     window.addEventListener("resize", syncLayout);
     return () => window.removeEventListener("resize", syncLayout);
   }, [revealIndex, revealPath, syncLayout]);
+
+  useEffect(() => () => setHistoryViewport([]), []);
 
   if (paths.length === 0) {
     return (
@@ -504,23 +514,25 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
-  const pinned = useSyncStore((state) => !!pinId && state.screenshots.some((item) => item.id === pinId && item.pinned));
-  const cloudOriginal = useSyncStore(state => cloudId ? state.screenshots
-    .find(item => item.id === cloudId && path === cloudScreenshotPath(item.id, item.sha256) &&
-      item.status === "full" && !!item.fullPath) : undefined);
+  const pinned = useSyncStore((state) => !!pinId && !!screenshotById(state.screenshots, pinId)?.pinned);
+  const cloudOriginal = useSyncStore(state => {
+    const item = cloudId ? screenshotById(state.screenshots, cloudId) : undefined;
+    return item?.status === "full" && item.fullPath && path === cloudScreenshotPath(item.id, item.sha256)
+      ? item : undefined;
+  });
   const [pinBusy, setPinBusy] = useState(false);
   // New Mac/Android uploads persist a tokenized thumbnail URL in Firestore.
   // The URL avoids a separate Storage metadata round trip.
   const directRemoteSrc = useSyncStore((state) => {
     if (!cloudId) return "";
-    const item = state.screenshots.find((candidate) => candidate.id === cloudId);
+    const item = screenshotById(state.screenshots, cloudId);
     const url = item?.thumbUrl ?? "";
     if (!url || !item?.sha256 || url.includes("syncshotVersion=")) return url;
     return `${url}${url.includes("?") ? "&" : "?"}syncshotVersion=${encodeURIComponent(item.sha256)}`;
   });
   const inlineSrc = useSyncStore((state) => {
     if (!cloudId) return "";
-    const item = state.screenshots.find((shot) => shot.id === cloudId);
+    const item = screenshotById(state.screenshots, cloudId);
     return item && path === cloudScreenshotPath(item.id, item.sha256) ? item.preview ?? "" : "";
   });
   const [rejected, setRejected] = useState("");

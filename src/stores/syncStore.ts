@@ -18,7 +18,7 @@ interface SyncState {
   email: string | null;
   deviceName: string;
   screenshots: ScreenshotDoc[];
-  /** The live subscription window came back full — older shots can be paged in
+  /** A cursor can load another page of older screenshots
    *  (drives the grid's load-more sentinel). */
   screenshotsHasMore: boolean;
   /**
@@ -129,22 +129,31 @@ export const useSyncStore = create<SyncStore>()(
   })),
 );
 
-// The sync engine owns the live, GROWING Firestore subscription; it registers
-// that subscription's page-grow callback here so the Library grid can pull in
-// older screenshots (on near-bottom scroll) WITHOUT importing the engine or
-// holding the subscription itself. Kept OUT of reactive state on purpose — a
-// function-identity change must never trigger a re-render.
-let loadMoreScreenshotsImpl: (() => void) | null = null;
+// Scroll events only send visible IDs and leave the reactive store untouched.
+let historyControls: {
+  uid: string;
+  loadMore(): void;
+  setViewport(ids: string[]): void;
+  remove(id: string): void;
+} | null = null;
+let historyViewport: string[] = [];
 
-/** Engine: register (or clear, on sign-out) the active subscription's grower. */
-export function registerScreenshotLoadMore(fn: (() => void) | null): void {
-  loadMoreScreenshotsImpl = fn;
+export function registerScreenshotHistory(controls: typeof historyControls): void {
+  historyControls = controls;
+  historyControls?.setViewport(historyViewport);
 }
 
-/** Grid: request the next older page of screenshots. No-op until the engine has
- *  a live subscription, or once every shot is already loaded. */
 export function loadMoreScreenshots(): void {
-  loadMoreScreenshotsImpl?.();
+  historyControls?.loadMore();
+}
+
+export function setHistoryViewport(ids: string[]): void {
+  historyViewport = ids;
+  historyControls?.setViewport(ids);
+}
+
+export function removeHistoryScreenshot(uid: string, id: string): void {
+  if (historyControls?.uid === uid) historyControls.remove(id);
 }
 
 // The publisher renames an own-capture cache file to carry its doc id

@@ -15,6 +15,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDocsFromServer,
   runTransaction,
   limit,
@@ -22,31 +23,35 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  startAfter,
   updateDoc,
   where,
   Timestamp,
   type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { renameCapturePath, useSyncStore } from "@/stores/syncStore";
+import { removeHistoryScreenshot, renameCapturePath, useSyncStore } from "@/stores/syncStore";
 import {
   cloudScreenshotId,
   cloudScreenshotPath,
   isCloudScreenshotPath,
   isImportScreenshotPath,
   isSyncedCacheFile,
+  screenshotById,
 } from "./order";
 import { db, storage } from "./firebase";
 import { sha256Hex } from "./hash";
 import { retryWatch } from "./retryWatch";
+import { screenshotHistoryIndex, type HistoryCursor, type HistoryRow } from "./historyIndex";
+import { createScreenshotHistory, HISTORY_PAGE_SIZE, RECENT_SCREENSHOTS, type HistorySnapshot } from "./screenshotHistory";
 import { makeInlineThumb, makeThumb } from "./thumbs";
 import { createDownloadUrlCache } from "./downloadUrlCache";
 import { cacheThumbBlob, cacheThumbDataUrl, getCachedThumbUrl, requestRemoteThumbUrl, thumbnailSession } from "@/lib/thumbCache";
 import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
 import {
-  SCREENSHOTS_PAGE_SIZE,
   imageSizeError,
-  mergePinnedItems,
   type DeviceRef,
   type ScreenshotDoc,
 } from "./types";
@@ -113,111 +118,70 @@ function mapDoc(id: string, data: DocumentData): ScreenshotDoc {
   };
 }
 
-/** Handle to a live, growing screenshot subscription. */
-export interface ScreenshotsSubscription {
-  /** Stop the realtime listener. */
-  unsubscribe: () => void;
-  /**
-   * Grow the live window by one page (reveals older shots). No-op while a grow
-   * is already in flight, or once the end of the collection has been reached.
-   */
-  loadMore: () => void;
+function historyRow(snapshot: QueryDocumentSnapshot): HistoryRow {
+  const data = snapshot.data({ serverTimestamps: "estimate" });
+  const createdAt = data.createdAt;
+  return {
+    item: mapDoc(snapshot.id, data),
+    cursor: {
+      id: snapshot.id,
+      time: createdAt instanceof Timestamp ? [createdAt.seconds, createdAt.nanoseconds] : null,
+    },
+  };
 }
 
-/**
- * A live, GROWING subscription to the newest screenshots (createdAt desc).
- *
- * Instead of fetching every shot up front — the old fixed limit(100), which
- * made the user wait while 100+ docs + images loaded — we subscribe to a small
- * first window (SCREENSHOTS_PAGE_SIZE, enough to fill the viewport plus
- * overscan) and grow that window by one page each time `loadMore()` is called
- * (the grid calls it as the user scrolls near the bottom).
- *
- * We grow the `limit` of a SINGLE realtime query rather than stitching together
- * per-page startAfter() cursors: one onSnapshot keeps the WHOLE loaded window
- * live, so a brand-new capture still streams to the TOP and edits/deletes
- * inside the window stay realtime — with none of the manual merge/dedup or
- * page-boundary drift that multiple independent page listeners would incur.
- * Firestore serves the unchanged overlap from its local cache on each grow, so
- * only the newly-revealed older docs cost reads.
- *
- * `onChange` is called with the current window, `hasMore` — true when the
- * window came back full (older shots probably exist beyond it; once a grow
- * returns fewer docs than requested we've hit the end and `loadMore()` no-ops) —
- * and `fromCache` (Firestore served this snapshot from its LOCAL cache, not the
- * server). The full-set delete-reconcile must trust ONLY authoritative server
- * snapshots: a from-cache snapshot can momentarily replay a stale/empty set and
- * would wrongly purge still-present shots.
- */
+function afterScreenshot(cursor: HistoryCursor) {
+  const value = cursor.time ? new Timestamp(...cursor.time) : null;
+  return startAfter(value, cursor.id);
+}
+
+/** One small live feed, a pin query, and one viewport watch for older rows.
+ * Paging uses the complete Firestore cursor, including the doc ID tie-breaker. */
 export function subscribeScreenshots(
   uid: string,
-  onChange: (items: ScreenshotDoc[], hasMore: boolean, fromCache: boolean) => void,
-  onError?: (err: Error) => void,
-): ScreenshotsSubscription {
-  let windowSize = SCREENSHOTS_PAGE_SIZE;
-  let lastSize = 0;
-  let growing = false;
-  let unsub: (() => void) | null = null;
-  let recent: ScreenshotDoc[] | null = null;
-  let pinned: ScreenshotDoc[] = [];
-  let fromCache = true;
-  const emit = () => {
-    if (!recent) return;
-    const hasMore = lastSize >= windowSize;
-    onChange(mergePinnedItems(recent, hasMore || fromCache ? pinned : []), hasMore, fromCache);
-  };
-  const unsubPinned = retryWatch((healthy, failed) => onSnapshot(
-    query(screenshotsCol(uid), where("pinned", "==", true)),
-    (snap) => {
-      if (!snap.metadata.fromCache) healthy();
-      pinned = snap.docs.map((d) => mapDoc(d.id, d.data({ serverTimestamps: "estimate" })));
-      if (!growing) emit();
-    },
-    failed,
-  ), onError);
-
-  const subscribe = () => {
-    unsub?.();
-    const q = query(
-      screenshotsCol(uid),
-      orderBy("createdAt", "desc"),
-      limit(windowSize),
-    );
-    unsub = retryWatch((healthy, failed) => onSnapshot(
-      q,
-      { includeMetadataChanges: true },
-      (snap) => {
-        if (!snap.metadata.fromCache) healthy();
-        lastSize = snap.size;
-        growing = false;
-        recent = snap.docs.map((d) => mapDoc(d.id, { ...d.data(), pinnedAt: d.get("pinnedAt", { serverTimestamps: "estimate" }) }));
-        fromCache = snap.metadata.fromCache;
-        emit();
+  onChange: (items: ScreenshotDoc[], hasMore: boolean) => void,
+  onRecent: (items: ScreenshotDoc[]) => void,
+  onError?: (err: unknown) => void,
+) {
+  const col = screenshotsCol(uid);
+  const ordered = [orderBy("createdAt", "desc"), orderBy(documentId(), "desc")];
+  const byIds = (ids: string[]) => query(col, where(documentId(), "in", ids));
+  const watch = (source: Query<DocumentData>, next: (snapshot: HistorySnapshot) => void) =>
+    retryWatch((healthy, failed) => onSnapshot(source, { includeMetadataChanges: true }, snapshot => {
+      if (!snapshot.metadata.fromCache) healthy();
+      next({
+        rows: snapshot.docs.map(historyRow),
+        fromCache: snapshot.metadata.fromCache,
+        pending: snapshot.metadata.hasPendingWrites,
+      });
+    }, failed), onError);
+  return createScreenshotHistory({
+    feed: {
+      watchRecent: next => watch(query(col, ...ordered, limit(RECENT_SCREENSHOTS)), next),
+      watchPins: next => watch(query(col, where("pinned", "==", true)), next),
+      watchVisible: (ids, next) => watch(byIds(ids), next),
+      async older(after) {
+        const snapshot = await getDocsFromServer(query(col, ...ordered, afterScreenshot(after), limit(HISTORY_PAGE_SIZE)));
+        // These are already-published historical rows. A locally pending
+        // mutation must not become a durable cursor or an authoritative absence.
+        if (snapshot.metadata.hasPendingWrites) throw new Error("Screenshot history has pending changes");
+        return { rows: snapshot.docs.map(historyRow), hasMore: snapshot.size === HISTORY_PAGE_SIZE };
       },
-      (err) => {
-        growing = false;
-        failed(err);
+      async lookup(ids) {
+        const snapshot = await getDocsFromServer(byIds(ids));
+        if (snapshot.metadata.hasPendingWrites) throw new Error("Screenshot history has pending changes");
+        return snapshot.docs.map(historyRow);
       },
-    ), onError);
-  };
-
-  subscribe();
-
-  return {
-    unsubscribe: () => {
-      unsub?.();
-      unsub = null;
-      unsubPinned();
     },
-    loadMore: () => {
-      // Nothing left to fetch if the last window wasn't even full (we already
-      // have everything), or a grow is already pending.
-      if (growing || lastSize < windowSize) return;
-      growing = true;
-      windowSize += SCREENSHOTS_PAGE_SIZE;
-      subscribe();
+    index: screenshotHistoryIndex(uid),
+    onChange,
+    onRecent,
+    seedPreview(item) {
+      const path = cloudScreenshotPath(item.id, item.sha256);
+      if (item.preview && !getCachedThumbUrl(path)) cacheThumbDataUrl(path, item.preview);
     },
-  };
+    onError,
+  });
 }
 
 export async function setScreenshotPinned(uid: string, id: string, pinned: boolean, pinnedAt?: number | null): Promise<void> {
@@ -881,12 +845,12 @@ export function findDocForCachePath(path: string): ScreenshotDoc | null {
   const { screenshots, localCaptureDocIds } = useSyncStore.getState();
   const byName = cacheDocId(path);
   if (byName) {
-    const match = screenshots.find((s) => s.id === byName);
+    const match = screenshotById(screenshots, byName);
     if (match) return match;
   }
   const mappedId = localCaptureDocIds[path];
   if (mappedId) {
-    const match = screenshots.find((s) => s.id === mappedId);
+    const match = screenshotById(screenshots, mappedId);
     if (match) return match;
   }
   return null;
@@ -1091,6 +1055,7 @@ async function deleteDocAndBlobs(
     })),
   );
   await deleteDoc(doc(screenshotsCol(uid), id));
+  removeHistoryScreenshot(uid, id);
 }
 
 /** Image extensions a received shot may be cached under. The receive path saves

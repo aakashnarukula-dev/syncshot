@@ -62,6 +62,17 @@ export function cacheDocId(path: string): string | null {
   return id || null;
 }
 
+const screenshotIndexes = new WeakMap<ScreenshotDoc[], Map<string, ScreenshotDoc>>();
+
+export function screenshotById(items: ScreenshotDoc[], id: string): ScreenshotDoc | undefined {
+  let index = screenshotIndexes.get(items);
+  if (!index) {
+    index = new Map(items.map(item => [item.id, item]));
+    screenshotIndexes.set(items, index);
+  }
+  return index.get(id);
+}
+
 /**
  * Resolve the Firestore screenshot doc backing a local cache PATH, for either
  * kind of cached shot:
@@ -79,12 +90,12 @@ export function findDocForCachePath(path: string): ScreenshotDoc | null {
   const { screenshots, localCaptureDocIds } = useSyncStore.getState();
   const byName = cacheDocId(path);
   if (byName) {
-    const match = screenshots.find((s) => s.id === byName);
+    const match = screenshotById(screenshots, byName);
     if (match) return match;
   }
   const mappedId = localCaptureDocIds[path];
   if (mappedId) {
-    const match = screenshots.find((s) => s.id === mappedId);
+    const match = screenshotById(screenshots, mappedId);
     if (match) return match;
   }
   return null;

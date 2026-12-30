@@ -16,7 +16,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   incomingScreenshotPreview,
   incomingScreenshotSaved,
-  registerScreenshotLoadMore,
+  registerScreenshotHistory,
   useSyncStore,
 } from "@/stores/syncStore";
 import { logout, watchAuth } from "./firebase";
@@ -35,7 +35,6 @@ import {
 import { subscribeClipboard, writeClipboardEntry } from "./clipboard";
 import {
   clipboardSignature,
-  screenshotsSignature,
   type ClipboardDoc,
   type DeviceRef,
   type ScreenshotDoc,
@@ -59,7 +58,10 @@ async function refreshSyncAccess() {
     if (generation !== accessGeneration || store().uid !== uid) return;
     if (access.state === "licensed" || access.state === "trial") {
       if (listeningUid !== uid) startListeners(uid);
-    } else if (access.state === "expired") stopListeners();
+    } else if (access.state === "expired") {
+      stopListeners();
+      store().setScreenshots([], false);
+    }
   } finally { if (checkingGeneration === generation) checkingGeneration = null; }
 }
 let device: DeviceRef | null = null;
@@ -72,13 +74,7 @@ let unsubAuth: (() => void) | null = null;
 let unlistenNewShot: UnlistenFn | null = null;
 let unlistenClipChanged: UnlistenFn | null = null;
 
-// Signature of the last snapshot written to the store. Firestore fires plenty
-// of echo snapshots (cache replays, latency-compensation double-fires) whose
-// rendered content is identical; skipping the store write for those avoids a
-// full App re-render per echo while uploads/downloads churn.
-let lastScreenshotsSig: string | null = null;
-// Same skip for clipboard snapshots — without it every echo snapshot replaced
-// the store array identity and re-rendered all ~200 clipboard cards.
+// Skip Firestore echoes that do not change clipboard cards.
 let lastClipboardSig: string | null = null;
 // Newest clipboard hash seen (any device) — suppresses echo when we re-copy a
 // remote entry (set_clipboard_text would otherwise bounce back via the poller).
@@ -120,69 +116,39 @@ function markFreshIncoming(item: ScreenshotDoc): void {
   }
 }
 
-function handleScreenshots(
-  items: ScreenshotDoc[],
-  hasMore: boolean,
-  fromCache: boolean,
-): void {
-  const uid = store().uid;
-  if (uid) backfillScreenshotThumbUrls(uid, items);
-  const sig = screenshotsSignature(items, hasMore);
-  if (sig !== lastScreenshotsSig) {
-    lastScreenshotsSig = sig;
-    preloadScreenshotImages(items);
-    store().setScreenshots(items, hasMore);
-  }
-
-  if (!fromCache) {
-    if (!incomingBaselineReady) {
-      incomingHighWater = items.reduce(
-        (latest, item) => Math.max(latest, item.createdAt ?? Number.NEGATIVE_INFINITY),
-        Number.NEGATIVE_INFINITY,
-      );
-      for (const item of items) {
-        knownIncomingIds.add(item.id);
-        if (
-          item.device.deviceId !== deviceId &&
-          item.createdAt !== null &&
-          item.createdAt >= listenerStartedAt
-        ) {
-          markFreshIncoming(item);
-        }
-      }
-      incomingBaselineReady = true;
-    } else {
-      const fresh = items.filter(
-        (item) =>
-          !knownIncomingIds.has(item.id) &&
-          item.device.deviceId !== deviceId &&
-          item.createdAt !== null &&
-          (item.createdAt >= incomingHighWater || item.createdAt >= listenerStartedAt),
-      );
-      for (const item of fresh) {
-        markFreshIncoming(item);
-      }
-      incomingHighWater = items.reduce(
-        (latest, item) => Math.max(latest, item.createdAt ?? Number.NEGATIVE_INFINITY),
-        incomingHighWater,
-      );
-      for (const item of items) knownIncomingIds.add(item.id);
-    }
-  }
-
+function handleScreenshotCatalog(items: ScreenshotDoc[], hasMore: boolean): void {
+  store().setScreenshots(items, hasMore);
   for (const item of items) {
-    if (
-      item.status === "full" &&
-      item.fullPath &&
-      item.device.deviceId !== deviceId &&
-      freshIncomingIds.delete(item.id)
-    ) {
-      // Cloud-only Mac: no full-image download on arrival. The rail already
-      // paints the tiny Firebase thumbnail; full bytes are fetched only when
-      // the user opens/copies/drags the shot.
+    if (item.status === "full" && item.fullPath && freshIncomingIds.delete(item.id)) {
       incomingScreenshotSaved(item, cloudScreenshotPath(item.id, item.sha256));
     }
   }
+}
+
+/** Only the authoritative live head can announce a new capture. Browsing
+ * history or reopening the disk index must never resurface the shelf. */
+function handleRecentScreenshots(items: ScreenshotDoc[]): void {
+  const uid = store().uid;
+  if (uid) backfillScreenshotThumbUrls(uid, items);
+  preloadScreenshotImages(items);
+
+  const threshold = incomingBaselineReady && Number.isFinite(incomingHighWater)
+    ? Math.min(incomingHighWater, listenerStartedAt) : listenerStartedAt;
+  for (const item of items) {
+    if (!knownIncomingIds.has(item.id) && item.device.deviceId !== deviceId &&
+        item.createdAt !== null && item.createdAt >= threshold) {
+      markFreshIncoming(item);
+      if (item.status === "full" && item.fullPath && freshIncomingIds.delete(item.id)) {
+        incomingScreenshotSaved(item, cloudScreenshotPath(item.id, item.sha256));
+      }
+    }
+    knownIncomingIds.add(item.id);
+    if (item.createdAt !== null) incomingHighWater = Math.max(incomingHighWater, item.createdAt);
+  }
+  // A burst that scrolls the head forward cannot spool up an unbounded set.
+  while (knownIncomingIds.size > 128) knownIncomingIds.delete(knownIncomingIds.values().next().value!);
+  while (freshIncomingIds.size > 128) freshIncomingIds.delete(freshIncomingIds.values().next().value!);
+  incomingBaselineReady = true;
 }
 
 function handleClipboard(items: ClipboardDoc[], recentHash: string | null): void {
@@ -203,10 +169,9 @@ function stopListeners(): void {
   unsubScreenshots = null;
   if (presenceTimer) clearInterval(presenceTimer);
   presenceTimer = null;
-  registerScreenshotLoadMore(null);
+  registerScreenshotHistory(null);
   unsubClipboard?.();
   unsubClipboard = null;
-  lastScreenshotsSig = null;
   lastClipboardSig = null;
   incomingBaselineReady = false;
   incomingHighWater = Number.NEGATIVE_INFINITY;
@@ -240,13 +205,11 @@ function startListeners(uid: string): void {
     touchCurrentDevice(true);
     presenceTimer = setInterval(() => touchCurrentDevice(), 60_000);
   }
-  const screenshots = subscribeScreenshots(uid, handleScreenshots, (err) =>
+  const screenshots = subscribeScreenshots(uid, handleScreenshotCatalog, handleRecentScreenshots, (err) =>
     console.error("screenshots listener error:", err),
   );
   unsubScreenshots = screenshots.unsubscribe;
-  // Expose the page-grower to the Library grid (via the store) so scrolling near
-  // the bottom pulls in older shots instead of fetching all 100+ up front.
-  registerScreenshotLoadMore(screenshots.loadMore);
+  registerScreenshotHistory({ uid, ...screenshots });
   unsubClipboard = subscribeClipboard(uid, handleClipboard, (err) =>
     console.error("clipboard listener error:", err),
   );
