@@ -20,7 +20,7 @@ import {
   registerRenameCapturePath,
   useSyncStore,
 } from "@/stores/syncStore";
-import { cacheThumbBlob, cacheThumbDataUrl, clearThumbs, cloneThumb, dropThumb, getCachedThumbUrl } from "@/lib/thumbCache";
+import { cacheThumbBlob, cacheThumbDataUrl, clearThumbs, cloneThumb, dropThumb, editorThumbnail, getCachedThumbUrl } from "@/lib/thumbCache";
 // Firebase-FREE column ordering (own module so the heavy Firebase SDK stays off
 // this startup-critical path): order the edge column by each screenshot's true
 // creation time, not file mtime.
@@ -243,7 +243,8 @@ function MainApp() {
   const [isCollapsed, setIsCollapsed] = useState(true);
   const isCollapsedRef = useRef(true);
   const pendingCopies = useRef(new Set<symbol>());
-  const railActionHold = useRef<{ kind: "action" | "drop" | "copy" } | null>(null);
+  const railActionHold = useRef<"action" | "drop" | null>(null);
+  const railPointerInside = useRef(false);
   const railTransition = useRef({ serial: Promise.resolve(), generation: 0, moving: false });
   // Which list the edge column shows: local screenshot thumbnails or the
   // synced copied-text history. Ref mirrors state for stale-closure-free reads.
@@ -511,18 +512,14 @@ function MainApp() {
     if (pendingCopies.current.size) return true;
     const hold = railActionHold.current;
     if (hold && idleMs === 0) return true;
-    // Resume normal hover handling at the copy deadline. A re-entry during
-    // the native pointer check can then invalidate the in-flight close.
-    if (hold?.kind === "copy") railActionHold.current = null;
-    if (hold?.kind !== "action") {
-      const hovered = await invoke<boolean>("rail_hover_blocks_close", {
-        idleMs: hold ? 0 : idleMs,
-      }).catch(() => false);
-      if (hovered) {
-        if (hold?.kind === "drop" && railActionHold.current === hold) railActionHold.current = null;
-        return true;
-      }
-    }
+    // Deadlines end the minimum hold, never the hover. Release before
+    // awaiting AppKit so a re-entry invalidates this timer's close and a
+    // newer gesture can start its own independent hold.
+    railActionHold.current = null;
+    const hovered = await invoke<boolean>("rail_hover_blocks_close", {
+      idleMs: hold ? 0 : idleMs,
+    }).catch(() => railPointerInside.current);
+    if (hovered) return true;
     if (activeScreenshotDrags.current > 0) return true;
     if (!railPressHeld.current) return false;
     const held = await invoke<boolean>("primary_mouse_button_down").catch(() => false);
@@ -545,8 +542,9 @@ function MainApp() {
     const hover = async (event: Event) => {
       const zone = (event as CustomEvent<string>).detail;
       const token = ++revision;
-      if (zone === "icon" || zone === "row") {
-        if (railActionHold.current?.kind === "drop") railActionHold.current = null;
+      railPointerInside.current = zone === "icon" || zone === "row";
+      if (railPointerInside.current) {
+        if (railActionHold.current === "drop") railActionHold.current = null;
         recordRailActivity();
       }
       if (zone === "icon" && isCollapsedRef.current && !isCapturingRef.current) {
@@ -569,9 +567,9 @@ function MainApp() {
     };
   }, [mode, openSignal, railInUse, recordRailActivity, setColumnViewBoth, setRailCollapsed]);
 
-  const keepRailOpenAfterAction = useCallback((kind: "action" | "drop" | "copy" = "action") => {
+  const keepRailOpenAfterAction = useCallback((kind: "action" | "drop" = "action") => {
     if (modeRef.current !== "thumbnail" || isCollapsedRef.current) return;
-    railActionHold.current = { kind };
+    railActionHold.current = kind;
     restartRailTimer();
   }, [restartRailTimer]);
   // A virtual tile can disappear mid-copy. The shelf owns each operation
@@ -579,10 +577,10 @@ function MainApp() {
   const beginRailCopy = useCallback(() => {
     const token = Symbol();
     pendingCopies.current.add(token);
-    keepRailOpenAfterAction("copy");
+    keepRailOpenAfterAction();
     return () => {
       if (pendingCopies.current.delete(token) && !pendingCopies.current.size) {
-        keepRailOpenAfterAction("copy");
+        keepRailOpenAfterAction();
       }
     };
   }, [keepRailOpenAfterAction]);
@@ -1470,13 +1468,17 @@ function MainApp() {
         const { findDocForCachePath, resolveScreenshotFullImageUrl, resolveScreenshotThumbnailUrl } = await import("@/lib/sync/screenshots");
         const item = findDocForCachePath(path);
         if (item && (isCloudScreenshotPath(path) || item.status === "full")) {
-          const [full, thumb] = await Promise.all([
+          // Show pixels already available in the rail while the original
+          // opens. Never block a full image on a second Storage metadata RPC.
+          const [full, cachedPreview] = await Promise.all([
             resolveScreenshotFullImageUrl(item),
-            resolveScreenshotThumbnailUrl(item).catch(() => null),
+            editorThumbnail(cloudScreenshotPath(item.id, item.sha256)).catch(() => undefined),
           ]);
+          const thumb = !full || (!cachedPreview && item.thumbUrl)
+            ? await resolveScreenshotThumbnailUrl(item).catch(() => null) : null;
           imageUrl = full ?? thumb ?? undefined;
           if (!imageUrl) throw new Error("Screenshot preview is still being prepared.");
-          previewUrl = thumb ?? undefined;
+          previewUrl = cachedPreview ?? item.preview ?? thumb ?? undefined;
           readOnly = !full;
         } else if (isCloudScreenshotPath(path)) {
           throw new Error("Screenshot is no longer available.");

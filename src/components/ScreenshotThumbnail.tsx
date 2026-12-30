@@ -8,7 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { setHistoryViewport, useSyncStore } from "@/stores/syncStore";
-import { dropThumb, getCachedThumbUrl, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
+import { dropThumb, getCachedThumbUrl, peekInlineThumb, requestRemoteThumbUrl, requestThumbUrl } from "@/lib/thumbCache";
 import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImportScreenshotPath, screenshotById } from "@/lib/sync/order";
 import { computeWindowRange, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
 import { dragFileSession, hasDragFile, parkDragFile, takeDragFile } from "@/lib/sync/dragFiles";
@@ -644,7 +644,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const inlineSrc = useSyncStore((state) => {
     if (!cloudId) return "";
     const item = screenshotById(state.screenshots, cloudId);
-    return item && path === cloudScreenshotPath(item.id, item.sha256) ? item.preview ?? "" : "";
+    return item && path === cloudScreenshotPath(item.id, item.sha256) ? item.preview || peekInlineThumb(path) || "" : "";
   });
   const [rejected, setRejected] = useState("");
   // Cache-first: a tile whose thumbnail blob URL is already in the module
@@ -855,12 +855,14 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       void prepareDrag(true).catch(() => {});
       return;
     }
+    // Give missing thumbnail pixels the network first. Hover and press
+    // promote the intended original independently, as do parked file hits.
     const timer = setTimeout(() => {
       const hovered = dragButtonRef.current?.closest("[data-rail-hover]");
       void prepareDrag(!hovered).catch(() => {});
-    }, !cloudId ? 0 : visible ? 72 : 450);
+    }, !cloudId ? 0 : loadingThumbnail ? 600 : visible ? 72 : 450);
     return () => clearTimeout(timer);
-  }, [warmDrag, visible, isUploading, cloudId, cloudFileAvailable, path, prepareDrag, releaseDragPreparation]);
+  }, [warmDrag, visible, loadingThumbnail, isUploading, cloudId, cloudFileAvailable, path, prepareDrag, releaseDragPreparation]);
 
   useEffect(() => {
     mountedRef.current = true;

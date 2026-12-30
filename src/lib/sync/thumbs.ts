@@ -1,14 +1,15 @@
 /**
- * makeThumb — 320px WebP thumbnail + natural dimensions for a capture Blob.
+ * makeThumb — 320px thumbnailnail + natural dimensions for a capture Blob.
  *
  * Preferred path: a shared module Web Worker (thumb.worker.ts) does the decode
  * + scale + encode off the main thread — zero main-thread jank even for retina
  * full-res PNGs. Fallback path (worker/OffscreenCanvas unavailable, worker
  * crash, or a per-image worker failure): the original main-thread
- * `<img>` + `<canvas>` pipeline, byte-for-byte the old behavior.
+ * `<img>` + `<canvas>` pipeline with the same encoding policy.
  */
 
-import { THUMB_MAX_EDGE, THUMB_WEBP_QUALITY } from "./types";
+import { THUMB_MAX_EDGE } from "./types";
+import { encodeThumbnail } from "./thumbnailEncoding";
 import type { ThumbResponse } from "./thumb.worker";
 
 export interface ThumbResult {
@@ -137,13 +138,15 @@ async function makeThumbMainThread(blob: Blob): Promise<ThumbResult> {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, 0, 0, w, h);
-  const thumb = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error("WebP thumbnail encode failed"))),
-      "image/webp",
-      THUMB_WEBP_QUALITY,
-    );
-  });
+  const thumb = await encodeThumbnail(
+    (type, quality) => new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Thumbnail encode failed"))),
+        type, quality,
+      );
+    }),
+    () => ctx.getImageData(0, 0, w, h).data,
+  );
   return { width, height, thumb };
 }
 

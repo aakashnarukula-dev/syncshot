@@ -879,7 +879,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
             <p className="text-muted-foreground text-sm text-pretty">{error}</p>
             {loadError && <Button variant="outline" onClick={() => setOpenReq(req => ({ ...req, nonce: req.nonce + 1 }))}>Try again</Button>}
           </div>
-        ) : openReq.previewUrl && !imageLoaded ? (
+        ) : openReq.previewUrl ? (
           <img className="size-full object-contain" src={openReq.previewUrl} alt="Screenshot preview" />
         ) : imageLoaded ? (
           <div role="status" className="text-muted-foreground text-base text-pretty">Generating preview...</div>

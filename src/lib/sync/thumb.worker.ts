@@ -1,6 +1,6 @@
 /**
  * Thumbnail encode worker — decodes the FULL-RES capture and produces the
- * 320px WebP thumb entirely OFF the webview main thread.
+ * 320px thumbnail entirely OFF the webview main thread.
  *
  * The old path (`<img>` load + `<canvas>` drawImage + toBlob) decoded a
  * 3420x2224 retina PNG on the MAIN thread per publish/share/backfill file —
@@ -8,13 +8,10 @@
  * decode (createImageBitmap), scale (OffscreenCanvas drawImage) and encode
  * (convertToBlob) all run inside this module worker; the main thread only
  * passes Blobs across (structured clone of a Blob is by-reference, no copy).
- *
- * `convertToBlob({type:"image/webp"})` mirrors the main-thread
- * `toBlob(…, "image/webp")` behavior: an engine without WebP encode falls back
- * to PNG per spec, same as before.
  */
 
-import { THUMB_MAX_EDGE, THUMB_WEBP_QUALITY } from "./types";
+import { THUMB_MAX_EDGE } from "./types";
+import { encodeThumbnail } from "./thumbnailEncoding";
 
 export interface ThumbRequest {
   id: number;
@@ -48,10 +45,10 @@ scope.onmessage = async (e: MessageEvent<ThumbRequest>) => {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(bmp, 0, 0, w, h);
     bmp.close();
-    const thumb = await canvas.convertToBlob({
-      type: "image/webp",
-      quality: THUMB_WEBP_QUALITY,
-    });
+    const thumb = await encodeThumbnail(
+      (type, quality) => canvas.convertToBlob({ type, quality }),
+      () => ctx.getImageData(0, 0, w, h).data,
+    );
     scope.postMessage({ id, ok: true, width, height, thumb });
   } catch (err) {
     scope.postMessage({ id, ok: false, error: String(err) });

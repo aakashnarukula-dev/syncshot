@@ -11,6 +11,7 @@ const { startDragMock, prepareDragMock, releaseDragMock } = vi.hoisted(() => ({
 
 vi.mock("@/lib/thumbCache", () => ({
   dropThumb: vi.fn(),
+  peekInlineThumb: vi.fn(),
   requestRemoteThumbUrl: vi.fn(() => ({ promise: Promise.resolve(null), release: vi.fn(), prioritize: vi.fn() })),
   getCachedThumbUrl: vi.fn(() => "data:image/png;base64,iVBORw0KGgo="),
   requestThumbUrl: vi.fn(() => ({
@@ -150,6 +151,8 @@ describe("ScreenshotThumbnail shelf", () => {
   });
 
   it("routes a single scroll to Text with Screenshots still mounted and never pages screenshot history", async () => {
+    // Resolve the lazy module before measuring the first wheel event.
+    await import("./ClipboardX/ClipboardColumnList");
     const previous = useSyncStore.getState().clipboard;
     useSyncStore.setState({ clipboard: [{ id: "clip", text: "Test", createdAt: 1, device: { name: "Mac" } } as ClipboardDoc] });
     const hold = vi.fn();
@@ -321,6 +324,32 @@ describe("ThumbnailItem", () => {
     startDragMock.mockClear();
     prepareDragMock.mockClear();
     releaseDragMock.mockClear();
+  });
+
+  it("paints a late history hint on a mounted tile before the remote thumbnail arrives", async () => {
+    const { getCachedThumbUrl, peekInlineThumb, requestRemoteThumbUrl } = await import("@/lib/thumbCache");
+    const previous = useSyncStore.getState().screenshots;
+    const item = { id: "late-hint", sha256: "v1", status: "full", fullPath: "full.png",
+      thumbUrl: "https://storage.googleapis.com/preview.webp" } as ScreenshotDoc;
+    useSyncStore.setState({ screenshots: [item] });
+    vi.mocked(getCachedThumbUrl).mockReturnValue(null);
+    const pending = { promise: new Promise<null>(() => {}), release: vi.fn(), prioritize: vi.fn() };
+    vi.mocked(requestRemoteThumbUrl).mockReturnValueOnce(pending).mockReturnValueOnce(pending);
+    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)}
+      onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} visible />);
+    try {
+      expect(view.container.querySelector(".rail-shimmer")).toBeTruthy();
+      const hint = "data:image/png;base64,iVBORw0KGgo=";
+      vi.mocked(peekInlineThumb).mockReturnValue(hint);
+      act(() => useSyncStore.setState({ screenshots: [{ ...item }] }));
+      expect(view.container.querySelector(".rail-shimmer")).toBeNull();
+      expect(view.container.querySelector("img")?.getAttribute("src")).toBe(hint);
+    } finally {
+      view.unmount();
+      vi.mocked(peekInlineThumb).mockReset();
+      vi.mocked(getCachedThumbUrl).mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+      useSyncStore.setState({ screenshots: previous });
+    }
   });
 
   it("shimmers only in view until a remote thumbnail decodes, even while the original stages", async () => {

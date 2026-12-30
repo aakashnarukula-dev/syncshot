@@ -361,8 +361,72 @@ const MAX_REMOTE_IMAGE_CACHE_ENTRIES: usize = 32;
 #[derive(Default)]
 struct RemoteImageMemoryCache {
     entries: VecDeque<(String, bytes::Bytes)>,
+    // Non-owning references only. The drag cache still owns file deletion.
+    staged: VecDeque<(String, StagedImage)>,
     bytes: usize,
     generation: u64,
+}
+
+#[derive(Clone)]
+struct StagedImage {
+    path: PathBuf,
+    metadata: fs::Metadata,
+}
+
+impl StagedImage {
+    fn unchanged(&self, metadata: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if self.metadata.dev() != metadata.dev() || self.metadata.ino() != metadata.ino() {
+                return false;
+            }
+        }
+        metadata.is_file()
+            && metadata.len() == self.metadata.len()
+            && metadata.modified().is_ok_and(|time| self.metadata.modified().ok() == Some(time))
+    }
+
+    fn read(self) -> Option<bytes::Bytes> {
+        use std::io::Read;
+        if !self.unchanged(&fs::symlink_metadata(&self.path).ok()?) {
+            return None;
+        }
+        let mut file = fs::File::open(&self.path).ok()?;
+        if !self.unchanged(&file.metadata().ok()?) {
+            return None;
+        }
+        let mut content = vec![0; self.metadata.len() as usize];
+        file.read_exact(&mut content).ok()?;
+        self.unchanged(&file.metadata().ok()?).then(|| content.into())
+    }
+}
+
+fn remember_staged_image(url: String, path: &Path, generation: u64) {
+    let Ok(metadata) = fs::symlink_metadata(path) else { return };
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_SYNCED_IMAGE_BYTES {
+        return;
+    }
+    let Ok(mut cache) = remote_image_memory_cache().lock() else { return };
+    if cache.generation != generation {
+        return;
+    }
+    cache.staged.retain(|(key, _)| *key != url);
+    cache.staged.push_back((url, StagedImage { path: path.into(), metadata }));
+    if cache.staged.len() > MAX_REMOTE_IMAGE_CACHE_ENTRIES {
+        cache.staged.pop_front();
+    }
+}
+
+async fn read_staged_image(url: &str, generation: u64) -> Option<bytes::Bytes> {
+    let staged = {
+        let cache = remote_image_memory_cache().lock().ok()?;
+        if cache.generation != generation {
+            return None;
+        }
+        cache.staged.iter().find(|(key, _)| key == url)?.1.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || staged.read()).await.ok()?
 }
 
 static REMOTE_IMAGE_MEMORY_CACHE: OnceLock<Mutex<RemoteImageMemoryCache>> = OnceLock::new();
@@ -421,7 +485,9 @@ fn synced_image_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(3))
-            .timeout(std::time::Duration::from_secs(8))
+            // Don't abort a progressing original just because the network is slow.
+            .read_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(90))
             .build()
             .expect("valid SyncShot HTTP client")
     })
@@ -506,8 +572,21 @@ pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<bytes::Bytes, 
     }
     let lock = remote_image_download_lock(url);
     let _download = lock.lock().await;
+    if generation != remote_image_generation()? {
+        return Err("Screenshot account session changed".into());
+    }
     if let Some(bytes) = cached_remote_image(url) {
         return Ok(bytes);
+    }
+    // A completed drag file is the same versioned original. Read it on a
+    // worker, or fall back to Storage if the tile released or changed it.
+    if let Some(bytes) = read_staged_image(url, generation).await {
+        cache_remote_image(url, &bytes, generation)?;
+        capture_diagnostic("image-source staged");
+        return Ok(bytes);
+    }
+    if generation != remote_image_generation()? {
+        return Err("Screenshot account session changed".into());
     }
     let started = std::time::Instant::now();
     let resp = synced_image_http_client()
@@ -546,6 +625,7 @@ pub(crate) async fn fetch_synced_image_bytes(url: &str) -> Result<bytes::Bytes, 
 pub fn clear_remote_image_cache() {
     if let Ok(mut cache) = remote_image_memory_cache().lock() {
         cache.entries.clear();
+        cache.staged.clear();
         cache.bytes = 0;
         cache.generation = cache.generation.wrapping_add(1);
     }
@@ -653,13 +733,26 @@ async fn stream_temporary_image(
     let prefix = format!("syncshot-cloud-{stamp}-{}-{sequence}", std::process::id());
     let directory = std::env::temp_dir();
     let partial = directory.join(format!("{prefix}.part"));
-    let mut response = synced_image_http_client()
-        .get(&url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| "Could not download the screenshot".to_string())?;
-    if response.content_length().unwrap_or(0) > MAX_SYNCED_IMAGE_BYTES {
+    // Serialize only the same original. A foreground open either joins
+    // this stream or provides its already downloaded buffer to the drag.
+    let lock = remote_image_download_lock(&url);
+    let _download = lock.lock().await;
+    if generation != remote_image_generation()? {
+        return Err("Screenshot account session changed".into());
+    }
+    let mut cached = cached_remote_image(&url);
+    let mut response = if cached.is_some() {
+        None
+    } else {
+        Some(synced_image_http_client()
+            .get(&url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| "Could not download the screenshot".to_string())?)
+    };
+    let total = response.as_ref().and_then(reqwest::Response::content_length).filter(|&n| n > 0);
+    if total.unwrap_or(0) > MAX_SYNCED_IMAGE_BYTES {
         return Err("Synced image exceeds the 64 MB safety limit".into());
     }
     let mut options = fs::OpenOptions::new();
@@ -673,10 +766,14 @@ async fn stream_temporary_image(
     let partial = PartialDragFile(partial);
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
-    let total = response.content_length().filter(|&n| n > 0);
     let mut last_percent = 0;
     let mut header = Vec::with_capacity(64);
-    while let Some(bytes) = response.chunk().await.map_err(|_| "Screenshot transfer was interrupted")? {
+    loop {
+        let chunk = match response.as_mut() {
+            Some(stream) => stream.chunk().await.map_err(|_| "Screenshot transfer was interrupted")?,
+            None => cached.take(),
+        };
+        let Some(bytes) = chunk else { break };
         size += bytes.len() as u64;
         if size > MAX_SYNCED_IMAGE_BYTES {
             return Err("Synced image exceeds the 64 MB safety limit".into());
@@ -708,6 +805,7 @@ async fn stream_temporary_image(
     // Both names are in the temp directory. Linking publishes the complete
     // file without ever replacing another file at the destination.
     fs::hard_link(&partial.0, &destination).map_err(|error| error.to_string())?;
+    remember_staged_image(url, &destination, generation);
     Ok(destination.to_string_lossy().into_owned())
 }
 
@@ -798,8 +896,40 @@ mod tests {
         assert_eq!(decoded.as_raw().as_slice(), pixels);
     }
 
+    static CACHE_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn preview_reuses_complete_drag_and_drag_reuses_preview_without_network() {
+        let _guard = CACHE_TEST.lock().unwrap();
+        clear_remote_image_cache();
+        let generation = remote_image_generation().unwrap();
+        let url = "https://storage.googleapis.com/fixture?syncshotVersion=a";
+        let bytes = bytes::Bytes::from_static(b"\x89PNG\r\n\x1a\nfixture");
+        cache_remote_image(url, &bytes, generation).unwrap();
+        tauri::async_runtime::block_on(async {
+            let path = stream_temporary_image(url.into(), "fixture.png".into(), None).await.unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes.as_ref());
+            assert!(read_staged_image(&url.replace("=a", "=b"), generation).await.is_none());
+            {
+                let mut cache = remote_image_memory_cache().lock().unwrap();
+                cache.entries.clear();
+                cache.bytes = 0;
+            }
+            assert_eq!(read_staged_image(url, generation).await.unwrap(), bytes);
+            assert_eq!(fetch_synced_image_bytes(url).await.unwrap(), bytes);
+            fs::write(&path, b"changed").unwrap();
+            assert!(read_staged_image(url, generation).await.is_none());
+            fs::remove_file(&path).unwrap();
+            assert!(read_staged_image(url, generation).await.is_none());
+            clear_remote_image_cache();
+            assert!(remote_image_memory_cache().lock().unwrap().staged.is_empty());
+            assert!(cached_remote_image(url).is_none());
+        });
+    }
+
     #[test]
     fn remote_cache_shares_image_buffers_and_evicts_by_bytes() {
+        let _guard = CACHE_TEST.lock().unwrap();
         clear_remote_image_cache();
         let generation = remote_image_memory_cache().lock().unwrap().generation;
         let bytes = bytes::Bytes::from(vec![0; MAX_REMOTE_IMAGE_CACHE_BYTES / 2 + 1]);

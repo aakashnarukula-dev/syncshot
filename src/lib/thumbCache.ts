@@ -35,7 +35,7 @@ const MAX_INFLIGHT = 8;
  * tile may fall back to the remote Firebase URL. */
 export class ThumbLocalError extends Error {}
 
-const cache = new LruCache<string, { url: string; bytes: number }>(CACHE_CAP, (_path, entry) => {
+const cache = new LruCache<string, { url: string; bytes: number; blob?: Blob }>(CACHE_CAP, (_path, entry) => {
   if (entry.url.startsWith("blob:")) URL.revokeObjectURL(entry.url);
 }, { max: 6 * 1024 * 1024, sizeOf: entry => entry.bytes });
 const gate = new TaskGate(MAX_INFLIGHT);
@@ -72,9 +72,15 @@ function requestBytes(
         inflight.delete(path);
         if (bytes === null) return null;
         if (bytes.byteLength === 0) throw new ThumbLocalError("empty thumbnail");
-        const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        // Older WebKit thumbnails can be PNG despite the .webp object key.
+        const header = new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength));
+        const type = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? "image/jpeg"
+          : header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 ? "image/png"
+          : mime;
+        const blob = new Blob([bytes], { type });
+        const url = URL.createObjectURL(blob);
         cache.delete(path);
-        cache.set(path, { url, bytes: bytes.byteLength });
+        cache.set(path, { url, blob, bytes: bytes.byteLength });
         return url;
       },
       (err) => {
@@ -109,11 +115,33 @@ export function getCachedThumbUrl(path: string): string | null {
   return cache.get(path)?.url ?? null;
 }
 
+/** Historical snapshots put inline hints in the bounded LRU, not the
+ * catalog. An already mounted row can pick them up on the catalog update. */
+export function peekInlineThumb(path: string): string | undefined {
+  const url = cache.peek(path)?.url;
+  return url?.startsWith("data:image/") ? url : undefined;
+}
+
+/** A blob URL cannot cross WebViews. Serialize only a single small preview
+ * on open, reusing the same Blob backing the rail, never a full import. */
+export async function editorThumbnail(path: string): Promise<string | undefined> {
+  const entry = cache.get(path);
+  if (!entry || entry.bytes > 192 * 1024) return;
+  if (!entry.blob) return peekInlineThumb(path);
+  const blob = entry.blob;
+  const url = await new Promise<string | undefined>(resolve => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : undefined);
+    reader.readAsDataURL(blob);
+  });
+  return cache.peek(path) === entry ? url : undefined;
+}
+
 /** Seed an in-memory preview without writing the selected image to disk. */
 export function cacheThumbBlob(path: string, blob: Blob): string {
   const url = URL.createObjectURL(blob);
   cache.delete(path);
-  cache.set(path, { url, bytes: blob.size });
+  cache.set(path, { url, blob, bytes: blob.size });
   return url;
 }
 
@@ -185,7 +213,7 @@ export async function cloneThumb(from: string, to: string): Promise<void> {
   if (!source) return;
   const blob = await fetch(source).then((response) => response.blob());
   if (session === started && !cache.get(to) && cache.get(from)?.url === source) {
-    cache.set(to, { url: URL.createObjectURL(blob), bytes: blob.size });
+    cache.set(to, { url: URL.createObjectURL(blob), blob, bytes: blob.size });
   }
 }
 

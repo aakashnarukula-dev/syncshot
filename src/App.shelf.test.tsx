@@ -325,3 +325,26 @@ it("ignores an outdated pointer check if the user returns at the copy deadline",
   await act(async () => { hover("outside"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
+
+it.each(["screenshots", "clipboard"] as const)("never collapses %s under a stationary pointer after scrolling", async view => {
+  await act(async () => { row().onColumnViewChange(view); hover("row"); });
+  let inside = true;
+  vi.mocked(invoke).mockImplementation(async cmd => cmd === "rail_hover_blocks_close" && inside);
+  row().onHorizontalScroll();
+  await advance(6000);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  inside = false;
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("keeps an action open after re-entry even if the first pointer sample fails", async () => {
+  row().onScreenshotAction();
+  await act(async () => { hover("outside"); hover("row"); });
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("Native sample unavailable"));
+  await advance(2000);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
