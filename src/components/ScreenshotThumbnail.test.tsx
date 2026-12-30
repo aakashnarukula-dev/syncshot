@@ -160,6 +160,17 @@ describe("ScreenshotThumbnail shelf", () => {
     expect(scroller.scrollLeft).toBe(810);
   });
 
+  it("preserves the visible screenshot when a new capture arrives ahead of it", () => {
+    const paths = Array.from({ length: 100 }, (_, i) => `/managed/shot-${i}.png`);
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} />);
+    const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
+    Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 9000 } });
+    scroller.scrollLeft = 2050;
+    fireEvent.scroll(scroller);
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={["/managed/new.png", ...paths]} />);
+    expect(scroller.scrollLeft).toBe(2252);
+  });
+
   it("scrolls forward and back while older thumbnail requests never settle", async () => {
     const { getCachedThumbUrl, requestRemoteThumbUrl } = await import("@/lib/thumbCache");
     const old = Array.from({ length: 10_000 }, (_, i) => ({
@@ -486,28 +497,37 @@ describe("ThumbnailItem", () => {
     view.unmount();
   });
 
-  it("starts a native file promise immediately for a cold original with a known URL", async () => {
+  it("shows visible cloud drag readiness and transfers the staged original on the first ready press", async () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
-    await import("@/lib/sync/screenshots");
     const previous = useSyncStore.getState().screenshots;
     const item = { id: "cold", sha256: "v1", fullUrl: "https://storage.googleapis.com/original.png",
       fullPath: "original.png", status: "full" } as ScreenshotDoc;
     useSyncStore.setState({ screenshots: [item] });
+    let prepared!: (source: { path: string; temporary: boolean }) => void;
+    prepareDragMock.mockReturnValueOnce(new Promise(resolve => { prepared = resolve; }));
     vi.mocked(invoke).mockImplementation(async command =>
-      command === "staged_drag_press" ? 17 : command === "start_promised_drag" ? true : undefined);
+      command === "staged_drag_press" ? 17 :
+        command === "prepare_local_drag_image" ? "/tmp/syncshot-drag-first.png" :
+          command === "start_staged_drag" ? true : undefined);
     const onDragStateChange = vi.fn();
-    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)} onEdit={vi.fn()}
-      onRemove={vi.fn()} readOnly={false} onDragStateChange={onDragStateChange} />);
+    const path = cloudScreenshotPath(item.id, item.sha256);
+    const view = render(<ThumbnailItem path={path} onEdit={vi.fn()} onRemove={vi.fn()}
+      readOnly={false} visible warmDrag onDragStateChange={onDragStateChange} />);
     try {
+      expect(view.getByText("Preparing to drag")).toBeTruthy();
+      await waitFor(() => expect(prepareDragMock).toHaveBeenCalledOnce());
+      expect(invoke).not.toHaveBeenCalledWith("start_staged_drag", expect.anything());
+      await act(async () => { prepared({ path: "/tmp/syncshot-cloud-original.png", temporary: true }); });
+      expect(view.queryByText("Preparing to drag")).toBeNull();
       fireEvent(view.getByRole("button", { name: "Open screenshot" }), new Event("syncshot-start-drag"));
-      await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_promised_drag", expect.objectContaining({
-        url: item.fullUrl, filename: "older.png", expectedPress: 17,
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("start_staged_drag", expect.objectContaining({
+        path: "/tmp/syncshot-drag-first.png", expectedPress: 17,
       })));
-      expect(prepareDragMock).not.toHaveBeenCalled();
-      const result = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_promised_drag")?.[1] as
+      const result = vi.mocked(invoke).mock.calls.find(([command]) => command === "start_staged_drag")?.[1] as
         { onEnd: { onmessage: (dropped: boolean) => void } };
       result.onEnd.onmessage(true);
       expect(onDragStateChange.mock.calls).toEqual([[true], [false]]);
+      expect(prepareDragMock).toHaveBeenCalledOnce();
     } finally {
       view.unmount();
       useSyncStore.setState({ screenshots: previous });

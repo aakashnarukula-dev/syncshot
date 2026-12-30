@@ -325,6 +325,8 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
     return aliases;
   }, [localIds]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const previousPaths = useRef(paths);
+  const scrollAnchor = useRef<{ path: string; offset: number; previousLeft: number } | undefined>(undefined);
   const lastRevealed = useRef<string | undefined>(undefined);
   const pendingReveal = useRef<{ path: string; index: number } | null>(null);
   const [layout, setLayout] = useState(() => layoutAt(0, SHELF_WIDTH - 24, paths.length));
@@ -343,10 +345,26 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
       el.scrollLeft = Math.max(0, right - viewport);
       lastRevealed.current = pending.path;
       pendingReveal.current = null;
+    } else if (previousPaths.current !== paths && el.scrollLeft > 1 && scrollAnchor.current &&
+        Math.abs(el.scrollLeft - scrollAnchor.current.previousLeft) < 1) {
+      const { path, offset } = scrollAnchor.current;
+      const id = cloudScreenshotId(path);
+      let index = paths.indexOf(path);
+      if (index < 0 && id) index = paths.findIndex(candidate => cloudScreenshotId(candidate) === id);
+      if (index >= 0) {
+        const anchored = windowItemOffset(index, ITEM_WIDTH, LIST_GAP) + offset;
+        if (Math.abs(el.scrollLeft - anchored) > 1) el.scrollLeft = anchored;
+      }
     }
+    previousPaths.current = paths;
     // Read the real scroll position. Metadata, images and drag sources can
     // finish independently. Only an explicit capture reveal writes here.
     const next = layoutAt(el.scrollLeft, viewport, paths.length);
+    const first = paths[next.visibleStart];
+    scrollAnchor.current = first ? {
+      path: first, previousLeft: el.scrollLeft,
+      offset: el.scrollLeft - windowItemOffset(next.visibleStart, ITEM_WIDTH, LIST_GAP),
+    } : undefined;
     setHistoryViewport(paths.slice(next.visibleStart, next.visibleEnd)
       .map(path => cloudScreenshotId(path) ?? localIds[path])
       .filter((id): id is string => !!id));
@@ -572,7 +590,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     source: Promise<ScreenshotDragSource>;
     cancel?: () => void;
     prioritize?: () => void;
-    ready?: ScreenshotDragSource;
   } | null>(null);
   const dragWarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -583,6 +600,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // Shown only when a drag waits for a cold cloud download, so the user keeps
   // holding the button instead of letting go before the OS drag can start.
   const [dragPending, setDragPending] = useState(false);
+  const [stagedDrag, setStagedDrag] = useState<{ path: string; state: "loading" | "ready" | "failed" }>();
+  const dragReadiness = stagedDrag?.path === path ? stagedDrag.state : "loading";
   const pointerHeldRef = useRef(false);
   const dragButtonRef = useRef<HTMLButtonElement>(null);
   const dragPointerRef = useRef<{ id: number; x: number; y: number; target: HTMLButtonElement } | null>(null);
@@ -629,20 +648,25 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     }
     if (previous) releaseDragPreparation();
     const load = () => loadScreenshotActions().then(({ prepareScreenshotDragSource }) => prepareScreenshotDragSource(path));
-    const task = background ? dragWarmGate.schedule(load) : null;
-    const source = task ? task.promise.then(result => {
+    if (cloudId) setStagedDrag({ path, state: "loading" });
+    const task = dragWarmGate.schedule(load, !background);
+    const source = task.promise.then(result => {
       if (!result) throw new Error("Drag preparation cancelled");
       return result;
-    }) : load();
+    });
     const preparing: NonNullable<typeof dragPreparationRef.current> = {
-      path, source, cancel: task?.cancel, prioritize: task?.prioritize,
+      path, source, cancel: task.cancel, prioritize: task.prioritize,
     };
     dragPreparationRef.current = preparing;
-    void source.then(result => { preparing.ready = result; }, () => {
-      if (dragPreparationRef.current === preparing) dragPreparationRef.current = null;
+    void source.then(() => {
+      if (cloudId && dragPreparationRef.current === preparing) setStagedDrag({ path, state: "ready" });
+    }, () => {
+      if (dragPreparationRef.current !== preparing) return;
+      dragPreparationRef.current = null;
+      if (cloudId) setStagedDrag({ path, state: "failed" });
     });
     return source;
-  }, [path, releaseDragPreparation]);
+  }, [cloudId, path, releaseDragPreparation]);
 
   // A tile can survive when a different version takes over the same slot.
   // Pending gestures and cached files belong to the old version.
@@ -651,13 +675,21 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     releaseDragPreparation(path);
   }, [path, releaseDragPreparation]);
 
-  // Local captures are cheap to retain as hard links. Browsing cloud history
-  // only fetches thumbnails. Full files are warmed when a pointer rests.
+  // Wait for the viewport to settle before staging originals. Fast scrolling
+  // only loads thumbnails. A hovered or pressed card can jump the queue.
+  const cloudFileAvailable = Boolean(cloudOriginal);
   useEffect(() => {
-    if (!warmDrag || cloudId || isUploading) return;
-    const timer = setTimeout(() => { void prepareDrag(true).catch(() => {}); }, 0);
+    if (!warmDrag) {
+      if (!dragActiveRef.current && !pointerHeldRef.current) {
+        releaseDragPreparation(path);
+        setStagedDrag(undefined);
+      }
+      return;
+    }
+    if (isUploading || (cloudId && !cloudFileAvailable)) return;
+    const timer = setTimeout(() => { void prepareDrag(true).catch(() => {}); }, cloudId ? 200 : 0);
     return () => clearTimeout(timer);
-  }, [warmDrag, isUploading, cloudId, prepareDrag]);
+  }, [warmDrag, isUploading, cloudId, cloudFileAvailable, path, prepareDrag, releaseDragPreparation]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -907,29 +939,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     if (usesAppKit) watchRelease();
     void (async () => {
       try {
-        // Start the OS gesture with a promise if the original is still cold.
-        // AppKit asks for the file after an accepting destination drops it.
-        if (usesAppKit && cloudOriginal?.fullUrl && !dragPreparationRef.current?.ready) {
-          const { receivedCacheName, resolveScreenshotFullImageUrl } = await loadScreenshotActions();
-          const [url, expectedPress] = await Promise.all([resolveScreenshotFullImageUrl(cloudOriginal), press]);
-          if (!url || finished || !mountedRef.current || !pointerHeldRef.current || expectedPress == null) return;
-          const onEnd = new Channel<boolean>();
-          onEnd.onmessage = dropped => {
-            dragDiagnostic(dropped ? "promise accepted" : "promise cancelled");
-            finish();
-          };
-          abandonPendingDragRef.current = null;
-          clearPendingHint();
-          releaseDragPointer();
-          started = await invoke<boolean>("start_promised_drag", {
-            url, filename: receivedCacheName(cloudOriginal), icon: iconForDrag(dragImageRef.current),
-            expectedPress, onEnd,
-          });
-          if (started) dragDiagnostic(`promise-start ms=${Math.round(performance.now() - dragStartedAt)}`);
-          return;
-        }
-        // Local or hover-warmed files use the ordinary file URL and image
-        // representations accepted by existing native and browser receivers.
+        // A file URL is advertised only after the full original is written.
         const [prepared, expectedPress] = await Promise.all([prepareDrag(), press]);
         const waited = Math.round(performance.now() - dragStartedAt);
         // Native drag must begin while mouse button is still held. Delayed
@@ -941,7 +951,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
         }
         // Keep the viewport's warm file for repeat drags. Give the recipient
         // a separate hard link with its own lifetime, even after scrolling out.
-        const retained = !!cloudOriginal && prepared.temporary;
+        const retained = !!cloudId && warmDrag && prepared.temporary;
         const source = retained
           ? { path: await invoke<string>("prepare_local_drag_image", { path: prepared.path }), temporary: true }
           : prepared;
@@ -1161,6 +1171,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           onMouseLeave={() => {
             if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
             if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
+            if (warmDrag) return;
             dragReleaseTimerRef.current = setTimeout(() => {
               if (!dragActiveRef.current && !pointerHeldRef.current) releaseDragPreparation();
             }, 10_000);
@@ -1180,7 +1191,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             };
             event.currentTarget.setPointerCapture?.(event.pointerId);
             if (dragWarmTimerRef.current) clearTimeout(dragWarmTimerRef.current);
-            if (!cloudOriginal?.fullUrl || dragPreparationRef.current) void prepareDrag().catch(() => {});
+            void prepareDrag().catch(() => {});
           }}
           onPointerMove={(event) => {
             const pointer = dragPointerRef.current;
@@ -1293,6 +1304,13 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       ) : null}
       </button>
 
+      {cloudId && visible && dragReadiness !== "ready" && !failed && !dragPending && !opening && (
+        <span data-drag-readiness={dragReadiness} role="status"
+          className="pointer-events-none absolute bottom-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-neutral-950/85 px-2 py-1 text-[10px] font-medium text-white">
+          {dragReadiness === "loading" && <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+          {dragReadiness === "failed" ? "Drag unavailable" : "Preparing to drag"}
+        </span>
+      )}
       {dragPending || opening ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md bg-neutral-950/50 text-white">
           <Loader2 className="size-4 animate-spin" aria-hidden="true" />

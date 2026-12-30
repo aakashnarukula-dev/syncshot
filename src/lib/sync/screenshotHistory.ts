@@ -1,9 +1,10 @@
 import { sameIndexedRow, type HistoryCursor, type HistoryIndex, type HistoryPage, type HistoryRow } from "./historyIndex";
-import { mergePinnedItems, sameScreenshot, type ScreenshotDoc } from "./types";
+import { sameScreenshot, type DeviceRef, type ScreenshotDoc } from "./types";
 
 export const RECENT_SCREENSHOTS = 16;
 export const HISTORY_PAGE_SIZE = 32;
 const VIEWPORT_LIMIT = 24;
+const RICH_HISTORY_LIMIT = 96;
 const RETRY_MS = 2_000;
 
 export interface HistorySnapshot {
@@ -50,6 +51,11 @@ interface HistoryOptions {
  * catalog keeps compact metadata, with historical previews in the thumbnail LRU. */
 export function createScreenshotHistory({ feed, index, onChange, onRecent, seedPreview, onError }: HistoryOptions): HistorySubscription {
   const history = new Map<string, HistoryRow>();
+  // The complete visited order is lightweight. Keep Storage capabilities only
+  // for a small working set; old rows still carry their original object paths.
+  const richHistory = new Map<string, ScreenshotDoc>();
+  let ordered: HistoryCursor[] | undefined;
+  const devices = new Map<string, DeviceRef>();
   const recent = new Map<string, HistoryRow>();
   let pins = new Map<string, HistoryRow>();
   const tentative = new Set<string>();
@@ -64,6 +70,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
   let serverCursor: HistoryCursor | undefined;
   let cacheCursor: HistoryCursor | undefined;
   let epoch = 0;
+  let pagesFromHead = 0;
   let pageChanges: Set<string> | undefined;
   let cacheChanges: Set<string> | undefined;
   let retryAt = 0;
@@ -78,24 +85,82 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
   const resolving = new Map<string, number>();
 
   const cacheOp = (work: Promise<void>) => void work.catch(() => {});
-  const compact = (row: HistoryRow): HistoryRow => row.item.preview
-    ? { ...row, item: { ...row.item, preview: null } }
-    : row;
+  function compact(row: HistoryRow): HistoryRow {
+    const { device } = row.item;
+    const key = device.deviceId;
+    let shared = devices.get(key);
+    if (!shared || shared.uid !== device.uid || shared.name !== device.name || shared.platform !== device.platform) {
+      shared = device;
+      devices.delete(key);
+      devices.set(key, shared);
+      if (devices.size > 64) devices.delete(devices.keys().next().value!);
+    }
+    if (shared === device && !row.item.preview && !row.item.thumbUrl && !row.item.fullUrl) return row;
+    const { preview: _preview, thumbUrl: _thumbUrl, fullUrl: _fullUrl, ...item } = row.item;
+    return { ...row, item: { ...item, device: shared } };
+  }
+
+  function remember(row: HistoryRow): boolean {
+    const id = row.item.id;
+    const current = history.get(id);
+    const next = compact(row);
+    const moved = !current || compareHistory(current.cursor, row.cursor) !== 0;
+    if (moved && ordered) {
+      const tail = ordered[ordered.length - 1];
+      if (!current && (!tail || compareHistory(tail, row.cursor) < 0)) ordered.push(row.cursor);
+      else ordered = undefined;
+    }
+    const changed = moved || !sameScreenshot(current!.item, next.item);
+    if (moved) ordered = undefined;
+    if (changed) history.set(id, next);
+    const existing = richHistory.get(id);
+    if (row.item.thumbUrl || row.item.fullUrl) {
+      richHistory.delete(id);
+      const { preview: _preview, ...withoutPreview } = row.item;
+      richHistory.set(id, existing && sameScreenshot(existing, withoutPreview) ? existing : withoutPreview);
+      if (richHistory.size > RICH_HISTORY_LIMIT) {
+        const protectedIds = new Set(viewport);
+        for (const key of richHistory.keys()) {
+          if (!protectedIds.has(key)) {
+            richHistory.delete(key);
+            return true;
+          }
+        }
+      }
+    } else if (changed) {
+      richHistory.delete(id);
+    }
+    return changed || existing !== richHistory.get(id);
+  }
+
+  function forget(id: string) {
+    if (history.delete(id)) ordered = undefined;
+    richHistory.delete(id);
+  }
 
   function emit() {
     if (!active) return;
-    const all = new Map(history);
-    for (const [id, row] of recent) all.set(id, row);
-    const rows: ScreenshotDoc[] = [];
-    for (const { item } of [...all.values()].sort((a, b) => compareHistory(a.cursor, b.cursor))) {
-      const pin = pins.get(item.id)?.item;
-      rows.push(pin
-        ? { ...item, pinned: true, pinnedAt: pin.pinnedAt }
-        : authoritativePins && item.pinned && !recent.has(item.id)
-          ? { ...item, pinned: false, pinnedAt: null }
-          : item);
+    if (!ordered) {
+      ordered = [...history.values(), ...recent.values()].map(row => row.cursor).sort(compareHistory);
     }
-    const merged = mergePinnedItems(rows, [...pins.values()].map(row => row.item));
+    const ordinary: ScreenshotDoc[] = [];
+    const pinned: ScreenshotDoc[] = [];
+    for (const { id } of ordered) {
+      const item = recent.get(id)?.item ?? richHistory.get(id) ?? history.get(id)?.item;
+      if (!item) continue;
+      const pin = pins.get(id)?.item;
+      if (pin) {
+        pinned.push(item.pinned && item.pinnedAt === pin.pinnedAt ? item : { ...item, pinned: true, pinnedAt: pin.pinnedAt });
+      } else if (item.pinned && (!authoritativePins || recent.has(id))) {
+        pinned.push(item);
+      } else {
+        ordinary.push(item.pinned ? { ...item, pinned: false, pinnedAt: null } : item);
+      }
+    }
+    for (const [id, row] of pins) if (!history.has(id) && !recent.has(id)) pinned.push(row.item);
+    pinned.sort((a, b) =>
+      (b.pinnedAt ?? b.createdAt ?? 0) - (a.pinnedAt ?? a.createdAt ?? 0) || b.id.localeCompare(a.id));
+    const merged = pinned.length ? pinned.concat(ordinary) : ordinary;
     const hasMore = Boolean(serverCursor || cacheCursor);
     if (hasMore === previousHasMore && merged.length === previous.length &&
         merged.every((item, i) => item === previous[i] || sameScreenshot(item, previous[i]))) return;
@@ -105,8 +170,8 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
   }
 
   function drop(id: string) {
-    recent.delete(id);
-    history.delete(id);
+    if (recent.delete(id)) ordered = undefined;
+    forget(id);
     pins.delete(id);
     tentative.delete(id);
     resolving.delete(id);
@@ -120,7 +185,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       if ((after && compareHistory(row.cursor, after) <= 0) ||
           recent.has(id) || history.has(id) || changed?.has(id) || pageChanges?.has(id)) continue;
       tentative.add(id);
-      history.set(id, compact(row));
+      remember(row);
     }
     emit();
   }
@@ -133,14 +198,14 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       if (row && (!after || compareHistory(row.cursor, after) > 0) &&
           (!page.hasMore || (tail && compareHistory(row.cursor, tail) <= 0))) {
         tentative.delete(id);
-        if (!ids.has(id)) history.delete(id);
+        if (!ids.has(id)) forget(id);
       }
     }
     for (const row of page.rows) {
       const id = row.item.id;
       if (changed.has(id) || recent.has(id)) continue;
       seedPreview(row.item);
-      history.set(id, compact(row));
+      remember(row);
       tentative.delete(id);
     }
   }
@@ -158,6 +223,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
         if (!active) return;
         const byId = new Map(rows.map(row => [row.item.id, row]));
         const stale: string[] = [];
+        const updates: HistoryRow[] = [];
         for (const id of batch) {
           if (resolving.get(id) !== check) continue;
           resolving.delete(id);
@@ -165,8 +231,11 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
           const row = byId.get(id);
           if (row) {
             const existing = history.get(id);
-            if (existing && !sameIndexedRow(existing, row)) stale.push(id);
-            history.set(id, compact(row));
+            if (existing && !sameIndexedRow(existing, row)) {
+              stale.push(id);
+              updates.push(row);
+            }
+            remember(row);
             tentative.delete(id);
             pageChanges?.add(id);
           } else {
@@ -174,7 +243,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
             stale.push(id);
           }
         }
-        if (stale.length) cacheOp(index.invalidate(stale));
+        if (stale.length) cacheOp(index.invalidate(stale, updates));
         emit();
       }).catch(error => {
         if (!active) return;
@@ -193,6 +262,8 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       if (!active || watched !== ids || snapshot.fromCache || snapshot.pending) return;
       const byId = new Map(snapshot.rows.map(row => [row.item.id, row]));
       const stale: string[] = [];
+      const updates: HistoryRow[] = [];
+      let changed = false;
       for (const id of ids) {
         if (recent.has(id) || pins.has(id)) continue;
         resolving.delete(id);
@@ -200,18 +271,21 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
         if (row) {
           const existing = history.get(id);
           seedPreview(row.item);
-          const next = compact(row);
-          if (existing && !sameIndexedRow(existing, row)) stale.push(id);
-          history.set(id, next);
+          if (existing && !sameIndexedRow(existing, row)) {
+            stale.push(id);
+            updates.push(row);
+          }
+          changed = remember(row) || changed;
           tentative.delete(id);
           pageChanges?.add(id);
         } else {
+          changed = changed || !!history.get(id);
           drop(id);
           stale.push(id);
         }
       }
-      if (stale.length) cacheOp(index.invalidate(stale));
-      emit();
+      if (stale.length) cacheOp(index.invalidate(stale, updates));
+      if (changed) emit();
     }) : undefined;
   }
 
@@ -249,13 +323,17 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
     const generation = epoch;
     const changed = new Set<string>();
     cacheChanges = changed;
+    let followBridge = false;
     void index.read(after).then(page => {
       if (!active || generation !== epoch || cacheCursor !== after) return;
-      cacheCursor = page?.hasMore ? page.rows[page.rows.length - 1]?.cursor : undefined;
+      cacheCursor = page?.hasMore ? page.next ?? page.rows[page.rows.length - 1]?.cursor : undefined;
+      followBridge = !!cacheCursor && !!page && page.rows.length < HISTORY_PAGE_SIZE &&
+        compareHistory(after, cacheCursor) < 0;
       if (page) mergeCached(after, page, changed);
       else emit();
     }).catch(() => {}).finally(() => {
       cacheChanges = undefined;
+      if (followBridge && active && generation === epoch) extendCache();
     });
   }
 
@@ -281,7 +359,8 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       if (!cacheCursor || compareHistory(cacheCursor, network) <= 0 || !serverCursor) cacheCursor = serverCursor;
       mergeServer(network, page, changed);
       // Concurrent authoritative edits and deletions also win in the index.
-      if (!page.rows.some(row => changed.has(row.item.id))) cacheOp(index.write(network, page));
+      const nearHead = pagesFromHead++ < 3;
+      if (!page.rows.some(row => changed.has(row.item.id))) cacheOp(index.write(network, page, nearHead));
       emit();
     }).catch(error => {
       if (!active || generation !== epoch) return;
@@ -302,14 +381,20 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
 
   void index.read(null).then(page => {
     if (!active || authoritativeHead || !page) return;
-    cacheCursor = page.hasMore ? page.rows[page.rows.length - 1]?.cursor : undefined;
+    cacheCursor = page.hasMore ? page.next ?? page.rows[page.rows.length - 1]?.cursor : undefined;
     mergeCached(null, page);
   }).catch(() => {});
   const stopRecent = feed.watchRecent(snapshot => {
     if (!active || (snapshot.fromCache && !snapshot.pending)) return;
     const nextIds = new Set(snapshot.rows.map(row => row.item.id));
     if (snapshot.pending) {
-      for (const row of snapshot.rows) if (!recent.has(row.item.id)) recent.set(row.item.id, row);
+      for (const row of snapshot.rows) {
+        if (!recent.has(row.item.id)) {
+          forget(row.item.id);
+          recent.set(row.item.id, row);
+          ordered = undefined;
+        }
+      }
       emit();
       return;
     }
@@ -323,6 +408,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
     const more = snapshot.rows.length === RECENT_SCREENSHOTS;
     const gap = !!previousTop && !!tail && compareHistory(tail, previousTop) < 0;
     if (!authoritativeHead || gap || !more) {
+      pagesFromHead = 0;
       epoch++;
       serverCursor = more ? tail : undefined;
       cacheCursor = serverCursor;
@@ -339,18 +425,19 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       if (!nextIds.has(id)) {
         pageChanges?.add(id);
         if (tail && compareHistory(row.cursor, tail) > 0 && more) {
-          history.set(id, compact(row));
+          remember(row);
           left.push(id);
         } else {
-          history.delete(id);
+          forget(id);
           tentative.delete(id);
           removed.push(id);
         }
       }
     }
+    ordered = undefined;
     recent.clear();
     for (const row of snapshot.rows) {
-      history.delete(row.item.id);
+      forget(row.item.id);
       tentative.delete(row.item.id);
       resolving.delete(row.item.id);
       recent.set(row.item.id, row);
@@ -360,6 +447,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       // A short authoritative head covers the complete ordered collection.
       removed.push(...history.keys());
       history.clear();
+      richHistory.clear();
       tentative.clear();
     }
     // A cached first page was provisional. New rows can bump cached IDs across
@@ -368,7 +456,7 @@ export function createScreenshotHistory({ feed, index, onChange, onRecent, seedP
       const row = history.get(id);
       if (row && (!more || (tail && compareHistory(row.cursor, tail) <= 0))) {
         tentative.delete(id);
-        history.delete(id);
+        forget(id);
         removed.push(id);
       }
     }

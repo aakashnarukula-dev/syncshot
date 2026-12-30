@@ -1,24 +1,12 @@
 #import <AppKit/AppKit.h>
 
 extern void syncshot_drag_ended(void *context, bool dropped);
-extern void syncshot_fulfill_drag_promise(const char *url, uint64_t generation, void *context);
-
-typedef void (^SyncShotPromiseResult)(NSData *);
-
-void syncshot_complete_drag_promise(void *context, const uint8_t *bytes, size_t length) {
-    @autoreleasepool {
-        SyncShotPromiseResult finish = (__bridge_transfer SyncShotPromiseResult)context;
-        // The Rust buffer stays alive until the write returns.
-        finish(bytes && length ? [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO] : nil);
-    }
-}
-
 // Called on a worker. AppKit's pasteboard callbacks can run in the middle
 // of tracking a drop, so the file and its image representation must be ready.
 void *syncshot_load_drag_data(const char *path) {
     @autoreleasepool {
         NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
-        NSData *data = [NSData dataWithContentsOfURL:url options:0 error:nil];
+        NSData *data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedAlways error:nil];
         return data.length > 0 ? (__bridge_retained void *)data : NULL;
     }
 }
@@ -27,12 +15,9 @@ void syncshot_release_drag_data(void *data) {
     CFRelease(data);
 }
 
-@interface SyncShotStagedDrag : NSObject <NSPasteboardItemDataProvider, NSDraggingSource, NSFilePromiseProviderDelegate>
+@interface SyncShotStagedDrag : NSObject <NSPasteboardItemDataProvider, NSDraggingSource>
 @property(strong) NSData *imageData;
 @property(assign) void *completion;
-@property(copy) NSString *remoteURL;
-@property(copy) NSString *filename;
-@property uint64_t accountGeneration;
 @end
 
 @implementation SyncShotStagedDrag
@@ -54,37 +39,6 @@ void syncshot_release_drag_data(void *data) {
     if (_completion) syncshot_drag_ended(_completion, false);
 }
 
-- (NSString *)filePromiseProvider:(NSFilePromiseProvider *)provider fileNameForType:(NSString *)type {
-    return self.filename;
-}
-
-- (NSOperationQueue *)operationQueueForFilePromiseProvider:(NSFilePromiseProvider *)provider {
-    static NSOperationQueue *queue;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        queue = [NSOperationQueue new];
-        queue.maxConcurrentOperationCount = 2;
-    });
-    return queue;
-}
-
-- (void)filePromiseProvider:(NSFilePromiseProvider *)provider
-          writePromiseToURL:(NSURL *)destination
-          completionHandler:(void (^)(NSError *))completion {
-    SyncShotPromiseResult finish = ^(NSData *data) {
-        if (!data) {
-            completion([NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:nil]);
-            return;
-        }
-        // AppKit hands the provider the exact promised file URL. A second
-        // coordination session on that URL can wait on the receiving process.
-        NSError *writeError = nil;
-        [data writeToURL:destination options:NSDataWritingAtomic error:&writeError];
-        completion(writeError);
-    };
-    syncshot_fulfill_drag_promise(self.remoteURL.UTF8String, self.accountGeneration,
-                                (__bridge_retained void *)[finish copy]);
-}
 @end
 
 static NSString *screenshotFileType(NSString *extension) {
@@ -139,18 +93,4 @@ bool syncshot_begin_staged_drag(void *rawView, const char *path, void *data,
     NSURL *file = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     return beginScreenshotDrag((__bridge NSView *)rawView, stagedDragItem(file, source), source,
                                icon, iconLength, expectedPress, completion);
-}
-
-bool syncshot_begin_promised_drag(void *rawView, const char *url, const char *filename, uint64_t generation,
-                                 const unsigned char *icon, size_t iconLength, uint32_t expectedPress, void *completion) {
-    SyncShotStagedDrag *source = [SyncShotStagedDrag new];
-    source.remoteURL = @(url);
-    source.filename = @(filename);
-    source.accountGeneration = generation;
-    NSFilePromiseProvider *provider = [[NSFilePromiseProvider alloc]
-        initWithFileType:screenshotFileType(source.filename.pathExtension) ?: @"public.data" delegate:source];
-    // The provider's delegate is weak, and the destination can request the
-    // file after the dragging session and its source tile have both ended.
-    provider.userInfo = source;
-    return beginScreenshotDrag((__bridge NSView *)rawView, provider, source, icon, iconLength, expectedPress, completion);
 }

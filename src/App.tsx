@@ -26,6 +26,7 @@ import { cacheThumbBlob, cacheThumbDataUrl, clearThumbs, cloneThumb, dropThumb, 
 // creation time, not file mtime.
 import {
   cloudScreenshotPath,
+  cloudPathForScreenshot,
   cloudScreenshotId,
   importScreenshotPath,
   isCloudScreenshotPath,
@@ -870,7 +871,7 @@ function MainApp() {
         );
         const cloud = state.screenshots
           .filter((item) => !stagedCloudIds.has(item.id))
-          .map((item) => cloudScreenshotPath(item.id, item.sha256));
+          .map(cloudPathForScreenshot);
         const next = omitPendingPaths([...staged, ...cloud], pendingRemovalPathsRef.current, railIdentity);
         const seen = new Set<string>();
         return next.filter((path) => !seen.has(path) && !!seen.add(path));
@@ -879,9 +880,14 @@ function MainApp() {
     syncCloudRail();
     return useSyncStore.subscribe((state, prevState) => {
       if (
-        state.screenshots !== prevState.screenshots ||
         state.localCaptureDocIds !== prevState.localCaptureDocIds ||
-        state.authState !== prevState.authState
+        state.authState !== prevState.authState ||
+        (state.screenshots !== prevState.screenshots &&
+          (state.screenshots.length !== prevState.screenshots.length ||
+            state.screenshots.some((item, index) => {
+              const previous = prevState.screenshots[index];
+              return item.id !== previous.id || item.sha256 !== previous.sha256;
+            })))
       ) syncCloudRail();
     });
   }, [updateThumbs]);

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::AppHandle;
 
@@ -371,7 +371,7 @@ fn remote_image_memory_cache() -> &'static Mutex<RemoteImageMemoryCache> {
     REMOTE_IMAGE_MEMORY_CACHE.get_or_init(|| Mutex::new(RemoteImageMemoryCache::default()))
 }
 
-pub(crate) fn remote_image_generation() -> Result<u64, String> {
+fn remote_image_generation() -> Result<u64, String> {
     remote_image_memory_cache()
         .lock()
         .map(|cache| cache.generation)
@@ -587,22 +587,75 @@ pub fn clipboard_revision() -> Option<i64> {
     }
 }
 
-/// Materialize a cloud image only for a native operation that requires a file
-/// path (currently OS drag). The caller deletes this short-lived temp file.
+/// Remove an incomplete transfer on every error path, including cancellation.
+struct PartialDragFile(PathBuf);
+
+impl Drop for PartialDragFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Stream a visible screenshot into a private temporary file. Warming a
+/// shelf tile never fills or evicts the in-memory cache of decoded previews.
 #[tauri::command]
 pub async fn download_temporary_image(url: String, name: String) -> Result<String, String> {
-    let bytes = fetch_synced_image_bytes(&url).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let unique = crate::utils::get_timestamp()?;
-        let path = write_image_to_directory(
-            &std::env::temp_dir(),
-            &format!("syncshot-cloud-{unique}-{name}"),
-            &bytes,
-        )?;
-        Ok(path.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("Temp image task failed: {e}"))?
+    use tokio::io::AsyncWriteExt;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    validate_synced_image_url(&url)?;
+    let generation = remote_image_generation()?;
+    let stamp = crate::utils::get_timestamp()?;
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let prefix = format!("syncshot-cloud-{stamp}-{}-{sequence}", std::process::id());
+    let directory = std::env::temp_dir();
+    let partial = directory.join(format!("{prefix}.part"));
+    let mut response = synced_image_http_client()
+        .get(&url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| "Could not download the screenshot".to_string())?;
+    if response.content_length().unwrap_or(0) > MAX_SYNCED_IMAGE_BYTES {
+        return Err("Synced image exceeds the 64 MB safety limit".into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&partial).map_err(|error| error.to_string())?;
+    let partial = PartialDragFile(partial);
+    let mut file = tokio::fs::File::from_std(file);
+    let mut size = 0;
+    let mut header = Vec::with_capacity(64);
+    while let Some(bytes) = response.chunk().await.map_err(|_| "Screenshot transfer was interrupted")? {
+        size += bytes.len() as u64;
+        if size > MAX_SYNCED_IMAGE_BYTES {
+            return Err("Synced image exceeds the 64 MB safety limit".into());
+        }
+        if remote_image_generation()? != generation {
+            return Err("Screenshot account session changed".into());
+        }
+        let remaining = 64 - header.len();
+        header.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+        file.write_all(&bytes).await.map_err(|error| error.to_string())?;
+    }
+    if size == 0 {
+        return Err("The screenshot file is empty".into());
+    }
+    file.flush().await.map_err(|error| error.to_string())?;
+    drop(file);
+    let name = synced_filename_for(&name, &header)?;
+    let destination = directory.join(format!("{prefix}-{name}"));
+    if remote_image_generation()? != generation {
+        return Err("Screenshot account session changed".into());
+    }
+    // Both names are in the temp directory. Linking publishes the complete
+    // file without ever replacing another file at the destination.
+    fs::hard_link(&partial.0, &destination).map_err(|error| error.to_string())?;
+    Ok(destination.to_string_lossy().into_owned())
 }
 
 /// A drag owns its file independently of capture upload/deletion and tile remounts.

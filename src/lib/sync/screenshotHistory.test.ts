@@ -75,7 +75,7 @@ describe("screenshot history", () => {
     h.loadMore();
     await settle();
     expect(h.older).toHaveBeenCalledExactlyOnceWith(row(25).cursor);
-    expect(h.items().find(item => item.id === "024")?.preview).toBeNull();
+    expect(h.items().find(item => item.id === "024")?.preview).toBeFalsy();
     h.lookup.mockResolvedValueOnce([row(25), row(26)]);
     h.recent(recentRows(42));
     await settle();
@@ -156,7 +156,7 @@ describe("screenshot history", () => {
     expect(h.items().find(item => item.id === "024")?.sha256).toBe("edited");
     expect(h.ids()).not.toContain("023");
     expect(h.ids()).toContain("022");
-    expect(h.index.invalidate).toHaveBeenLastCalledWith(["023", "024"]);
+    expect(h.index.invalidate).toHaveBeenLastCalledWith(["023", "024"], [row(24, { sha256: "edited" })]);
     h.setViewport([]);
     expect(h.stopVisible).toHaveBeenCalledOnce();
   });
@@ -197,6 +197,25 @@ describe("screenshot history", () => {
     await settle();
     expect(h.ids()).not.toContain("024");
     expect(h.index.write).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps only a bounded working set of original download capabilities", async () => {
+    const h = fixture();
+    h.recent(recentRows(512));
+    for (let start = 496; start >= 17; start -= 32) {
+      h.older.mockResolvedValueOnce({
+        rows: Array.from({ length: 32 }, (_, i) => row(start - i, {
+          thumbUrl: "thumb-token", fullUrl: "original-token",
+        })),
+        hasMore: true,
+      });
+      h.loadMore();
+      await settle();
+    }
+    expect(h.items()).toHaveLength(496);
+    expect(h.items().filter(item => item.fullUrl || item.thumbUrl)).toHaveLength(96);
+    expect(h.items().find(item => item.id === "496")).toMatchObject({ fullPath: "full" });
+    expect(h.items().find(item => item.id === "496")?.fullUrl).toBeUndefined();
   });
 
   it("compares nanoseconds and document IDs without rounding the cursor", () => {

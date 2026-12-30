@@ -27,7 +27,7 @@ it("restores exact cursor pages per account and omits images and download capabi
   expect(await reopened.read(row.cursor)).toEqual({ rows: [], hasMore: false });
   expect(await screenshotHistoryIndex("other").read(null)).toBeUndefined();
   await index.invalidate([row.item.id]);
-  expect(await reopened.read(null)).toBeUndefined();
+  expect(await reopened.read(null)).toEqual({ rows: [], hasMore: true, next: row.cursor });
   expect(await reopened.read(row.cursor)).toEqual({ rows: [], hasMore: false });
 });
 
@@ -36,7 +36,34 @@ it("retains a bounded number of indexed pages across accounts", async () => {
   const cursors = Array.from({ length: 72 }, (_, i) => ({ id: String(i).padStart(3, "0"), time: null }));
   for (const cursor of cursors) await index.write(cursor, { rows: [row], hasMore: true });
   const pages = await Promise.all(cursors.map(cursor => index.read(cursor)));
-  expect(pages.filter(Boolean)).toHaveLength(64);
+  expect(pages.filter(Boolean)).toHaveLength(63);
   expect(pages[0]).toBeUndefined();
   expect(pages[71]?.rows).toHaveLength(1);
+});
+
+it("bridges a shifted live tail to previously cached history after reopening", async () => {
+  const index = screenshotHistoryIndex("bridge-test");
+  const older: HistoryRow = {
+    ...row, cursor: { id: "older", time: [1000, 0] }, item: { ...row.item, id: "older" },
+  };
+  const previous: HistoryRow = {
+    ...row, cursor: { id: "previous", time: [900, 0] }, item: { ...row.item, id: "previous" },
+  };
+  const fresh: HistoryRow = {
+    ...row, cursor: { id: "fresh", time: [1300, 0] }, item: { ...row.item, id: "fresh" },
+  };
+  await index.write(null, { rows: [row, older], hasMore: true });
+  await index.write(older.cursor, { rows: [previous], hasMore: false }, true);
+  for (let i = 0; i < 70; i++) {
+    await index.write({ id: `deep-${i}`, time: null }, { rows: [], hasMore: false });
+  }
+  await index.write(null, { rows: [fresh, row], hasMore: true });
+  const reopened = screenshotHistoryIndex("bridge-test");
+  const bridged = await reopened.read(row.cursor);
+  expect(bridged?.rows.map(entry => entry.item.id)).toEqual(["older"]);
+  expect(bridged?.next).toEqual(older.cursor);
+  expect((await reopened.read(older.cursor))?.rows.map(entry => entry.item.id)).toEqual(["previous"]);
+  await index.invalidate(["older"]);
+  expect(await reopened.read(row.cursor)).toEqual({ rows: [], hasMore: true, next: older.cursor });
+  expect((await reopened.read(older.cursor))?.rows).toHaveLength(1);
 });

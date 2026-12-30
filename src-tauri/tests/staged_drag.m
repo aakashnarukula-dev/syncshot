@@ -7,12 +7,6 @@ void syncshot_drag_ended(void *context, bool dropped) {
     abort(); // This fixture never initiates an actual drag.
 }
 
-void syncshot_fulfill_drag_promise(const char *url, uint64_t generation, void *context) {
-    const char data[] = "promised original";
-    assert(generation == 3);
-    syncshot_complete_drag_promise(context, (const uint8_t *)data, sizeof(data) - 1);
-}
-
 int main(void) {
     @autoreleasepool {
         NSString *name = [NSString stringWithFormat:@"syncshot-drag-test-%@.png", NSUUID.UUID.UUIDString];
@@ -39,25 +33,6 @@ int main(void) {
         [source pasteboard:nil item:item provideDataForType:NSPasteboardTypePNG];
         assert([[item dataForType:NSPasteboardTypePNG] isEqualToData:fixture]);
         assert(!syncshot_begin_staged_drag(NULL, file.fileSystemRepresentation, NULL, NULL, 0, 0, NULL));
-        source.remoteURL = @"https://storage.googleapis.com/fixture";
-        source.accountGeneration = 3;
-        source.filename = name;
-        __block BOOL written = NO;
-        NSFilePromiseProvider *provider = [[NSFilePromiseProvider alloc] initWithFileType:NSPasteboardTypePNG delegate:source];
-        NSOperationQueue *queue = [source operationQueueForFilePromiseProvider:provider];
-        assert(queue.maxConcurrentOperationCount == 2);
-        [queue addOperationWithBlock:^{
-            assert(!NSThread.isMainThread);
-            [source filePromiseProvider:provider writePromiseToURL:file completionHandler:^(NSError *error) {
-                assert(error == nil);
-                written = YES;
-            }];
-        }];
-        [queue waitUntilAllOperationsAreFinished];
-        assert(written);
-        assert([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil]
-            isEqualToString:@"promised original"]);
-        assert([[NSFileManager defaultManager] removeItemAtURL:file error:nil]);
         puts("Staged drag supplies a file URL and preloaded image bytes without filesystem access in the drop callback.");
     }
 }

@@ -35,6 +35,18 @@ export function cloudScreenshotPath(id: string, version?: string): string {
   return `${CLOUD_SCREENSHOT_PREFIX}${id}${suffix}`;
 }
 
+const cloudPaths = new WeakMap<ScreenshotDoc, string>();
+
+/** Catalog updates reuse the path strings of unchanged screenshots. */
+export function cloudPathForScreenshot(item: ScreenshotDoc): string {
+  let path = cloudPaths.get(item);
+  if (path === undefined) {
+    path = cloudScreenshotPath(item.id, item.sha256);
+    cloudPaths.set(item, path);
+  }
+  return path;
+}
+
 export function cloudScreenshotId(path: string): string | null {
   if (!path.startsWith(CLOUD_SCREENSHOT_PREFIX)) return null;
   const id = path.slice(CLOUD_SCREENSHOT_PREFIX.length).split(/[?#]/, 1)[0];

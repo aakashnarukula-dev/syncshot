@@ -1,6 +1,6 @@
 [package]
 name = "syncshot"
-version = "0.2.70"
+version = "0.2.71"
 description = "SyncShot — fast screenshot capture, edit, and share"
 authors = ["kartik labhshetwar"]
 edition = "2021"
@@ -39,6 +39,7 @@ tauri-plugin-localhost = "2.3.2"
 tauri-plugin-opener = "2"
 tauri-plugin-screenshots = "2"
 tauri-plugin-store = "2"
+tokio = { version = "1", features = ["fs", "io-util"] }
 urlencoding = "2"
 xcap = "0.8"
 

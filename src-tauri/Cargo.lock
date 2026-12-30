@@ -4626,7 +4626,7 @@ dependencies = [
 
 [[package]]
 name = "syncshot"
-version = "0.2.70"
+version = "0.2.71"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4651,6 +4651,7 @@ dependencies = [
  "tauri-plugin-screenshots",
  "tauri-plugin-single-instance",
  "tauri-plugin-store",
+ "tokio",
  "urlencoding",
  "xcap 0.8.1",
 ]
