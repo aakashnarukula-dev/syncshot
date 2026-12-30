@@ -242,7 +242,8 @@ function MainApp() {
   const editorReplacementQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [isCollapsed, setIsCollapsed] = useState(true);
   const isCollapsedRef = useRef(true);
-  const railActionHold = useRef<{ kind: "action" | "drop" } | null>(null);
+  const pendingCopies = useRef(new Set<symbol>());
+  const railActionHold = useRef<{ kind: "action" | "drop" | "copy" } | null>(null);
   const railTransition = useRef({ serial: Promise.resolve(), generation: 0, moving: false });
   // Which list the edge column shows: local screenshot thumbnails or the
   // synced copied-text history. Ref mirrors state for stale-closure-free reads.
@@ -271,6 +272,7 @@ function MainApp() {
       // onResized reports physical pixels. The 40pt launcher is 80px at 2x.
       if (modeRef.current !== "thumbnail" || size.width > 96) return;
       if (!isCollapsedRef.current && (isCapturingRef.current || railTransition.current.moving || window.innerWidth > 100)) return;
+      pendingCopies.current.clear();
       railActionHold.current = null;
       isCollapsedRef.current = true;
       setIsCollapsed(true);
@@ -367,6 +369,7 @@ function MainApp() {
     try {
       await w.hide();
       flushSync(() => {
+        pendingCopies.current.clear();
         railActionHold.current = null;
         isCollapsedRef.current = true;
         setIsCollapsed(true);
@@ -458,6 +461,7 @@ function MainApp() {
 
   const setRailCollapsed = useCallback((collapsed: boolean) => {
     if (isCollapsedRef.current === collapsed) return;
+    pendingCopies.current.clear();
     railActionHold.current = null;
     isCollapsedRef.current = collapsed;
     // Keep the live shelf mounted while AppKit takes its snapshot. The
@@ -504,13 +508,15 @@ function MainApp() {
 
   const railInUse = useCallback(async (idleMs = SCREENSHOT_COLUMN_AUTO_HIDE_MS) => {
     if (isCapturingRef.current || railDropActiveRef.current || activeScreenshotDrags.current > 0) return true;
+    if (pendingCopies.current.size) return true;
     const hold = railActionHold.current;
     if (hold && idleMs === 0) return true;
-    // Button actions have a fixed deadline. After a drop, recheck the live
-    // pointer in case it returned before WebKit received the hover event.
+    // Resume normal hover handling at the copy deadline. A re-entry during
+    // the native pointer check can then invalidate the in-flight close.
+    if (hold?.kind === "copy") railActionHold.current = null;
     if (hold?.kind !== "action") {
       const hovered = await invoke<boolean>("rail_hover_blocks_close", {
-        idleMs: hold?.kind === "drop" ? 0 : idleMs,
+        idleMs: hold ? 0 : idleMs,
       }).catch(() => false);
       if (hovered) {
         if (hold?.kind === "drop" && railActionHold.current === hold) railActionHold.current = null;
@@ -539,8 +545,8 @@ function MainApp() {
     const hover = async (event: Event) => {
       const zone = (event as CustomEvent<string>).detail;
       const token = ++revision;
-      if ((zone === "icon" || zone === "row") && railActionHold.current?.kind === "drop") {
-        railActionHold.current = null;
+      if (zone === "icon" || zone === "row") {
+        if (railActionHold.current?.kind === "drop") railActionHold.current = null;
         recordRailActivity();
       }
       if (zone === "icon" && isCollapsedRef.current && !isCapturingRef.current) {
@@ -563,11 +569,23 @@ function MainApp() {
     };
   }, [mode, openSignal, railInUse, recordRailActivity, setColumnViewBoth, setRailCollapsed]);
 
-  const keepRailOpenAfterAction = useCallback((kind: "action" | "drop" = "action") => {
+  const keepRailOpenAfterAction = useCallback((kind: "action" | "drop" | "copy" = "action") => {
     if (modeRef.current !== "thumbnail" || isCollapsedRef.current) return;
     railActionHold.current = { kind };
     restartRailTimer();
   }, [restartRailTimer]);
+  // A virtual tile can disappear mid-copy. The shelf owns each operation
+  // until it settles, and explicitly closing the shelf retires its tokens.
+  const beginRailCopy = useCallback(() => {
+    const token = Symbol();
+    pendingCopies.current.add(token);
+    keepRailOpenAfterAction("copy");
+    return () => {
+      if (pendingCopies.current.delete(token) && !pendingCopies.current.size) {
+        keepRailOpenAfterAction("copy");
+      }
+    };
+  }, [keepRailOpenAfterAction]);
   useEffect(() => {
     const press = () => { railPressHeld.current = true; recordRailActivity(); };
     const release = () => {
@@ -1281,6 +1299,7 @@ function MainApp() {
           setIsCollapsed(false);
           await openThumbnailWindow();
         } else {
+          pendingCopies.current.clear();
           railActionHold.current = null;
           isCollapsedRef.current = true;
           setIsCollapsed(true);
@@ -1555,7 +1574,9 @@ function MainApp() {
         isReadOnly={isReadOnlyScreenshot}
         onToggleCollapsed={handleToggleCollapsed}
         onActivity={recordRailActivity}
+        onHorizontalScroll={keepRailOpenAfterAction}
         onScreenshotAction={keepRailOpenAfterAction}
+        onCopyStart={beginRailCopy}
         onLoadMore={loadOlderPillPage}
         onDragStateChange={handleScreenshotDragStateChange}
       />

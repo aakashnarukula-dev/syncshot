@@ -46,7 +46,7 @@ vi.mock("@/lib/sync/clipboard", () => ({ setLocalClipboard: vi.fn() }));
 import { ScreenshotThumbnail, ThumbnailItem } from "./ScreenshotThumbnail";
 import { cloudScreenshotPath } from "@/lib/sync/order";
 import { useSyncStore } from "@/stores/syncStore";
-import type { ScreenshotDoc } from "@/lib/sync/types";
+import type { ClipboardDoc, ScreenshotDoc } from "@/lib/sync/types";
 import { prepareScreenshotDragSource } from "@/lib/sync/screenshots";
 
 const columnProps = {
@@ -124,24 +124,56 @@ describe("ScreenshotThumbnail shelf", () => {
   it("uses sideways gestures over the row and header without translating vertical scroll", () => {
     const toggle = vi.fn();
     const paths = Array.from({ length: 8 }, (_, i) => `/managed/shot-${i}.png`);
-    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} onToggleCollapsed={toggle} />);
+    const hold = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={paths} onToggleCollapsed={toggle} onHorizontalScroll={hold} />);
     const scroller = view.container.querySelector<HTMLElement>("[data-thumb-scroll]")!;
     Object.defineProperties(scroller, { clientWidth: { value: 600 }, scrollWidth: { value: 1600 } });
     scroller.scrollLeft = 200;
     fireEvent.wheel(scroller, { deltaY: 105 });
     fireEvent.wheel(scroller, { deltaY: -60, deltaX: 3 });
     expect(scroller.scrollLeft).toBe(200);
+    expect(hold).not.toHaveBeenCalled();
     expect(fireEvent.wheel(scroller, { deltaX: 80, deltaY: 8 })).toBe(false);
     expect(scroller.scrollLeft).toBe(280);
+    expect(hold).toHaveBeenCalledOnce();
     fireEvent.wheel(view.getByRole("button", { name: "Screenshots" }), { deltaX: -50 });
     expect(scroller.scrollLeft).toBe(230);
     fireEvent.wheel(scroller, { deltaY: 2, deltaMode: 1, shiftKey: true });
     expect(scroller.scrollLeft).toBe(262);
     fireEvent.wheel(scroller, { deltaX: 45, ctrlKey: true });
+    expect(hold).toHaveBeenCalledTimes(3);
     fireEvent.wheel(scroller, { deltaX: 45, cancelable: false });
+    expect(hold).toHaveBeenCalledTimes(4);
     expect(scroller.scrollLeft).toBe(262);
     fireEvent.click(view.getByRole("button", { name: "Collapse SyncShot" }));
     expect(toggle).toHaveBeenCalledOnce();
+  });
+
+  it("routes a single scroll to Text with Screenshots still mounted and never pages screenshot history", async () => {
+    const previous = useSyncStore.getState().clipboard;
+    useSyncStore.setState({ clipboard: [{ id: "clip", text: "Test", createdAt: 1, device: { name: "Mac" } } as ClipboardDoc] });
+    const hold = vi.fn();
+    const load = vi.fn();
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={["/managed/photo.png"]}
+      columnView="clipboard" onHorizontalScroll={hold} onLoadMore={load} />);
+    try {
+      const text = await view.findByRole("list");
+      const photos = view.container.querySelector<HTMLElement>('[data-thumb-scroll="screenshots"]')!;
+      for (const list of [text, photos]) {
+        Object.defineProperties(list, { clientWidth: { value: 600 }, scrollWidth: { value: 1600 } });
+      }
+      fireEvent.wheel(text, { deltaX: 1 });
+      expect(text.scrollLeft).toBe(1);
+      expect(hold).toHaveBeenCalledOnce();
+      text.scrollLeft = 1000;
+      fireEvent.wheel(view.getByRole("button", { name: "Text" }), { deltaX: 30 });
+      expect(hold).toHaveBeenCalledTimes(2);
+      expect(photos.scrollLeft).toBe(0);
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ clipboard: previous });
+    }
   });
 
   it("reveals the new capture after scrolling without jumping on ordinary refreshes", () => {
@@ -289,6 +321,64 @@ describe("ThumbnailItem", () => {
     startDragMock.mockClear();
     prepareDragMock.mockClear();
     releaseDragMock.mockClear();
+  });
+
+  it("shimmers only in view until a remote thumbnail decodes, even while the original stages", async () => {
+    const { getCachedThumbUrl, requestRemoteThumbUrl } = await import("@/lib/thumbCache");
+    prepareDragMock.mockClear();
+    const item = { id: "slow-preview", sha256: "v1", status: "full", fullPath: "full.png",
+      thumbUrl: "https://storage.googleapis.com/preview.webp" } as ScreenshotDoc;
+    const previous = useSyncStore.getState().screenshots;
+    useSyncStore.setState({ screenshots: [item] });
+    vi.mocked(getCachedThumbUrl).mockReturnValue(null);
+    let resolveThumb!: (url: string) => void;
+    const promise = new Promise<string>(resolve => { resolveThumb = resolve; });
+    vi.mocked(requestRemoteThumbUrl).mockReturnValueOnce({ promise, release: vi.fn(), prioritize: vi.fn() });
+    let resolveOriginal!: (source: { path: string; temporary: boolean }) => void;
+    prepareDragMock.mockReturnValueOnce(new Promise(resolve => { resolveOriginal = resolve; }));
+    const props = { path: cloudScreenshotPath(item.id, item.sha256), onEdit: vi.fn(), onRemove: vi.fn(), readOnly: false };
+    const view = render(<ThumbnailItem {...props} visible={false} />);
+    try {
+      expect(view.container.querySelector(".rail-shimmer")).toBeNull();
+      view.rerender(<ThumbnailItem {...props} visible warmDrag />);
+      const placeholder = view.getByRole("img", { name: "Thumbnail loading" });
+      expect(placeholder.querySelector(".rail-shimmer")).toBeTruthy();
+      expect(placeholder.querySelector("svg")).toBeNull();
+      const button = view.getByRole("button", { name: "Open screenshot" });
+      expect(button.style.filter).toBe("");
+      await waitFor(() => expect(prepareDragMock).toHaveBeenCalledOnce());
+      await act(async () => { resolveThumb("blob:thumbnail"); });
+      expect(placeholder).toBeInTheDocument();
+      expect(view.container.querySelector("canvas")).toBeNull();
+      fireEvent.load(view.getByAltText("Screenshot preview"));
+      expect(placeholder).not.toBeInTheDocument();
+      expect(view.container.querySelector("[data-drag-readiness] canvas")).toBeTruthy();
+      expect(button).toHaveAttribute("data-drag-disabled");
+      await act(async () => { resolveOriginal({ path: "/managed/image.png", temporary: false }); });
+      expect(button).not.toHaveAttribute("data-drag-disabled");
+      expect(button).not.toHaveAttribute("aria-busy");
+    } finally {
+      view.unmount();
+      resolveOriginal?.({ path: "/managed/image.png", temporary: false });
+      useSyncStore.setState({ screenshots: previous });
+      vi.mocked(getCachedThumbUrl).mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+    }
+  });
+
+  it("stops shimmering when a preview genuinely fails and keeps its controls", async () => {
+    const { getCachedThumbUrl } = await import("@/lib/thumbCache");
+    vi.mocked(getCachedThumbUrl).mockReturnValue("blob:broken");
+    const view = render(<ThumbnailItem path="/managed/broken.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    try {
+      expect(view.container.querySelector(".rail-shimmer")).toBeTruthy();
+      fireEvent.error(view.getByAltText("Screenshot preview"));
+      expect(view.getByText("Unavailable")).toBeInTheDocument();
+      expect(view.container.querySelector(".rail-shimmer")).toBeNull();
+      expect(view.getByRole("button", { name: "Delete" })).toBeEnabled();
+    } finally {
+      view.unmount();
+      vi.mocked(getCachedThumbUrl).mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+    }
   });
 
   it("falls back to the versioned URL after an inline preview fails to decode", async () => {
@@ -829,14 +919,18 @@ describe("ThumbnailItem", () => {
     const { uid, screenshots } = useSyncStore.getState();
     useSyncStore.setState({ uid: "user", screenshots: [item] });
     const onScreenshotAction = vi.fn();
+    const finish = vi.fn();
+    const onCopyStart = vi.fn(() => finish);
     const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)}
-      onScreenshotAction={onScreenshotAction} onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+      onScreenshotAction={onScreenshotAction} onCopyStart={onCopyStart} onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
     try {
       for (const name of ["Pin screenshot", "Copy image", "Copy share link", "Download image", "Delete"]) {
         const button = await view.findByRole("button", { name });
         await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
       }
-      expect(onScreenshotAction).toHaveBeenCalledTimes(5);
+      expect(onScreenshotAction).toHaveBeenCalledTimes(3);
+      expect(onCopyStart).toHaveBeenCalledTimes(2);
+      expect(finish).toHaveBeenCalledTimes(2);
     } finally {
       view.unmount();
       useSyncStore.setState({ uid, screenshots });
@@ -864,6 +958,59 @@ describe("ThumbnailItem", () => {
     expect(success).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(1500));
     expect(copy).not.toHaveTextContent("Copied");
+  });
+
+  it("finishes the shelf hold even when a pending image scrolls offscreen", async () => {
+    let settle!: (ok: boolean) => void;
+    copyScreenshotToClipboard.mockImplementationOnce(() => new Promise<boolean>(resolve => { settle = resolve; }));
+    const finish = vi.fn();
+    const view = render(<ThumbnailItem path="/managed/old.png" onCopyStart={() => finish}
+      onEdit={vi.fn()} onRemove={vi.fn()} readOnly />);
+    await act(async () => {
+      fireEvent.click(view.getByRole("button", { name: "Copy image" }));
+      await vi.dynamicImportSettled();
+    });
+    view.unmount();
+    expect(finish).not.toHaveBeenCalled();
+    await act(async () => { settle(true); });
+    expect(finish).toHaveBeenCalledOnce();
+  });
+
+  it("reports link success and failure only on the tile after the clipboard settles", async () => {
+    const { setLocalClipboard } = await import("@/lib/sync/clipboard");
+    const success = vi.spyOn(toast, "success");
+    const error = vi.spyOn(toast, "error");
+    const finish = vi.fn();
+    let settle!: () => void;
+    vi.mocked(setLocalClipboard).mockImplementationOnce(() => new Promise<void>(resolve => { settle = resolve; }));
+    const { uid } = useSyncStore.getState();
+    useSyncStore.setState({ uid: "fixture" });
+    const view = render(<ThumbnailItem path="/managed/one.png" onCopyStart={() => finish}
+      onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+    try {
+      const button = view.getByRole("button", { name: "Copy share link" });
+      await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).not.toHaveTextContent("Link copied");
+      expect(finish).not.toHaveBeenCalled();
+      await act(async () => { settle(); });
+      expect(button).toHaveTextContent("Link copied");
+      expect(button).not.toHaveClass("rail-action");
+      expect(finish).toHaveBeenCalledOnce();
+      vi.mocked(setLocalClipboard).mockRejectedValueOnce(new Error("Clipboard unavailable"));
+      await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+      expect(button).toHaveTextContent("Copy failed");
+      expect(finish).toHaveBeenCalledTimes(2);
+      useSyncStore.setState({ uid: null });
+      await act(async () => { fireEvent.click(button); });
+      expect(button).toHaveTextContent("Pair first");
+      expect(finish).toHaveBeenCalledTimes(3);
+      expect(success).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      useSyncStore.setState({ uid });
+    }
   });
 
   it("shows a failed clipboard write only on the thumbnail", async () => {

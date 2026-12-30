@@ -45,9 +45,12 @@ interface ScreenshotThumbnailProps {
   isReadOnly?: (path: string) => boolean;
   /** Actual rail input resets the idle deadline. */
   onActivity?: () => void;
+  /** One horizontal gesture holds either list open, including native momentum. */
+  onHorizontalScroll?: () => void;
   /** Request the next newest-first source page once the rail reaches its end. */
   onLoadMore?: () => void;
   onScreenshotAction?: () => void;
+  onCopyStart?: () => () => void;
   onDragStateChange?: (active: boolean) => void;
 }
 
@@ -69,9 +72,11 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   onToggleCollapsed,
   isReadOnly = () => false,
   onActivity,
+  onHorizontalScroll,
   onLoadMore,
   onDragStateChange,
   onScreenshotAction,
+  onCopyStart,
 }: ScreenshotThumbnailProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
@@ -82,24 +87,27 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
     // Route horizontal gestures to the active row, even over the header
     // or a button in an inactive WebView. Shift+wheel supports a mouse.
     const scroll = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
-      const list = shelf.querySelector<HTMLElement>("[data-thumb-scroll]:not(.hidden)");
-      if (!list || list.scrollWidth <= list.clientWidth) return;
-      // WebKit can take over momentum scrolling after the first event.
-      // Do not apply a non-cancelable native scroll twice.
-      if (!event.cancelable && list.contains(event.target as Node)) return;
+      if (isCollapsed || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
       const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
-      if (!dx) return;
+      if (!dx || (!event.shiftKey && Math.abs(dx) < Math.abs(event.deltaY))) return;
+      // The hidden screenshot scroller stays mounted behind Text. Route by
+      // active view, including gestures over the header or a list boundary.
+      const list = shelf.querySelector<HTMLElement>(`[data-thumb-scroll="${columnView}"]`);
+      if (!list) return;
+      onHorizontalScroll?.();
+      if (list.scrollWidth <= list.clientWidth) return;
+      // WebKit handles native momentum inside the list. Count it towards
+      // the deadline without applying the same displacement twice.
+      if (!event.cancelable && list.contains(event.target as Node)) return;
       event.preventDefault();
-      if (!event.shiftKey && Math.abs(dx) < Math.abs(event.deltaY)) return;
       const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1;
       const old = list.scrollLeft;
       list.scrollLeft = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, old + dx * step));
-      if (dx > 0 && old >= list.scrollWidth - list.clientWidth - 1) onLoadMore?.();
+      if (columnView === "screenshots" && dx > 0 && old >= list.scrollWidth - list.clientWidth - 1) onLoadMore?.();
     };
     shelf.addEventListener("wheel", scroll, { passive: false });
     return () => shelf.removeEventListener("wheel", scroll);
-  }, [onLoadMore]);
+  }, [columnView, isCollapsed, onHorizontalScroll, onLoadMore]);
 
   useEffect(() => {
     if (isCollapsed) return;
@@ -257,6 +265,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
             onLoadMore={onLoadMore}
             onDragStateChange={onDragStateChange}
             onScreenshotAction={onScreenshotAction}
+            onCopyStart={onCopyStart}
           />
 
           {!isCollapsed && columnView === "clipboard" ? (
@@ -308,10 +317,11 @@ interface VirtualThumbListProps {
   onActivity?: () => void;
   onLoadMore?: () => void;
   onScreenshotAction?: () => void;
+  onCopyStart?: () => () => void;
   onDragStateChange?: (active: boolean) => void;
 }
 
-function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction }: VirtualThumbListProps) {
+function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction, onCopyStart }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
   const pinnedIds = useSyncStore(useShallow((state) => state.screenshots.filter((item) => item.pinned).map((item) => item.id)));
   const paths = useMemo(() => {
@@ -404,7 +414,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
     <div className={revealed ? "relative flex flex-1 min-h-0 min-w-0" : "hidden"}>
       <div
         ref={scrollRef}
-        data-thumb-scroll
+        data-thumb-scroll="screenshots"
         onScroll={() => { onActivity?.(); syncLayout(); }}
         className={`flex-1 min-h-0 min-w-0 overflow-x-auto overflow-y-hidden pb-3 px-3 overscroll-x-contain [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] ${
           revealed ? "block" : "hidden"
@@ -429,6 +439,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
                   readOnly={isReadOnly(path)}
                   onDragStateChange={onDragStateChange}
                   onScreenshotAction={onScreenshotAction}
+                  onCopyStart={onCopyStart}
                 />
               </div>
             );
@@ -447,6 +458,7 @@ interface ThumbnailItemProps {
   onRemove: (path: string) => void;
   readOnly: boolean;
   onScreenshotAction?: () => void;
+  onCopyStart?: () => () => void;
   onDragStateChange?: (active: boolean) => void;
 }
 
@@ -535,7 +547,81 @@ function iconForDrag(image: HTMLImageElement | null): string {
   } catch { return fallbackDragIcon; }
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, visible = true, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction }: ThumbnailItemProps) {
+type CopyResult = "copied" | "failed" | "unpaired";
+
+async function copyToClipboard(path: string, kind: "image" | "link"): Promise<CopyResult> {
+  if (kind === "image") {
+    const { copyScreenshotToClipboard } = await loadScreenshotActions();
+    return await copyScreenshotToClipboard(path) ? "copied" : "failed";
+  }
+  // Create a public link only on explicit request. Never show the URL in a toast.
+  const uid = useSyncStore.getState().uid;
+  if (!uid) return "unpaired";
+  const [{ shareScreenshotLink }, { getDevice }, { setLocalClipboard }] = await Promise.all([
+    loadScreenshotActions(), import("@/lib/sync/engine"), import("@/lib/sync/clipboard"),
+  ]);
+  const device = getDevice();
+  if (!device || uid !== useSyncStore.getState().uid) return "unpaired";
+  const url = await shareScreenshotLink(uid, device, path);
+  await setLocalClipboard(url);
+  return "copied";
+}
+
+function CopyButton({ kind, path, onCopyStart }: Pick<ThumbnailItemProps, "path" | "onCopyStart"> & { kind: "image" | "link" }) {
+  const [status, setStatus] = useState<"idle" | "copying" | CopyResult>("idle");
+  const busy = status === "copying";
+  const link = kind === "link";
+  const label = link ? "Copy share link" : "Copy image";
+  const feedback = status === "copied" ? (link ? "Link copied" : "Copied")
+    : status === "failed" ? "Copy failed" : status === "unpaired" ? "Pair first" : "";
+  const Icon = busy ? Loader2 : status === "copied" ? Check : link ? Link2 : Copy;
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setStatus("idle"), 1500);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  const copy = async () => {
+    if (busy) return;
+    const finish = onCopyStart?.();
+    setStatus("copying");
+    try {
+      setStatus(await copyToClipboard(path, kind));
+    } catch {
+      setStatus("failed");
+    } finally {
+      finish?.();
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(event) => { event.stopPropagation(); void copy(); }}
+        onPointerDown={(event) => event.stopPropagation()}
+        aria-label={label}
+        aria-disabled={busy}
+        title={feedback || (busy ? (link ? "Copying link" : "Copying image") : label)}
+        className={cn(
+          "absolute z-10 flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-white shadow-md transition-opacity focus-visible:opacity-100",
+          link ? "bottom-1.5 left-1.5" : "top-1.5 right-1.5",
+          status === "idle" && "rail-action size-6 bg-neutral-900/80 opacity-0 hover:bg-blue-600/90",
+          busy && "size-6 cursor-wait bg-neutral-900/80",
+          status === "copied" && "bg-blue-700 px-2",
+          (status === "failed" || status === "unpaired") && "bg-red-800 px-2",
+        )}
+      >
+        <Icon className={cn("size-3", busy && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
+        {feedback && <span className="whitespace-nowrap text-xs font-medium" aria-hidden="true">{feedback}</span>}
+      </button>
+      <span className="sr-only" role="status">{feedback}</span>
+    </>
+  );
+}
+
+export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, visible = true, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction, onCopyStart }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
@@ -574,10 +660,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // looping back to the shimmer.
   const [failed, setFailed] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
-  const [isSharing, setIsSharing] = useState(false);
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   const [isDownloading, setIsDownloading] = useState(false);
-  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exitingRef = useRef(false);
   useEffect(() => {
     if (!pinned) return;
@@ -630,6 +713,11 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   const staged = stagedDrag?.path === path;
   const dragReadiness = staged ? stagedDrag.state : "loading";
   const percent = staged ? stagedDrag.percent : 0;
+  const preview = inlineSrc && inlineSrc !== rejected ? inlineSrc : "";
+  // A URL can arrive before its pixels. Keep inline hints visible during an
+  // upgrade, and keep the drag cover off a still-empty thumbnail.
+  const loadingThumbnail = !failed && !ready && !preview && !src.startsWith("data:");
+  const showDragCover = !!cloudId && visible && staged && !loadingThumbnail && !failed;
   const dragDisabled = isUploading || (!!cloudId && dragReadiness !== "ready");
   // Readiness is latched on press. A download completing under a held
   // pointer must never turn a disabled gesture into a native drag.
@@ -643,10 +731,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     pressSource.current = paired ? null : source;
   };
   useLayoutEffect(() => {
-    if (!visible || !cloudId || !staged) return;
+    if (!showDragCover) return;
     const image = dragImageRef.current;
     paintLoadingPreview(image?.naturalWidth ? image : dragButtonRef.current?.querySelector("img") ?? null);
-  }, [visible, cloudId, path, staged, paintLoadingPreview]);
+  }, [showDragCover, paintLoadingPreview]);
   const pointerHeldRef = useRef(false);
   const dragButtonRef = useRef<HTMLButtonElement>(null);
   const dragPointerRef = useRef<{ id: number; x: number; y: number; target: HTMLButtonElement } | null>(null);
@@ -1105,67 +1193,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     })();
   };
 
-  // Copy a PUBLIC shareable link for this image. Firebase/upload code is pulled
-  // in lazily here (keeps it off the launch critical path) and only on tap, so
-  // the column never uploads eagerly. Reuses the sync engine's auth/device and
-  // the publisher's dedup+upload path — no Firebase re-init or duplicate upload.
-  const copyShareLink = async () => {
-    if (isSharing) return;
-    onScreenshotAction?.();
-    const uid = useSyncStore.getState().uid;
-    if (!uid) {
-      toast.error("Pair a device first to share links", { duration: 4000 });
-      return;
-    }
-    setIsSharing(true);
-    try {
-      const [{ shareScreenshotLink }, { getDevice }] = await Promise.all([
-        loadScreenshotActions(),
-        import("@/lib/sync/engine"),
-      ]);
-      const device = getDevice();
-      if (!device) {
-        toast.error("Pair a device first to share links", { duration: 4000 });
-        return;
-      }
-      const url = await shareScreenshotLink(uid, device, path);
-      const { setLocalClipboard } = await import("@/lib/sync/clipboard");
-      await setLocalClipboard(url);
-      toast.success("Link copied", { description: url, duration: 2500 });
-    } catch (err) {
-      console.error("share link failed:", err);
-      toast.error("Couldn't create share link", {
-        description: err instanceof Error ? err.message : "Upload failed — check your connection",
-        duration: 5000,
-      });
-    } finally {
-      setIsSharing(false);
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current);
-    };
-  }, []);
-
-  const copyImage = async () => {
-    if (copyStatus === "copying") return;
-    onScreenshotAction?.();
-    setCopyStatus("copying");
-    clearTimeout(copyFeedbackTimerRef.current ?? undefined);
-    let copied = false;
-    try {
-      const { copyScreenshotToClipboard } = await loadScreenshotActions();
-      copied = await copyScreenshotToClipboard(path);
-    } catch (error) {
-      console.error("copy image failed:", error);
-    }
-    if (!mountedRef.current) return;
-    setCopyStatus(copied ? "copied" : "failed");
-    copyFeedbackTimerRef.current = setTimeout(() => setCopyStatus("idle"), 1500);
-  };
-
   const downloadImage = () => {
     if (isDownloading) return;
     onScreenshotAction?.();
@@ -1255,8 +1282,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
     }
   };
 
-  const copyFeedback = copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "";
-  const preview = inlineSrc && inlineSrc !== rejected ? inlineSrc : "";
   return (
     <div
       data-rail-thumbnail
@@ -1265,9 +1290,9 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       }`}
     >
       <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot"
-          style={cloudId && visible && !staged && !failed ? { filter: "blur(4px)" } : undefined}
+          style={cloudId && visible && !loadingThumbnail && !staged && !failed ? { filter: "blur(4px)" } : undefined}
           data-drag-disabled={dragDisabled || undefined}
-          aria-busy={cloudId && dragReadiness === "loading" ? true : undefined}
+          aria-busy={loadingThumbnail || (cloudId && dragReadiness === "loading") ? true : undefined}
           className={cn("relative block size-full overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-white",
             dragDisabled ? "cursor-not-allowed" : "cursor-pointer")}
           onMouseEnter={() => {
@@ -1335,10 +1360,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
           onError={() => setRejected(preview)}
           className="pointer-events-none absolute inset-0 size-full rounded-lg object-contain" />
       )}
-      {!ready && !preview && !failed && !src.startsWith("data:") && (
-        <span className="pointer-events-none absolute inset-0 grid place-items-center rounded-lg border border-white/10 text-white/35"
+      {loadingThumbnail && (
+        <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg bg-zinc-800"
           aria-label="Thumbnail loading" role="img">
-          <ImageOff className="size-5" aria-hidden="true" />
+          {visible && <span className="rail-shimmer absolute inset-0" aria-hidden="true" />}
         </span>
       )}
       {failed && !preview ? (
@@ -1418,7 +1443,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
 
         />
       ) : null}
-      {cloudId && visible && staged && !failed && (src || preview) && (
+      {showDragCover && (
         <span aria-hidden="true" data-drag-readiness={dragReadiness}
           className="pointer-events-none absolute inset-0 overflow-hidden motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out"
           style={{ transform: `translateY(-${percent}%)` }}>
@@ -1486,53 +1511,10 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       ) : null}
 
       {visible && !isUploading ? (
-        <>
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              void copyImage();
-            }}
-            onPointerDown={(event) => event.stopPropagation()}
-            aria-label="Copy image"
-            aria-disabled={copyStatus === "copying"}
-            title={copyFeedback || (copyStatus === "copying" ? "Copying image" : "Copy image")}
-            className={cn(
-              "absolute top-1.5 right-1.5 z-10 flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-white shadow-md transition-opacity focus-visible:opacity-100",
-              copyStatus === "idle" && "rail-action size-6 bg-neutral-900/80 opacity-0 hover:bg-blue-600/90",
-              copyStatus === "copying" && "size-6 cursor-wait bg-neutral-900/80",
-              copyStatus === "copied" && "bg-blue-700 px-2",
-              copyStatus === "failed" && "bg-red-800 px-2",
-            )}
-          >
-            {copyStatus === "copying" ? <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" /> :
-             copyStatus === "copied" ? <Check className="size-3" aria-hidden="true" /> :
-             <Copy className="size-3" aria-hidden="true" />}
-            {copyFeedback && <span className="whitespace-nowrap text-xs font-medium" aria-hidden="true">{copyFeedback}</span>}
-          </button>
-          <span className="sr-only" role="status">{copyFeedback}</span>
-        </>
+        <CopyButton kind="image" path={path} onCopyStart={onCopyStart} />
       ) : null}
-
       {visible && !readOnly && !isUploading ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            copyShareLink();
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-          disabled={isSharing}
-          aria-label="Copy share link"
-          title="Copy share link"
-          className="absolute bottom-1.5 left-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-blue-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer disabled:cursor-wait opacity-0 rail-action focus-visible:opacity-100 transition-opacity"
-        >
-          {isSharing ? (
-            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-          ) : (
-            <Link2 className="size-3" aria-hidden="true" />
-          )}
-        </button>
+        <CopyButton kind="link" path={path} onCopyStart={onCopyStart} />
       ) : null}
 
       {visible && !isUploading ? (

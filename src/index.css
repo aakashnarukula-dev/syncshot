@@ -160,6 +160,25 @@ html[data-native-pill] .bs-edge-pill:focus-visible {
 @media (max-width: 100px) {
   .bs-glass-rail { display: none; }
 }
+/* Only the sweep moves. The clipped surface and soft edge stay painted. */
+@media (prefers-reduced-motion: no-preference) {
+  .rail-shimmer {
+    animation: rail-shimmer 1.35s ease-out infinite;
+  }
+  .rail-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: -25% auto -25% 50%;
+    width: 1px;
+    transform: skewX(-12deg);
+    box-shadow: 0 0 32px 22px rgb(255 255 255 / 12%);
+  }
+}
+@keyframes rail-shimmer {
+  from { transform: translateX(-90%); }
+  to { transform: translateX(90%); }
+}
+
 /* Keep keyboard and browser hover support. On the floating macOS rail,
    AppKit tracks the actual thumbnail even when WebKit has stale :hover. */
 /* Transparent controls must never intercept a press on the image. */

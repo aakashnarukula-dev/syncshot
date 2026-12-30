@@ -53,7 +53,7 @@ export function ClipboardColumnList() {
 
   return (
     <ul
-      data-thumb-scroll
+      data-thumb-scroll="clipboard"
       onScroll={(e) => maybeGrow(e.currentTarget)}
       className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain pb-3 px-3 flex gap-3 items-stretch [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
       style={{ background: "transparent" }}

@@ -222,7 +222,29 @@ it("restarts for another action and ignores browsing when an action owns the tim
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
 
-it("closes immediately after leaving a row that was only browsed", async () => {
+it.each(["screenshots", "clipboard"] as const)("holds %s for exactly two seconds after one sideways scroll", async view => {
+  await act(async () => row().onColumnViewChange(view));
+  expect(row().columnView).toBe(view);
+  row().onHorizontalScroll();
+  await act(async () => { hover("outside"); });
+  await advance(1999);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("restarts the hold on each scroll without letting ordinary pointer movement extend it", async () => {
+  row().onHorizontalScroll();
+  await advance(1700);
+  row().onHorizontalScroll();
+  await advance(1999);
+  row().onActivity();
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("closes immediately after hovering without scrolling", async () => {
   await act(async () => { hover("row"); });
   row().onActivity();
   await act(async () => { hover("outside"); });
@@ -250,4 +272,56 @@ it("ignores a late editor response after the user reopens the row", async () => 
   vi.mocked(invoke).mockClear();
   await act(async () => { finish(); await pending; });
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("waits through a slow copy and closes two seconds after the last clipboard write", async () => {
+  const finishImage = row().onCopyStart();
+  const finishLink = row().onCopyStart();
+  await act(async () => { hover("outside"); });
+  await advance(6000);
+  finishLink();
+  await advance(2500);
+  finishImage();
+  await advance(1999);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await advance(1);
+  expect(invoke).toHaveBeenCalledWith("rail_hover_blocks_close", { idleMs: 0 });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("protects the copy confirmation on early exit and resumes hover on return", async () => {
+  const finish = row().onCopyStart();
+  await advance(1500);
+  finish();
+  await act(async () => { hover("row"); hover("outside"); });
+  await advance(1900);
+  await act(async () => { hover("row"); });
+  vi.mocked(invoke).mockImplementation(async command => command === "rail_hover_blocks_close");
+  await advance(2500);
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  vi.mocked(invoke).mockResolvedValue(false);
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("does not let a late copy pin a reopened shelf", async () => {
+  const finish = row().onCopyStart();
+  await act(async () => row().onToggleCollapsed());
+  await act(async () => row().onToggleCollapsed());
+  vi.mocked(invoke).mockClear();
+  finish();
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("ignores an outdated pointer check if the user returns at the copy deadline", async () => {
+  const finish = row().onCopyStart();
+  finish();
+  let respond!: (inside: boolean) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<boolean>(resolve => { respond = resolve; }));
+  await advance(2000);
+  await act(async () => { hover("row"); respond(false); });
+  expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+  await act(async () => { hover("outside"); });
+  expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
 });
