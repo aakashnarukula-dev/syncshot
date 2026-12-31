@@ -64,7 +64,7 @@ static void check(HoverProbe *probe, int x, int y, NSString *opacity) {
 // Only a notched display needs the extra strip joining the icon to the notch.
 static CGFloat collapsedWidth(NSScreen *screen) {
     NSRect area = notchLeftArea(screen);
-    NSRect tab = launcherFrame(screen.frame, screen.visibleFrame, area);
+    NSRect tab = launcherFrame(screen.frame, screen.visibleFrame, area, NO);
     return NSWidth(tab) + launcherJoinWidth(tab, area);
 }
 

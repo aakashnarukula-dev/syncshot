@@ -15,7 +15,7 @@ int main(void) {
         NSRect launcherBounds = NSMakeRect(0, 0, 40, 38);
         NSRect laptop = NSMakeRect(0,0,1710,1112);
         NSRect leftArea = NSMakeRect(0,1074.5,751,37.5);
-        NSRect tab = launcherFrame(laptop, laptop, leftArea);
+        NSRect tab = launcherFrame(laptop, laptop, leftArea, NO);
         assert(NSEqualRects(tab, NSMakeRect(666,1074,40,38)));
         CGFloat joinWidth = launcherJoinWidth(tab, leftArea);
         NSBezierPath *notched = launcherBackgroundPath(launcherBounds, joinWidth);
@@ -28,7 +28,7 @@ int main(void) {
         assert(![standalone containsPoint:NSMakePoint(39, 1)]);
         assert([standalone containsPoint:NSMakePoint(20, 1)]);
         NSRect narrowArea = NSMakeRect(0,1074.5,710,37.5);
-        NSRect narrowTab = launcherFrame(laptop, laptop, narrowArea);
+        NSRect narrowTab = launcherFrame(laptop, laptop, narrowArea, NO);
         assert(NSMaxX(narrowTab) + launcherJoinWidth(narrowTab, narrowArea) <= NSMaxX(narrowArea));
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 40, 38)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
@@ -42,7 +42,7 @@ int main(void) {
         SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
         NSScreen *screen = railScreenAtPoint(NSEvent.mouseLocation) ?: NSScreen.mainScreen;
         leftArea = notchLeftArea(screen);
-        NSRect expected = launcherFrame(screen.frame, screen.visibleFrame, leftArea);
+        NSRect expected = launcherFrame(screen.frame, screen.visibleFrame, leftArea, mouse.sharedNotch);
         joinWidth = launcherJoinWidth(expected, leftArea);
         for (NSNumber *width in @[@40, @1024, @1024, @40, @680, @40]) {
             BOOL collapsed = width.intValue == 40;
@@ -72,7 +72,8 @@ int main(void) {
                 assert(NSMaxY(icon) == NSMaxY(display.frame));
                 assert(NSContainsRect(window.frame, icon));
                 if (NSIsEmptyRect(notchLeftArea(display))) {
-                    assert(fabs(NSMidX(icon) - NSMidX(display.frame)) <= .5);
+                    CGFloat center = NSMidX(display.frame) - (mouse.sharedNotch ? 169 : 0);
+                    assert(fabs(NSMidX(icon) - center) <= .5);
                     if (NSMaxY(display.frame) - NSMaxY(display.visibleFrame) >= 22)
                         assert(NSMinY(icon) == NSMaxY(display.visibleFrame));
                 }
@@ -88,18 +89,23 @@ int main(void) {
         for (NSNumber *x in @[@(-122), @1798]) {
             NSRect external = NSMakeRect(x.doubleValue,1112,1920,1080);
             NSRect usable = NSMakeRect(x.doubleValue,1112,1920,1050);
-            tab = launcherFrame(external, usable, NSZeroRect);
+            tab = launcherFrame(external, usable, NSZeroRect, NO);
             assert(NSEqualRects(tab, NSMakeRect(x.doubleValue + 940,2162,40,30)));
             assert(launcherJoinWidth(tab, NSZeroRect) == 0);
             assert(NSEqualRects(tab, shelfFrame(usable, tab, 0, 40, 38)));
             NSRect open = shelfFrame(usable, tab, 0, 1024, 214);
             assert(NSContainsRect(open, tab));
             assert(NSMinY(open) == NSMaxY(usable) - 214);
+            NSRect shared = launcherFrame(external, usable, NSZeroRect, YES);
+            assert(NSEqualRects(shared, NSMakeRect(x.doubleValue + 771,2162,40,30)));
+            assert(NSMinX(shared) >= NSMidX(external) - 194);
+            assert(NSMaxX(shared) < NSMidX(external) - 128); // character center
+            assert(NSEqualRects(open, shelfFrame(usable, shared, 0, 1024, 214)));
         }
         // A side Dock must not shift the icon away from the screen center.
         NSRect external = NSMakeRect(-900,-80,900,700);
         NSRect usable = NSMakeRect(-850,-80,850,675);
-        tab = launcherFrame(external, usable, NSZeroRect);
+        tab = launcherFrame(external, usable, NSZeroRect, NO);
         assert(NSEqualRects(tab, NSMakeRect(-470,595,40,25)));
         NSRect open = shelfFrame(usable, tab, 0, 1024, 214);
         assert(NSContainsRect(open, tab));
@@ -109,7 +115,7 @@ int main(void) {
         for (int inset = 0; inset <= 1; inset++) {
             usable = external;
             usable.size.height -= inset;
-            tab = launcherFrame(external, usable, NSZeroRect);
+            tab = launcherFrame(external, usable, NSZeroRect, NO);
             assert(NSMaxY(tab) == NSMaxY(external) && NSHeight(tab) >= 22);
         }
     }

@@ -18,13 +18,16 @@ static NSScreen *railPlacementScreen(NSScreen *windowScreen, NSScreen *pointerSc
 
 // Coordinates are AppKit points. Keep the launcher in the same screen
 // position when the single capture-excluded window grows around it.
-static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea) {
+static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea, BOOL sharedNotch) {
     CGFloat width = 40;
     if (NSIsEmptyRect(leftArea)) {
         // The usable desktop starts below this display's menu bar and can
         // be off-center with a side Dock. Keep a target when the bar auto-hides.
         CGFloat height = MAX(22, NSMaxY(screen) - NSMaxY(usable));
-        return NSMakeRect(floor(NSMidX(screen) - width / 2), NSMaxY(screen) - height, width, height);
+        // Nudge draws a 388-point notch on every display. Use its left
+        // control slot, keeping Air Prompt's character and microphone clear.
+        CGFloat x = sharedNotch ? NSMidX(screen) - 189 : NSMidX(screen) - width / 2;
+        return NSMakeRect(floor(x), NSMaxY(screen) - height, width, height);
     }
     // Align with the adjacent notch controls while keeping clear of the camera.
     CGFloat x = MIN(NSMidX(screen) - 189, NSMaxX(leftArea) - width - 8);
@@ -152,6 +155,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @property(strong) SyncShotGenie *genie;
 @property NSWindowLevel previousLevel;
 @property NSRect launcher;
+@property BOOL sharedNotch;
 @property(strong) id token;
 @property(strong) NSTimer *followTimer;
 @property(strong) NSTrackingArea *cursorArea;
@@ -172,6 +176,13 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @end
 
 @implementation SyncShotRailMouse
+- (void)updateNotch:(NSNotification *)notification {
+    NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
+    NSString *identifier = @"dev.aakashnarukula.nudge";
+    if (app && ![app.bundleIdentifier isEqualToString:identifier]) return;
+    // Cache changes on launch/quit, never enumerate processes on pointer ticks.
+    self.sharedNotch = [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count > 0;
+}
 - (void)placeHandle:(NSRect)launcher joinWidth:(CGFloat)joinWidth {
     NSWindow *window = self.view.window;
     NSView *host = window.contentView;
@@ -203,7 +214,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 - (void)placeOnScreen:(NSScreen *)screen {
     NSWindow *window = self.view.window;
     NSRect leftArea = notchLeftArea(screen);
-    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea);
+    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea, self.sharedNotch);
     CGFloat joinWidth = launcherJoinWidth(launcher, leftArea);
     NSRect target = shelfFrame(screen.visibleFrame, launcher, joinWidth, self.preferredWidth, self.preferredHeight);
     window.level = NSStatusWindowLevel + 2;
@@ -436,7 +447,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     NSScreen *screen = railPlacementScreen(window.screen, railScreenAtPoint(pointer), self.preferredWidth > 40);
     if (!screen) return;
     NSRect leftArea = notchLeftArea(screen);
-    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea);
+    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea, self.sharedNotch);
     CGFloat joinWidth = launcherJoinWidth(launcher, leftArea);
     NSRect target = shelfFrame(screen.visibleFrame, launcher, joinWidth, self.preferredWidth, self.preferredHeight);
     if (!NSEqualRects(frame, target) || !NSEqualRects(launcher, self.launcher) || self.handle.joinWidth != joinWidth) {
@@ -499,6 +510,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     return self.pill ? nil : event;
 }
 - (void)dealloc {
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_followTimer invalidate];
     if (_token) [NSEvent removeMonitor:_token];
 }
@@ -590,6 +602,11 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     SyncShotRailMouse *mouse = [SyncShotRailMouse new];
     mouse.view = view;
     mouse.previousLevel = view.window.level;
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSString *name in @[NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification]) {
+        [workspace addObserver:mouse selector:@selector(updateNotch:) name:name object:nil];
+    }
+    [mouse updateNotch:nil];
     mouse.cursorArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
         owner:mouse userInfo:nil];
