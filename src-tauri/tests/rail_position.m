@@ -61,15 +61,56 @@ int main(void) {
             assert([handle hitTest:NSMakePoint(12,16)] == nil);
             assert(window.contentView.subviews.lastObject == handle);
         }
+        // Move the same hidden window between real displays, including changes in scale.
+        for (NSScreen *display in NSScreen.screens) {
+            for (NSNumber *width in @[@40, @1024, @40]) {
+                mouse.preferredWidth = width.doubleValue;
+                mouse.preferredHeight = 214;
+                [mouse placeOnScreen:display];
+                NSRect icon = [window convertRectToScreen:
+                    [mouse.handle convertRect:mouse.handle.iconBounds toView:nil]];
+                assert(NSMaxY(icon) == NSMaxY(display.frame));
+                assert(NSContainsRect(window.frame, icon));
+                if (NSIsEmptyRect(notchLeftArea(display))) {
+                    assert(fabs(NSMidX(icon) - NSMidX(display.frame)) <= .5);
+                    if (NSMaxY(display.frame) - NSMaxY(display.visibleFrame) >= 22)
+                        assert(NSMinY(icon) == NSMaxY(display.visibleFrame));
+                }
+                if (width.intValue > 40)
+                    assert(NSMinY(icon) - NSMinY(window.frame) == 214);
+            }
+        }
         syncshot_set_rail_mouse_monitor(raw, false);
         assert(window.level == level);
         assert(!mouse.handle.superview);
+
+        // Two monitors above the laptop, with 30-point menu bars.
+        for (NSNumber *x in @[@(-122), @1798]) {
+            NSRect external = NSMakeRect(x.doubleValue,1112,1920,1080);
+            NSRect usable = NSMakeRect(x.doubleValue,1112,1920,1050);
+            tab = launcherFrame(external, usable, NSZeroRect);
+            assert(NSEqualRects(tab, NSMakeRect(x.doubleValue + 940,2162,40,30)));
+            assert(launcherJoinWidth(tab, NSZeroRect) == 0);
+            assert(NSEqualRects(tab, shelfFrame(usable, tab, 0, 40, 38)));
+            NSRect open = shelfFrame(usable, tab, 0, 1024, 214);
+            assert(NSContainsRect(open, tab));
+            assert(NSMinY(open) == NSMaxY(usable) - 214);
+        }
+        // A side Dock must not shift the icon away from the screen center.
         NSRect external = NSMakeRect(-900,-80,900,700);
         NSRect usable = NSMakeRect(-850,-80,850,675);
         tab = launcherFrame(external, usable, NSZeroRect);
-        assert(NSMidX(tab) == NSMidX(usable) && NSMaxY(tab) == NSMaxY(usable));
-        assert(launcherJoinWidth(tab, NSZeroRect) == 0);
-        assert(NSEqualRects(tab, shelfFrame(usable, tab, 0, 40, 32)));
-        assert(NSContainsRect(usable, shelfFrame(usable, tab, 0, 1024, 214)));
+        assert(NSEqualRects(tab, NSMakeRect(-470,595,40,25)));
+        NSRect open = shelfFrame(usable, tab, 0, 1024, 214);
+        assert(NSContainsRect(open, tab));
+        open.size.height -= NSHeight(tab);
+        assert(NSContainsRect(usable, open));
+        // Auto-hide may leave no reserved strip or just a one-point reveal edge.
+        for (int inset = 0; inset <= 1; inset++) {
+            usable = external;
+            usable.size.height -= inset;
+            tab = launcherFrame(external, usable, NSZeroRect);
+            assert(NSMaxY(tab) == NSMaxY(external) && NSHeight(tab) >= 22);
+        }
     }
 }

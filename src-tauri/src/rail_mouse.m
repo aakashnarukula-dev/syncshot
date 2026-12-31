@@ -21,7 +21,10 @@ static NSScreen *railPlacementScreen(NSScreen *windowScreen, NSScreen *pointerSc
 static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea) {
     CGFloat width = 40;
     if (NSIsEmptyRect(leftArea)) {
-        return NSMakeRect(floor(NSMidX(usable) - width / 2), NSMaxY(usable) - 32, width, 32);
+        // The usable desktop starts below this display's menu bar and can
+        // be off-center with a side Dock. Keep a target when the bar auto-hides.
+        CGFloat height = MAX(22, NSMaxY(screen) - NSMaxY(usable));
+        return NSMakeRect(floor(NSMidX(screen) - width / 2), NSMaxY(screen) - height, width, height);
     }
     // Align with the adjacent notch controls while keeping clear of the camera.
     CGFloat x = MIN(NSMidX(screen) - 189, NSMaxX(leftArea) - width - 8);

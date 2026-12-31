@@ -60,6 +60,14 @@ static void check(HoverProbe *probe, int x, int y, NSString *opacity) {
     assert(!probe.view.window.isKeyWindow);
 }
 
+// Restoring after the picker can move the window to a different display.
+// Only a notched display needs the extra strip joining the icon to the notch.
+static CGFloat collapsedWidth(NSScreen *screen) {
+    NSRect area = notchLeftArea(screen);
+    NSRect tab = launcherFrame(screen.frame, screen.visibleFrame, area);
+    return NSWidth(tab) + launcherJoinWidth(tab, area);
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -176,8 +184,7 @@ int main(int argc, const char **argv) {
         syncshot_set_rail_mouse_monitor(raw, true);
         SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
         assert(syncshot_place_rail(raw, 40, 38, false));
-        CGFloat collapsedWidth = NSWidth(mouse.launcher) + mouse.handle.joinWidth;
-        assert(NSWidth(view.bounds) == collapsedWidth);
+        assert(NSWidth(view.bounds) == collapsedWidth(window.screen));
         // An icon press is consumed without sending a toggle to WebKit.
         evaluate(view, @"window.pillClicks=0;window.addEventListener('syncshot-rail-pill',()=>window.pillClicks++);true");
         NSRect iconBounds = mouse.handle.iconBounds;
@@ -215,7 +222,7 @@ int main(int argc, const char **argv) {
             assert(mouse.genie && !mouse.genie.closing);
             waitFor(^BOOL{ return !mouse.genie; });
         } else assert(!mouse.genie);
-        assert(view.alphaValue == 1 && NSWidth(view.bounds) > collapsedWidth);
+        assert(view.alphaValue == 1 && NSWidth(view.bounds) > collapsedWidth(window.screen));
         assert(syncshot_place_rail(raw, 40, 38, false));
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             waitFor(^BOOL{ return !mouse.genie || mouse.genie.progress < .65; });
@@ -234,20 +241,20 @@ int main(int argc, const char **argv) {
             assert(syncshot_place_rail(raw, 40, 38, false));
         }
         waitFor(^BOOL{ return !mouse.genie; });
-        assert(NSWidth(view.bounds) == collapsedWidth && view.alphaValue == 1);
+        assert(NSWidth(view.bounds) == collapsedWidth(window.screen) && view.alphaValue == 1);
         // Picker cancellation restores the same excluded window and launcher.
         uint32_t number = syncshot_capture_window_number(raw, false);
         assert(number && window.isVisible);
         assert(syncshot_capture_window_number(raw, true) == number && !window.isVisible);
         assert(syncshot_place_rail(raw, 40, 38, true));
-        assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == collapsedWidth);
+        assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == collapsedWidth(window.screen));
         assert(syncshot_capture_window_number(raw, false) == number);
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             view.suspended = YES;
             assert(syncshot_place_rail(raw, 1024, 214, false));
             assert(mouse.genie && view.pending);
             waitFor(^BOOL{ return !mouse.genie; });
-            assert(view.alphaValue == 1 && NSWidth(view.bounds) > collapsedWidth);
+            assert(view.alphaValue == 1 && NSWidth(view.bounds) > collapsedWidth(window.screen));
             assert(syncshot_place_rail(raw, 40, 38, true));
             view.suspended = NO;
             // Simulate a display link that stopped before its next frame.
@@ -271,7 +278,7 @@ int main(int argc, const char **argv) {
         for (int attempt = 0; attempt < 2; attempt++) {
             assert(syncshot_place_rail(raw, 1024, 214, false));
             assert(syncshot_place_rail(raw, 40, 38, false));
-            assert(NSWidth(view.bounds) == collapsedWidth && !mouse.genie && view.alphaValue == 1);
+            assert(NSWidth(view.bounds) == collapsedWidth(window.screen) && !mouse.genie && view.alphaValue == 1);
         }
         assert(syncshot_place_rail(raw, 1024, 214, false));
         syncshot_set_rail_mouse_monitor(raw, false);
