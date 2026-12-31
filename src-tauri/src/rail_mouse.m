@@ -24,9 +24,9 @@ static NSRect launcherFrame(NSRect screen, NSRect usable, NSRect leftArea, BOOL 
         // The usable desktop starts below this display's menu bar and can
         // be off-center with a side Dock. Keep a target when the bar auto-hides.
         CGFloat height = MAX(22, NSMaxY(screen) - NSMaxY(usable));
-        // Nudge draws a 388-point notch on every display. Use its left
+        // Nudge draws a 176-point notch on camera-free displays. Use its left
         // control slot, keeping Air Prompt's character and microphone clear.
-        CGFloat x = sharedNotch ? NSMidX(screen) - 189 : NSMidX(screen) - width / 2;
+        CGFloat x = sharedNotch ? NSMidX(screen) - 86 : NSMidX(screen) - width / 2;
         return NSMakeRect(floor(x), NSMaxY(screen) - height, width, height);
     }
     // Align with the adjacent notch controls while keeping clear of the camera.
@@ -182,10 +182,14 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @implementation SyncShotRailMouse
 - (void)updateNotch:(NSNotification *)notification {
     NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
-    NSString *identifier = @"dev.aakashnarukula.nudge";
-    if (app && ![app.bundleIdentifier isEqualToString:identifier]) return;
+    NSString *nudge = @"dev.aakashnarukula.nudge";
+    NSString *airPrompt = @"com.airprompt.widget";
+    if (app && ![app.bundleIdentifier isEqualToString:nudge] &&
+        ![app.bundleIdentifier isEqualToString:airPrompt]) return;
     // Cache changes on launch/quit, never enumerate processes on pointer ticks.
-    self.sharedNotch = [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count > 0;
+    // Air Prompt owns the center two slots even if Nudge quits first.
+    self.sharedNotch = [NSRunningApplication runningApplicationsWithBundleIdentifier:nudge].count > 0 ||
+                       [NSRunningApplication runningApplicationsWithBundleIdentifier:airPrompt].count > 0;
     if (notification) [self syncLaunchers];
 }
 - (void)placeHandle:(NSRect)launcher joinWidth:(CGFloat)joinWidth {

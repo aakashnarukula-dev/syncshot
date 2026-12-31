@@ -72,7 +72,7 @@ int main(void) {
                 assert(NSMaxY(icon) == NSMaxY(display.frame));
                 assert(NSContainsRect(window.frame, icon));
                 if (NSIsEmptyRect(notchLeftArea(display))) {
-                    CGFloat center = NSMidX(display.frame) - (mouse.sharedNotch ? 169 : 0);
+                    CGFloat center = NSMidX(display.frame) - (mouse.sharedNotch ? 66 : 0);
                     assert(fabs(NSMidX(icon) - center) <= .5);
                     if (NSMaxY(display.frame) - NSMaxY(display.visibleFrame) >= 22)
                         assert(NSMinY(icon) == NSMaxY(display.visibleFrame));
@@ -97,9 +97,9 @@ int main(void) {
             assert(NSContainsRect(open, tab));
             assert(NSMinY(open) == NSMaxY(usable) - 214);
             NSRect shared = launcherFrame(external, usable, NSZeroRect, YES);
-            assert(NSEqualRects(shared, NSMakeRect(x.doubleValue + 771,2162,40,30)));
-            assert(NSMinX(shared) >= NSMidX(external) - 194);
-            assert(NSMaxX(shared) < NSMidX(external) - 128); // character center
+            assert(NSEqualRects(shared, NSMakeRect(x.doubleValue + 874,2162,40,30)));
+            assert(NSMinX(shared) >= NSMidX(external) - 88);
+            assert(NSMaxX(shared) <= NSMidX(external) - 44); // character slot
             assert(NSEqualRects(open, shelfFrame(usable, shared, 0, 1024, 214)));
         }
         // A side Dock must not shift the icon away from the screen center.
