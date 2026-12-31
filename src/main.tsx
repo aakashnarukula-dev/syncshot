@@ -35,5 +35,8 @@ function AppToaster() {
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode><App /><AppToaster /></React.StrictMode>,
+  <React.StrictMode>
+    <App />
+    <div className="bs-window-notices"><AppToaster /></div>
+  </React.StrictMode>,
 );

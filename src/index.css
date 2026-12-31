@@ -127,6 +127,22 @@ html.bs-transparent body {
   }
 }
 
+/* Sonner uses fixed positioning. Give it a containing block that physically
+   clips even long errors and exit animations below the native menu strip.
+   Editor, Preferences and sign-in windows retain normal notification layout. */
+html.bs-transparent .bs-window-notices {
+  position: fixed;
+  inset: var(--notch-height, 38px) 0 0;
+  contain: paint;
+  overflow: hidden;
+  border-radius: 20px;
+  pointer-events: none;
+  z-index: 20;
+}
+@media (max-width: 100px) {
+  html.bs-transparent .bs-window-notices { display: none; }
+}
+
 /* The clear strip above the shelf lets the menu bar receive clicks
    everywhere except the native SyncShot mark. */
 .bs-edge-pill {

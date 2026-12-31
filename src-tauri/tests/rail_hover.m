@@ -89,6 +89,19 @@ int main(int argc, const char **argv) {
             "<body style='margin:0'><main>%@%@</main></body></html>",css,card,card];
         [view loadHTMLString:html baseURL:nil];
         waitFor(^BOOL{ return !view.loading && view.estimatedProgress == 1; });
+        // Even a fixed, oversized notification must be clipped out of the
+        // menu strip. Exercise real WebKit layout at different notch heights.
+        BOOL noticesClipped = evaluate(view, @"(()=>{"
+            "const root=document.documentElement, host=document.createElement('div');"
+            "host.className='bs-window-notices';document.body.append(host);"
+            "const notice=document.createElement('div');host.append(notice);"
+            "notice.style.cssText='position:fixed;inset:-100px 0 0;pointer-events:auto;z-index:100';"
+            "root.classList.add('bs-transparent');"
+            "const ok=[24,38,44].every(h=>{root.style.setProperty('--notch-height',h+'px');"
+            "return document.elementFromPoint(120,h-1)!==notice && document.elementFromPoint(120,h+1)===notice});"
+            "root.classList.remove('bs-transparent');root.style.removeProperty('--notch-height');"
+            "const normal=document.elementFromPoint(120,4)===notice;host.remove();return ok&&normal})()").boolValue;
+        assert(noticesClipped);
         HoverProbe *probe = [HoverProbe new];
         probe.view = view;
         probe.preferredWidth = 240;

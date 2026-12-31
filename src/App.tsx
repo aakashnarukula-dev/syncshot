@@ -5,7 +5,7 @@ import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { Store } from "@tauri-apps/plugin-store";
 import { DEFAULT_SHORTCUTS, withDefaultShortcuts, type KeyboardShortcut } from "@/lib/keyboardShortcuts";
 import { toast } from "sonner";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { loadLicenseStatus, type LicenseStatus } from "@/lib/license";
 import { nativeListeners } from "@/lib/nativeListeners";
@@ -627,6 +627,15 @@ function MainApp() {
   // run at a time (otherwise the column visibly opens twice).
   const incomingRevealRef = useRef<Promise<void> | null>(null);
 
+  // Auto-copy can finish before its tile mounts or while the list moves.
+  // A fresh object also restarts the deadline for the same screenshot.
+  const [autoCopy, setAutoCopy] = useState<{ path: string }>();
+  useEffect(() => {
+    if (!autoCopy) return;
+    const timer = setTimeout(() => setAutoCopy(current => current === autoCopy ? undefined : current), 1500);
+    return () => clearTimeout(timer);
+  }, [autoCopy]);
+
   // Remote fast path: Firestore publishes a small WebP before the full image.
   // Insert the future cache path immediately, so ThumbnailItem falls back to
   // that Firebase thumbnail and the pill paints while the full upload/download
@@ -667,12 +676,16 @@ function MainApp() {
     registerIncomingScreenshotSaved((item, cloudPath) => {
       if (!omitPendingPaths([cloudPath], pendingRemovalPathsRef.current, railIdentity).length) return;
       const owner = useSyncStore.getState().uid;
+      if (!owner) return;
+      const path = cloudScreenshotPath(item.id, item.sha256);
       Promise.all([invoke<number | null>("clipboard_revision"), import("@/lib/sync/screenshots")])
         .then(([revision, { copyScreenshotToClipboard }]) => {
           if (revision === null || useSyncStore.getState().uid !== owner) return false;
-          return copyScreenshotToClipboard(cloudScreenshotPath(item.id, item.sha256), revision);
+          return copyScreenshotToClipboard(path, revision);
         })
-        .then((copied) => { if (copied) toast.success("Screenshot copied to clipboard", { duration: 2000 }); })
+        .then((copied) => {
+          if (copied && useSyncStore.getState().uid === owner) setAutoCopy({ path });
+        })
         .catch((err) => console.error("Failed to copy synced screenshot:", err));
     });
 
@@ -688,6 +701,7 @@ function MainApp() {
   useEffect(() => useSyncStore.subscribe((current, previous) => {
     if (current.uid === previous.uid) return;
     captureOutboxRef.current = null;
+    setAutoCopy(undefined);
     licenseStatusRef.current = null;
     setLicenseStatus(null);
     pendingRemovalPathsRef.current.clear();
@@ -1353,13 +1367,11 @@ function MainApp() {
     const upload = Promise.all([
       import("@/lib/sync/screenshots"),
       import("@/lib/sync/engine"),
-    ]).then(([{ publishImportedImage }, { getDevice }]) => {
+    ]).then(async ([{ publishImportedImage }, { getDevice }]) => {
       const liveUid = useSyncStore.getState().uid;
       const device = getDevice();
       if (!liveUid || liveUid !== state.uid || device?.uid !== liveUid) throw new Error("Account changed before upload");
-      return publishImportedImage(liveUid, device, stagingPath, file);
-    }).then(() => {
-      toast.success("Image added", { duration: 1800 });
+      await publishImportedImage(liveUid, device, stagingPath, file);
     }).catch((error) => {
       updateThumbs((prev) => prev.filter((path) => path !== stagingPath));
       dropThumb(stagingPath);
@@ -1548,7 +1560,7 @@ function MainApp() {
     [saveDir],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const body = document.body;
     if (mode === "thumbnail") {
@@ -1564,6 +1576,7 @@ function MainApp() {
     return (
       <ScreenshotThumbnail
         paths={thumbs}
+        autoCopiedPath={autoCopy?.path}
         revealPath={revealPath}
         isCollapsed={isCollapsed}
         columnView={columnView}

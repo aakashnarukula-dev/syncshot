@@ -2,13 +2,18 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useSyncStore } from "@/stores/syncStore";
+import { toast } from "sonner";
+import { cloudScreenshotPath } from "@/lib/sync/order";
+import type { ScreenshotDoc } from "@/lib/sync/types";
+import { incomingScreenshotSaved, useSyncStore } from "@/stores/syncStore";
 import App from "./App";
 
 const { shelf, open } = vi.hoisted(() => ({ shelf: vi.fn(), open: vi.fn() }));
 vi.mock("./components/ScreenshotThumbnail", () => ({
   ScreenshotThumbnail: (props: unknown) => { shelf(props); return null; },
 }));
+const autoCopy = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/sync/screenshots", () => ({ copyScreenshotToClipboard: autoCopy }));
 vi.mock("@/lib/sync/engine", () => ({ startSyncEngine: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/plugin-global-shortcut", () => ({ register: vi.fn(), unregister: vi.fn().mockResolvedValue(undefined) }));
@@ -347,4 +352,47 @@ it("keeps an action open after re-entry even if the first pointer sample fails",
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
   await act(async () => { hover("outside"); });
   expect(invoke).toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("confirms a received screenshot on its versioned tile only after the guarded clipboard write", async () => {
+  const item = { id: "phone", sha256: "v1" } as ScreenshotDoc;
+  const path = cloudScreenshotPath(item.id, item.sha256);
+  const success = vi.spyOn(toast, "success");
+  let finish!: (result: boolean) => void;
+  autoCopy.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+  vi.mocked(invoke).mockImplementation(async name => name === "clipboard_revision" ? 42 : false);
+  try {
+    await act(async () => { useSyncStore.setState({ uid: "owner" }); });
+    await act(async () => { incomingScreenshotSaved(item, path); await vi.dynamicImportSettled(); });
+    expect(autoCopy).toHaveBeenCalledWith(path, 42);
+    expect(row().autoCopiedPath).toBeUndefined();
+    await act(async () => { finish(true); });
+    expect(success).not.toHaveBeenCalled();
+    expect(row().autoCopiedPath).toBe(path);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(row().autoCopiedPath).toBeUndefined();
+  } finally {
+    success.mockRestore();
+  }
+});
+
+it("skips feedback for a changed clipboard or a copy completing after an account switch", async () => {
+  const item = { id: "phone", sha256: "v1" } as ScreenshotDoc;
+  const path = cloudScreenshotPath(item.id, item.sha256);
+  vi.mocked(invoke).mockImplementation(async name => name === "clipboard_revision" ? 11 : false);
+  const success = vi.spyOn(toast, "success");
+  try {
+    await act(async () => { useSyncStore.setState({ uid: "owner" }); });
+    autoCopy.mockResolvedValueOnce(false);
+    await act(async () => { incomingScreenshotSaved(item, path); await vi.dynamicImportSettled(); });
+    expect(row().autoCopiedPath).toBeUndefined();
+    let finish!: (result: boolean) => void;
+    autoCopy.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    await act(async () => { incomingScreenshotSaved(item, path); await vi.dynamicImportSettled(); });
+    await act(async () => { useSyncStore.setState({ uid: "next" }); finish(true); });
+    expect(success).not.toHaveBeenCalled();
+    expect(row().autoCopiedPath).toBeUndefined();
+  } finally {
+    success.mockRestore();
+  }
 });

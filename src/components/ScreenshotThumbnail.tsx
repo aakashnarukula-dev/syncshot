@@ -31,6 +31,7 @@ const loadScreenshotActions = () => screenshotActions ??= import("@/lib/sync/scr
 
 interface ScreenshotThumbnailProps {
   revealPath?: string;
+  autoCopiedPath?: string;
   paths: string[];
   isCollapsed: boolean;
   columnView: ColumnView;
@@ -61,6 +62,7 @@ interface ScreenshotThumbnailProps {
 export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
   paths,
   revealPath,
+  autoCopiedPath,
   isCollapsed,
   columnView,
   onColumnViewChange,
@@ -257,6 +259,7 @@ export const ScreenshotThumbnail = memo(function ScreenshotThumbnail({
           <VirtualThumbList
             paths={paths}
             revealPath={revealPath}
+            autoCopiedPath={autoCopiedPath}
             revealed={!isCollapsed && columnView === "screenshots"}
             onEdit={onEdit}
             onRemove={onRemove}
@@ -307,6 +310,7 @@ function layoutAt(left: number, viewport: number, count: number): RailLayout {
 
 interface VirtualThumbListProps {
   revealPath?: string;
+  autoCopiedPath?: string;
   paths: string[];
   /** False while the column is collapsed or the Text view is active — the list
    * is display-hidden (zero layout) but keeps its mounted tiles + state. */
@@ -321,7 +325,7 @@ interface VirtualThumbListProps {
   onDragStateChange?: (active: boolean) => void;
 }
 
-function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction, onCopyStart }: VirtualThumbListProps) {
+function VirtualThumbList({ paths: sourcePaths, revealPath, autoCopiedPath, revealed, onEdit, onRemove, isReadOnly, onActivity, onLoadMore, onDragStateChange, onScreenshotAction, onCopyStart }: VirtualThumbListProps) {
   const localIds = useSyncStore(state => state.localCaptureDocIds);
   const pinnedIds = useSyncStore(useShallow((state) => state.screenshots.filter((item) => item.pinned).map((item) => item.id)));
   const paths = useMemo(() => {
@@ -432,6 +436,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
               >
                 <ThumbnailItem
                   path={path}
+                  autoCopied={path === autoCopiedPath}
                   visible={visible}
                   warmDrag={visible || (revealed && index === layout.visibleEnd && isCloudScreenshotPath(path))}
                   onEdit={onEdit}
@@ -451,6 +456,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, revealed, onEdit, on
 }
 
 interface ThumbnailItemProps {
+  autoCopied?: boolean;
   warmDrag?: boolean;
   visible?: boolean;
   path: string;
@@ -567,8 +573,9 @@ async function copyToClipboard(path: string, kind: "image" | "link"): Promise<Co
   return "copied";
 }
 
-function CopyButton({ kind, path, onCopyStart }: Pick<ThumbnailItemProps, "path" | "onCopyStart"> & { kind: "image" | "link" }) {
-  const [status, setStatus] = useState<"idle" | "copying" | CopyResult>("idle");
+function CopyButton({ kind, path, onCopyStart, autoCopied }: Pick<ThumbnailItemProps, "path" | "onCopyStart" | "autoCopied"> & { kind: "image" | "link" }) {
+  const [manual, setStatus] = useState<"idle" | "copying" | CopyResult>("idle");
+  const status = manual === "idle" && autoCopied ? "copied" : manual;
   const busy = status === "copying";
   const link = kind === "link";
   const label = link ? "Copy share link" : "Copy image";
@@ -577,10 +584,10 @@ function CopyButton({ kind, path, onCopyStart }: Pick<ThumbnailItemProps, "path"
   const Icon = busy ? Loader2 : status === "copied" ? Check : link ? Link2 : Copy;
 
   useEffect(() => {
-    if (!feedback) return;
+    if (manual === "idle" || manual === "copying") return;
     const timer = setTimeout(() => setStatus("idle"), 1500);
     return () => clearTimeout(timer);
-  }, [feedback]);
+  }, [manual]);
 
   const copy = async () => {
     if (busy) return;
@@ -621,7 +628,7 @@ function CopyButton({ kind, path, onCopyStart }: Pick<ThumbnailItemProps, "path"
   );
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = false, visible = true, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction, onCopyStart }: ThumbnailItemProps) {
+export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, warmDrag = false, visible = true, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction, onCopyStart }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
@@ -660,7 +667,12 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   // looping back to the shimmer.
   const [failed, setFailed] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [download, setDownload] = useState<"idle" | "saving" | "saved">("idle");
+  useEffect(() => {
+    if (download !== "saved") return;
+    const timer = setTimeout(() => setDownload("idle"), 1500);
+    return () => clearTimeout(timer);
+  }, [download]);
   const exitingRef = useRef(false);
   useEffect(() => {
     if (!pinned) return;
@@ -1196,23 +1208,20 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
   };
 
   const downloadImage = () => {
-    if (isDownloading) return;
+    if (download === "saving") return;
     onScreenshotAction?.();
-    setIsDownloading(true);
+    setDownload("saving");
     loadScreenshotActions()
       .then(({ downloadScreenshotToDownloads }) => downloadScreenshotToDownloads(path))
-      .then((savedPath) => {
-        const filename = savedPath.split(/[\\/]/).pop() || "image";
-        toast.success("Saved to Downloads", { description: filename, duration: 2200 });
-      })
+      .then(() => setDownload("saved"))
       .catch((err) => {
+        setDownload("idle");
         console.error("download image failed:", err);
         toast.error("Couldn't download image", {
           description: err instanceof Error ? err.message : String(err),
           duration: 4000,
         });
-      })
-      .finally(() => setIsDownloading(false));
+      });
   };
 
   useEffect(() => {
@@ -1513,7 +1522,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
       ) : null}
 
       {visible && !isUploading ? (
-        <CopyButton kind="image" path={path} onCopyStart={onCopyStart} />
+        <CopyButton kind="image" autoCopied={autoCopied} path={path} onCopyStart={onCopyStart} />
       ) : null}
       {visible && !readOnly && !isUploading ? (
         <CopyButton kind="link" path={path} onCopyStart={onCopyStart} />
@@ -1527,13 +1536,20 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, warmDrag = fals
             downloadImage();
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          disabled={isDownloading}
+          disabled={download === "saving"}
           aria-label="Download image"
-          title="Download image"
-          className="absolute bottom-1.5 right-1.5 size-6 rounded-full bg-neutral-900/80 hover:bg-emerald-600/90 text-white flex items-center justify-center shadow-md z-10 cursor-pointer disabled:cursor-wait opacity-0 rail-action focus-visible:opacity-100 transition-opacity"
+          title={download === "saved" ? "Saved to Downloads" : "Download image"}
+          className={cn(
+            "absolute bottom-1.5 right-1.5 flex h-6 items-center justify-center gap-1 rounded-full text-white shadow-md z-10 cursor-pointer disabled:cursor-wait focus-visible:opacity-100 transition-opacity",
+            download === "idle" && "size-6 bg-neutral-900/80 hover:bg-emerald-600/90 opacity-0 rail-action",
+            download === "saving" && "size-6 bg-neutral-900/80",
+            download === "saved" && "bg-emerald-700 px-2",
+          )}
         >
-          {isDownloading ? (
-            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+          {download === "saving" ? (
+            <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          ) : download === "saved" ? (
+            <><Check className="size-3" aria-hidden="true" /><span role="status" className="text-xs font-medium">Saved</span></>
           ) : (
             <Download className="size-3" aria-hidden="true" />
           )}

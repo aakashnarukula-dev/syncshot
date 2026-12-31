@@ -966,6 +966,31 @@ describe("ThumbnailItem", () => {
     }
   });
 
+  it("keeps automatic copy feedback on the matching tile across reordering and version changes", () => {
+    const first = "/managed/one.png";
+    const second = "/managed/two.png";
+    const view = render(<ScreenshotThumbnail {...columnProps} paths={[first, second]} autoCopiedPath={second} />);
+    const labels = () => view.getAllByRole("button", { name: "Copy image" }).map(button => button.textContent);
+    expect(labels()).toEqual(["", "Copied"]);
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={[second, first]} autoCopiedPath={second} />);
+    expect(labels()).toEqual(["Copied", ""]);
+    view.rerender(<ScreenshotThumbnail {...columnProps} paths={["/managed/edited.png", first]} autoCopiedPath={second} />);
+    expect(labels()).toEqual(["", ""]);
+  });
+
+  it("shows a successful download on its own thumbnail without a global notification", async () => {
+    const success = vi.spyOn(toast, "success");
+    try {
+      const view = render(<ThumbnailItem path="/managed/test.png" onEdit={vi.fn()} onRemove={vi.fn()} readOnly={false} />);
+      const button = view.getByRole("button", { name: "Download image" });
+      await act(async () => { fireEvent.click(button); await vi.dynamicImportSettled(); });
+      expect(success).not.toHaveBeenCalled();
+      expect(button).toHaveTextContent("Saved");
+    } finally {
+      success.mockRestore();
+    }
+  });
+
   it("confirms the copy on the selected thumbnail only after the clipboard write", async () => {
     vi.useFakeTimers();
     const success = vi.spyOn(toast, "success");
