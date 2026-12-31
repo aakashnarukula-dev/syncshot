@@ -68,6 +68,22 @@ static CGFloat collapsedWidth(NSScreen *screen) {
     return NSWidth(tab) + launcherJoinWidth(tab, area);
 }
 
+// One launcher per screen, regardless of which screen owns the WebView.
+static void checkLaunchers(SyncShotRailMouse *mouse, BOOL visible) {
+    NSWindow *main = mouse.view.window;
+    NSUInteger count = 0;
+    for (NSPanel *panel in mouse.otherLaunchers.allValues) {
+        if (!panel.isVisible) continue;
+        assert(panel.screen && panel.screen != main.screen);
+        assert(panel.level > NSStatusWindowLevel && panel.ignoresMouseEvents == main.ignoresMouseEvents);
+        assert([panel.contentView isKindOfClass:SyncShotLauncher.class]);
+        assert(NSMaxY(panel.frame) == NSMaxY(panel.screen.frame));
+        assert(NSWidth(panel.frame) == collapsedWidth(panel.screen));
+        count++;
+    }
+    assert(count == (visible ? NSScreen.screens.count - 1 : 0));
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -185,6 +201,14 @@ int main(int argc, const char **argv) {
         SyncShotRailMouse *mouse = objc_getAssociatedObject(view, &key);
         assert(syncshot_place_rail(raw, 40, 38, false));
         assert(NSWidth(view.bounds) == collapsedWidth(window.screen));
+        checkLaunchers(mouse, YES);
+        for (NSScreen *display in NSScreen.screens) {
+            [mouse placeOnScreen:display];
+            NSRect fixed = window.frame;
+            [mouse followPointer];
+            assert(NSEqualRects(fixed, window.frame));
+            checkLaunchers(mouse, YES);
+        }
         // An icon press is consumed without sending a toggle to WebKit.
         evaluate(view, @"window.pillClicks=0;window.addEventListener('syncshot-rail-pill',()=>window.pillClicks++);true");
         NSRect iconBounds = mouse.handle.iconBounds;
@@ -242,11 +266,14 @@ int main(int argc, const char **argv) {
         }
         waitFor(^BOOL{ return !mouse.genie; });
         assert(NSWidth(view.bounds) == collapsedWidth(window.screen) && view.alphaValue == 1);
+        checkLaunchers(mouse, YES);
         // Picker cancellation restores the same excluded window and launcher.
         uint32_t number = syncshot_capture_window_number(raw, false);
         assert(number && window.isVisible);
         assert(syncshot_capture_window_number(raw, true) == number && !window.isVisible);
+        checkLaunchers(mouse, NO);
         assert(syncshot_place_rail(raw, 40, 38, true));
+        checkLaunchers(mouse, YES);
         assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == collapsedWidth(window.screen));
         assert(syncshot_capture_window_number(raw, false) == number);
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
@@ -282,6 +309,7 @@ int main(int argc, const char **argv) {
         }
         assert(syncshot_place_rail(raw, 1024, 214, false));
         syncshot_set_rail_mouse_monitor(raw, false);
+        checkLaunchers(mouse, NO);
         assert(!mouse.genie && view.alphaValue == 1);
         [window orderOut:nil];
         CGRect neck = genieRow(.4, 0, 1024, 338);

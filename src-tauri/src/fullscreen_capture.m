@@ -77,7 +77,7 @@ static void makePreview(CGImageRef image, void *context,
 // The only inputs needed to exclude our rail are a display and our own
 // window. Never substitute another display or an unfiltered screenshot.
 API_AVAILABLE(macos(14.0))
-static SCContentFilter *railFilter(SCShareableContent *content, uint32_t displayID, uint32_t windowID) {
+static SCContentFilter *railFilter(SCShareableContent *content, uint32_t displayID, uint32_t windowID, BOOL local) {
     if (!displayID || !windowID) return nil;
     SCDisplay *display = nil;
     for (SCDisplay *candidate in content.displays) {
@@ -87,12 +87,23 @@ static SCContentFilter *railFilter(SCShareableContent *content, uint32_t display
         }
     }
     if (!display) return nil;
+    // The requested rail must still exist. Exclude its sibling launchers
+    // too, including when capturing a different display from the open row.
+    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+    SCWindow *rail = nil;
     for (SCWindow *window in content.windows) {
-        if (window.windowID == windowID) {
-            return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[window]];
-        }
+        if (window.windowID == windowID) { rail = window; break; }
     }
-    return nil;
+    if (!rail) return nil;
+    pid_t pid = NSProcessInfo.processInfo.processIdentifier;
+    for (SCWindow *window in content.windows) {
+        // The process-only lookup can redact owningApplication. In the
+        // global list, never match a third-party window just by its level.
+        if (window == rail || (window.windowLayer == rail.windowLayer &&
+                              (local || window.owningApplication.processID == pid)))
+            [excluded addObject:window];
+    }
+    return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
 }
 
 // Run on the blocking capture worker. Only metadata is queried here. A
@@ -103,7 +114,7 @@ static SCContentFilter *lookupRailFilter(uint32_t displayID, uint32_t windowID,
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block SCContentFilter *filter = nil;
     void (^receive)(SCShareableContent *, NSError *) = ^(SCShareableContent *content, NSError *error) {
-        if (!error) filter = railFilter(content, displayID, windowID);
+        if (!error) filter = railFilter(content, displayID, windowID, local);
         dispatch_semaphore_signal(ready);
     };
     if (local) {

@@ -64,6 +64,12 @@ int main(void) {
             rail.alphaValue = 0;
             rail.ignoresMouseEvents = YES;
             [rail orderBack:nil];
+            NSWindow *other = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 0, 40, 30)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+            other.alphaValue = 0;
+            other.ignoresMouseEvents = YES;
+            [other orderBack:nil];
+            uint32_t otherID = (uint32_t)other.windowNumber;
             uint32_t windowID = (uint32_t)rail.windowNumber;
             uint32_t displayID = CGMainDisplayID();
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -71,10 +77,16 @@ int main(void) {
                     dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC);
                     SCContentFilter *filter = lookupRailFilter(displayID, windowID, YES, deadline);
                     assert(filter && filter.pointPixelScale > 0);
+                    if (@available(macOS 15.2, *)) {
+                        for (SCWindow *included in filter.includedWindows) {
+                            assert(included.windowID != windowID && included.windowID != otherID);
+                        }
+                    }
                     assert(CGSizeEqualToSize(filter.contentRect.size, CGDisplayBounds(displayID).size));
                     assert(!lookupRailFilter(displayID, UINT32_MAX, YES, deadline));
                     assert(!lookupRailFilter(UINT32_MAX, windowID, YES, deadline));
                     dispatch_async(dispatch_get_main_queue(), ^{
+                        [other orderOut:nil];
                         [rail orderOut:nil];
                         puts("Own-window lookup matched the display and refused missing IDs");
                         exit(0);

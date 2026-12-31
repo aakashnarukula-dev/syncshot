@@ -11,8 +11,8 @@ static NSScreen *railScreenAtPoint(NSPoint point) {
 }
 
 static NSScreen *railPlacementScreen(NSScreen *windowScreen, NSScreen *pointerScreen, BOOL anchored) {
-    // An open shelf belongs to its launcher display until the close finishes.
-    // The collapsed launcher can then follow the cursor to another display.
+    // A reveal can target the pointer display. An existing shelf owns
+    // its display until an explicit hover on another launcher.
     return (anchored ? windowScreen ?: pointerScreen : pointerScreen ?: windowScreen) ?: NSScreen.mainScreen;
 }
 
@@ -156,6 +156,10 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @property NSWindowLevel previousLevel;
 @property NSRect launcher;
 @property BOOL sharedNotch;
+@property(strong) NSMutableDictionary<NSNumber *, NSPanel *> *otherLaunchers;
+@property BOOL launchersVisible;
+- (void)syncLaunchers;
+- (void)hideLaunchers;
 @property(strong) id token;
 @property(strong) NSTimer *followTimer;
 @property(strong) NSTrackingArea *cursorArea;
@@ -182,6 +186,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     if (app && ![app.bundleIdentifier isEqualToString:identifier]) return;
     // Cache changes on launch/quit, never enumerate processes on pointer ticks.
     self.sharedNotch = [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count > 0;
+    if (notification) [self syncLaunchers];
 }
 - (void)placeHandle:(NSRect)launcher joinWidth:(CGFloat)joinWidth {
     NSWindow *window = self.view.window;
@@ -211,6 +216,68 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     NSPoint local = [self.view convertPoint:point toView:self.handle];
     return self.handle && NSPointInRect(local, self.handle.iconBounds);
 }
+// The main window hosts the only WebKit shelf. The other displays need
+// only a painted native icon and a tracking area, never a second history.
+- (NSPanel *)makeLauncher {
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSZeroRect
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.level = NSStatusWindowLevel + 2;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary |
+        NSWindowCollectionBehaviorIgnoresCycle;
+    SyncShotLauncher *icon = [[SyncShotLauncher alloc] initWithFrame:NSZeroRect];
+    icon.wantsLayer = YES;
+    panel.contentView = icon;
+    [icon addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
+    return panel;
+}
+- (void)hideLaunchers {
+    for (NSPanel *panel in self.otherLaunchers.allValues) [panel orderOut:nil];
+    self.launchersVisible = NO;
+}
+- (void)syncLaunchers {
+    NSWindow *window = self.view.window;
+    if (!window.isVisible || !self.handle) { [self hideLaunchers]; return; }
+    if (!self.otherLaunchers) self.otherLaunchers = [NSMutableDictionary dictionary];
+    NSMutableSet *removed = [NSMutableSet setWithArray:self.otherLaunchers.allKeys];
+    for (NSScreen *screen in NSScreen.screens) {
+        NSNumber *key = screen.deviceDescription[@"NSScreenNumber"];
+        if (!key) continue;
+        [removed removeObject:key];
+        NSPanel *panel = self.otherLaunchers[key];
+        if (NSPointInRect(NSMakePoint(NSMidX(self.launcher), NSMidY(self.launcher)), screen.frame)) {
+            if (panel.isVisible) [panel orderOut:nil];
+            continue;
+        }
+        if (!panel) self.otherLaunchers[key] = panel = [self makeLauncher];
+        NSRect left = notchLeftArea(screen);
+        NSRect frame = launcherFrame(screen.frame, screen.visibleFrame, left, self.sharedNotch);
+        SyncShotLauncher *icon = (SyncShotLauncher *)panel.contentView;
+        icon.joinWidth = launcherJoinWidth(frame, left);
+        frame.size.width += icon.joinWidth;
+        panel.alphaValue = window.alphaValue;
+        panel.ignoresMouseEvents = window.ignoresMouseEvents;
+        if (!NSEqualRects(panel.frame, frame)) [panel setFrame:frame display:YES];
+        if (!panel.isVisible) [panel orderFrontRegardless];
+    }
+    for (NSNumber *key in removed) {
+        [self.otherLaunchers[key] orderOut:nil];
+        [self.otherLaunchers removeObjectForKey:key];
+    }
+    self.launchersVisible = YES;
+}
+- (void)displaysChanged:(NSNotification *)notification {
+    [self followPointer];
+    [self syncLaunchers];
+}
 - (void)placeOnScreen:(NSScreen *)screen {
     NSWindow *window = self.view.window;
     NSRect leftArea = notchLeftArea(screen);
@@ -220,6 +287,7 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     window.level = NSStatusWindowLevel + 2;
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:NO];
     [self placeHandle:launcher joinWidth:joinWidth];
+    [self syncLaunchers];
     [window displayIfNeeded];
 }
 - (void)stopGenie {
@@ -410,8 +478,29 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         }
     }];
 }
+- (void)activateLauncherAt:(NSPoint)pointer {
+    NSWindow *window = self.view.window;
+    if (!window.isVisible || window.attachedSheet || NSEvent.pressedMouseButtons ||
+        self.tracking || self.cursorSuppressedForDrag) return;
+    if (!self.otherLaunchers.count || NSPointInRect(pointer, window.frame)) return;
+    NSScreen *screen = railScreenAtPoint(pointer);
+    NSNumber *key = screen.deviceDescription[@"NSScreenNumber"];
+    NSPanel *panel = key ? self.otherLaunchers[key] : nil;
+    if (!panel.isVisible || !NSPointInRect(pointer, panel.frame)) return;
+    SyncShotLauncher *icon = (SyncShotLauncher *)panel.contentView;
+    if (!NSPointInRect([panel convertPointFromScreen:pointer], icon.iconBounds) ||
+        [NSWindow windowNumberAtPoint:pointer belowWindowWithWindowNumber:0] != panel.windowNumber) return;
+    // Only an actual icon entry transfers the shelf, never a display
+    // crossing, a pressed mouse button or an in-progress drag.
+    if (self.genie.closing) self.preferredWidth = 40;
+    [self stopGenie];
+    [self placeOnScreen:screen];
+}
 - (void)mouseMoved:(__unused NSEvent *)event { [self refreshCursor]; }
-- (void)mouseEntered:(__unused NSEvent *)event { [self refreshCursor]; }
+- (void)mouseEntered:(NSEvent *)event {
+    if (event.window != self.view.window) [self activateLauncherAt:NSEvent.mouseLocation];
+    [self refreshCursor];
+}
 - (void)mouseExited:(__unused NSEvent *)event { [self refreshCursor]; }
 - (BOOL)isHoveredAt:(NSPoint)pointer {
     NSWindow *window = self.view.window;
@@ -432,19 +521,22 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
         [self finishGenie:self.genie.closing];
     }
     if (!window.isVisible) {
+        if (self.launchersVisible) [self hideLaunchers];
         self.hoverZone = SyncShotOutside;
         [self clearRailHover];
         [self setPointingCursor:NO];
         return;
     }
     NSPoint pointer = NSEvent.mouseLocation;
-    // Reuse the existing display-follow tick for stationary pointers after a
+    if (!self.launchersVisible) [self syncLaunchers];
+    [self activateLauncherAt:pointer];
+    // Reuse the existing tick for stationary pointers after a
     // scroll, layout change or missed entry/exit. No WebKit work while idle.
     if ([self isHoveredAt:pointer] || self.probingRail || self.hoverZone != SyncShotOutside ||
         NSPointInRect(pointer, self.launcher)) [self refreshCursor];
     if (window.attachedSheet || NSEvent.pressedMouseButtons || self.preferredHeight <= 0) return;
     NSRect frame = window.frame;
-    NSScreen *screen = railPlacementScreen(window.screen, railScreenAtPoint(pointer), self.preferredWidth > 40);
+    NSScreen *screen = window.screen ?: railScreenAtPoint(pointer) ?: NSScreen.mainScreen;
     if (!screen) return;
     NSRect leftArea = notchLeftArea(screen);
     NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, leftArea, self.sharedNotch);
@@ -510,7 +602,9 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
     return self.pill ? nil : event;
 }
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    for (NSPanel *panel in _otherLaunchers.allValues) [panel orderOut:nil];
     [_followTimer invalidate];
     if (_token) [NSEvent removeMonitor:_token];
 }
@@ -559,7 +653,10 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     mouse.preferredHeight = height;
     [mouse placeOnScreen:screen];
     if (opening) [mouse animateShelf:NO];
-    if (reveal) [window orderFrontRegardless];
+    if (reveal) {
+        [window orderFrontRegardless];
+        [mouse syncLaunchers];
+    }
     [mouse refreshCursor];
     return true;
 }
@@ -568,7 +665,11 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
 uint32_t syncshot_capture_window_number(void *rawView, bool hide) {
     NSWindow *window = ((__bridge WKWebView *)rawView).window;
     NSInteger number = window.windowNumber;
-    if (hide) [window orderOut:nil];
+    if (hide) {
+        SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
+        [mouse hideLaunchers];
+        [window orderOut:nil];
+    }
     return number > 0 ? (uint32_t)number : 0;
 }
 
@@ -586,6 +687,13 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
     SyncShotRailMouse *existing = objc_getAssociatedObject(view, &key);
     if (!enabled) {
         [existing stopGenie];
+        [existing hideLaunchers];
+        [existing.followTimer invalidate];
+        existing.otherLaunchers = nil;
+        if (existing) {
+            [NSNotificationCenter.defaultCenter removeObserver:existing];
+            [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:existing];
+        }
         if (existing) view.window.level = existing.previousLevel;
         [existing clearRailHover];
         [existing setPointingCursor:NO];
@@ -607,6 +715,8 @@ void syncshot_set_rail_mouse_monitor(void *rawView, bool enabled) {
         [workspace addObserver:mouse selector:@selector(updateNotch:) name:name object:nil];
     }
     [mouse updateNotch:nil];
+    [NSNotificationCenter.defaultCenter addObserver:mouse selector:@selector(displaysChanged:)
+        name:NSApplicationDidChangeScreenParametersNotification object:nil];
     mouse.cursorArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
         owner:mouse userInfo:nil];
