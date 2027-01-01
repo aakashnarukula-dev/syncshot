@@ -1,6 +1,6 @@
 import { recordPhoneScreenshotTiming } from "@/lib/sync/phoneScreenshotTiming";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { Store } from "@tauri-apps/plugin-store";
@@ -10,6 +10,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { flushSync } from "react-dom";
 import { loadLicenseStatus, type LicenseStatus } from "@/lib/license";
 import { nativeListeners } from "@/lib/nativeListeners";
+import type { EditorOriginalResult, EditorOriginalSource } from "@/lib/editorOriginal";
 import { imageSizeError } from "@/lib/sync/types";
 import { sha256Text } from "@/lib/sync/hash";
 import { createShortcutGate } from "@/lib/shortcutGate";
@@ -228,6 +229,7 @@ function MainApp() {
   // capture lock in a ref so it flips synchronously before a second event can
   // enter; React state is intentionally too late for this kind of IPC callback.
   const isCapturingRef = useRef(false);
+  const capturePreview = useRef<{ path: string; url: string; original: Promise<string | null> } | null>(null);
   const [thumbs, setThumbs] = useState<string[]>([]);
   const thumbsRef = useRef<string[]>([]);
   // A local scan or Firestore callback can observe a file while deletion is
@@ -988,6 +990,7 @@ function MainApp() {
     const wasRail = modeRef.current === "thumbnail";
     let previewPath = "";
     let finished = false;
+    let finishPreview: ((path: string | null | Promise<string>) => void) | undefined;
 
     try {
       // macOS owns consent UI. A missing grant must not open a second app
@@ -1039,6 +1042,8 @@ function MainApp() {
             useSyncStore.getState().uid !== captureAccount.uid) return;
         previewPath = importScreenshotPath("capture");
         cacheThumbDataUrl(previewPath, url);
+        const original = new Promise<string | null>(resolve => { finishPreview = resolve; });
+        capturePreview.current = { path: previewPath, url, original };
         const staging = previewPath;
         flushSync(() => {
           updateThumbs((previous) => [staging, ...previous]);
@@ -1083,6 +1088,7 @@ function MainApp() {
 
       // Start before cloud publication can unlink the original.
       const dragReady = import("@/lib/sync/screenshots").then(module => module.retainCaptureForImmediateDrag(finalPath));
+      finishPreview?.(dragReady.then(() => finalPath, () => finalPath));
       // Keep the staging file alive until NSPasteboard has copied its bytes.
       // The upload publisher deletes this file, so starting both operations
       // independently created a race on fast connections.
@@ -1132,6 +1138,8 @@ function MainApp() {
         if (wasCollapsedBeforeCapture) setRailCollapsed(true);
       }
       finished = true;
+      finishPreview?.(null);
+      if (capturePreview.current?.path === previewPath) capturePreview.current = null;
       isCapturingRef.current = false;
       recordRailActivity();
     }
@@ -1440,18 +1448,61 @@ function MainApp() {
   }, [mode, isCollapsed, addDroppedImages, recordRailActivity]);
 
   const openingImage = useRef<{ path: string } | null>(null);
+  const editorOriginal = useRef<{
+    requestId: string;
+    ownerUid: string | null;
+    resolve: (signal: AbortSignal) => Promise<EditorOriginalSource>;
+    controller?: AbortController;
+  } | null>(null);
+
+  useEffect(() => {
+    const listeners = nativeListeners();
+    const cancel = () => {
+      editorOriginal.current?.controller?.abort();
+      editorOriginal.current = null;
+    };
+    const account = useSyncStore.subscribe((state, previous) => {
+      if (state.uid !== previous.uid) cancel();
+    });
+    void listeners.add(listen<{ requestId: string }>("editor-closed", ({ payload }) => {
+      if (editorOriginal.current?.requestId === payload?.requestId) cancel();
+    })).catch(console.error);
+    void listeners.add(listen<{ requestId: string }>("editor-original-request", ({ payload }) => {
+      const source = editorOriginal.current;
+      if (!source || source.requestId !== payload.requestId || source.controller ||
+          source.ownerUid !== useSyncStore.getState().uid) return;
+      const controller = new AbortController();
+      source.controller = controller;
+      const send = (result: EditorOriginalResult) => {
+        if (controller.signal.aborted || editorOriginal.current !== source) return;
+        source.controller = undefined;
+        return emitTo("editor-main", "editor-original-result", result);
+      };
+      void source.resolve(controller.signal).then(
+        original => send({ requestId: source.requestId, ...original }),
+        error => send({
+          requestId: source.requestId,
+          error: error instanceof Error ? error.message : "Could not load the full screenshot.",
+        }),
+      ).catch(console.error);
+    })).catch(console.error);
+    return () => { listeners.dispose(); account(); cancel(); };
+  }, []);
+
   const handleThumbnailItemEdit = useCallback(async (path: string) => {
     if (openingImage.current?.path === path) return;
     const request = { path };
     keepRailOpenAfterAction();
     openingImage.current = request;
     const ownerUid = useSyncStore.getState().uid;
+    const capture = capturePreview.current?.path === path ? capturePreview.current : null;
     const current = () => openingImage.current === request && ownerUid === useSyncStore.getState().uid;
     const anchor = invoke<[number, number]>("get_mouse_position").catch(() => null);
     try {
       let readOnly = !isManagedScreenshotPath(path, saveDir, captureOutboxRef.current);
       let imageUrl: string | undefined;
       let previewUrl: string | undefined;
+      let resolveOriginal: ((signal: AbortSignal) => Promise<EditorOriginalSource>) | undefined;
       if (!readOnly) {
         if (!ownerUid) { if (current()) await openPairing(); return; }
         const cached = licenseStatusRef.current;
@@ -1467,7 +1518,25 @@ function MainApp() {
           return;
         }
       }
-      if (isImportScreenshotPath(path)) {
+      if (capture) {
+        readOnly = true;
+        previewUrl = capture.url;
+        resolveOriginal = async signal => {
+          const imagePath = await capture.original;
+          signal.throwIfAborted();
+          if (!imagePath) throw new Error("The screenshot could not finish saving.");
+          const sync = await import("@/lib/sync/screenshots");
+          // Reuse the link retained for immediate drag so upload can unlink
+          // the outbox file without disrupting an open preview.
+          const localPath = await sync.retainedCapturePath(imagePath);
+          if (await invoke<boolean>("file_exists", { path: localPath ?? imagePath })) return { imagePath, localPath };
+          signal.throwIfAborted();
+          const item = sync.findDocForCachePath(imagePath);
+          const imageUrl = item && await sync.resolveScreenshotFullImageUrl(item);
+          if (!imageUrl) throw new Error("The full screenshot is unavailable.");
+          return { imagePath, imageUrl };
+        };
+      } else if (isImportScreenshotPath(path)) {
         // The original file is still in this webview until upload finishes.
         // Blob URLs are not portable between the two WKWebViews.
         const local = getCachedThumbUrl(path);
@@ -1481,7 +1550,7 @@ function MainApp() {
         });
         readOnly = true;
       } else if (!readOnly) {
-        const { findDocForCachePath, resolveScreenshotFullImageUrl, resolveScreenshotThumbnailUrl } = await import("@/lib/sync/screenshots");
+        const { findDocForCachePath, resolveScreenshotFullImageUrl, resolveScreenshotThumbnailUrl, waitForScreenshotOriginal } = await import("@/lib/sync/screenshots");
         const item = findDocForCachePath(path);
         if (item && (isCloudScreenshotPath(path) || item.status === "full")) {
           // Show pixels already available in the rail while the original
@@ -1490,20 +1559,31 @@ function MainApp() {
             resolveScreenshotFullImageUrl(item),
             editorThumbnail(cloudScreenshotPath(item.id, item.sha256)).catch(() => undefined),
           ]);
-          const thumb = !full || (!cachedPreview && item.thumbUrl)
+          const thumb = !cachedPreview && !item.preview && (!full || item.thumbUrl)
             ? await resolveScreenshotThumbnailUrl(item).catch(() => null) : null;
-          imageUrl = full ?? thumb ?? undefined;
-          if (!imageUrl) throw new Error("Screenshot preview is still being prepared.");
+          imageUrl = full ?? undefined;
           previewUrl = cachedPreview ?? item.preview ?? thumb ?? undefined;
           readOnly = !full;
+          if (!full) resolveOriginal = async signal => {
+            const latest = findDocForCachePath(path);
+            if (latest?.sha256 !== item.sha256) throw new Error("The screenshot changed or was removed.");
+            const original = await waitForScreenshotOriginal(path, signal, null);
+            if (!original) throw new Error("The screenshot changed or was removed.");
+            const imageUrl = await resolveScreenshotFullImageUrl(original);
+            if (!imageUrl) throw new Error("The full screenshot is unavailable.");
+            return { imagePath: path, imageUrl };
+          };
         } else if (isCloudScreenshotPath(path)) {
           throw new Error("Screenshot is no longer available.");
         }
       }
       const location = await anchor;
       if (!current()) return;
+      editorOriginal.current?.controller?.abort();
+      const requestId = resolveOriginal ? crypto.randomUUID() : undefined;
+      editorOriginal.current = requestId && resolveOriginal ? { requestId, ownerUid, resolve: resolveOriginal } : null;
       await invoke("open_editor_window", {
-        label: "editor-main", imagePath: path, imageUrl, previewUrl, readOnly, anchor: location, ownerUid,
+        label: "editor-main", imagePath: path, imageUrl, previewUrl, readOnly, anchor: location, ownerUid, requestId,
       });
       if (!readOnly && !imageUrl && current()) {
         void invoke("copy_to_clipboard", { path }).catch(e => console.error("copy on open failed:", e));

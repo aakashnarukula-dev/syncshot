@@ -507,7 +507,7 @@ export async function shareScreenshotLink(
   device: DeviceRef,
   path: string,
 ): Promise<string> {
-  const cloudDoc = await originalForAction(path);
+  const cloudDoc = await waitForScreenshotOriginal(path);
   if (cloudDoc?.status === "full" && cloudDoc.fullPath) return cloudDoc.fullUrl ?? downloadUrls.get(cloudDoc.fullPath);
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");
@@ -747,7 +747,7 @@ export function accelerateIncomingPhoneOriginal(item: ScreenshotDoc): void {
           recoverUpload: true,
         });
         try {
-          if (await originalForAction(path, controller.signal) && await parkDragFile(path, source, session)) return;
+          if (await waitForScreenshotOriginal(path, controller.signal) && await parkDragFile(path, source, session)) return;
         } catch { /* Catalog changed while the original was being confirmed. */ }
         await releaseScreenshotDragSource(source);
         return;
@@ -774,7 +774,11 @@ export function clearPreloadedScreenshotImages(): void {
 // Inline pixels can arrive before Storage has the original. Only explicit
 // actions wait for the matching live document. Never poll, substitute a
 // preview for original bytes, or complete across an edit or account change.
-async function originalForAction(path: string, signal?: AbortSignal): Promise<ScreenshotDoc | null> {
+export async function waitForScreenshotOriginal(
+  path: string,
+  signal?: AbortSignal,
+  timeoutMs: number | null = 15_000,
+): Promise<ScreenshotDoc | null> {
   signal?.throwIfAborted();
   const item = findDocForCachePath(path);
   if (!isCloudScreenshotPath(path) || item?.status !== "thumb") return item;
@@ -787,7 +791,7 @@ async function originalForAction(path: string, signal?: AbortSignal): Promise<Sc
       unsubscribe();
       resolve(result);
     };
-    const timer = setTimeout(() => finish(null), 15_000);
+    const timer = timeoutMs === null ? undefined : setTimeout(() => finish(null), timeoutMs);
     const unsubscribe = useSyncStore.subscribe((state) => {
       const next = findDocForCachePath(path);
       if (state.uid !== owner || next?.id !== item.id || next.sha256 !== item.sha256) finish(null);
@@ -800,7 +804,7 @@ async function originalForAction(path: string, signal?: AbortSignal): Promise<Sc
 /** Copy full-resolution screenshot bytes to NSPasteboard without persisting a
  * Mac cache file. Local staging captures still use the existing file command. */
 export async function copyScreenshotToClipboard(path: string, expectedRevision?: number): Promise<boolean> {
-  const item = await originalForAction(path);
+  const item = await waitForScreenshotOriginal(path);
   if (item?.fullPath) {
     const url = await resolveScreenshotFullImageUrl(item);
     if (!url) throw new Error("Screenshot is still uploading");
@@ -838,7 +842,7 @@ export async function downloadScreenshotToDownloads(path: string): Promise<strin
     });
   };
 
-  const item = await originalForAction(path);
+  const item = await waitForScreenshotOriginal(path);
   if (item?.fullPath) return saveCloudItem(item);
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");
@@ -928,7 +932,7 @@ export async function ensureLocalScreenshot(path: string): Promise<string> {
   } catch {
     /* probe failed → treat as missing, try the cloud copy below */
   }
-  const docMatch = await originalForAction(path);
+  const docMatch = await waitForScreenshotOriginal(path);
   if (docMatch?.fullPath) {
     const ownStagingPath = Object.entries(useSyncStore.getState().localCaptureDocIds)
       .find(([, id]) => id === docMatch.id)?.[0];
@@ -976,6 +980,10 @@ export interface ScreenshotDragSource {
 // Most copies are hard links. Each drag takes its own link for the drop target.
 const recentDragCaptures = new Map<string, Promise<string>>();
 
+export async function retainedCapturePath(path: string): Promise<string | undefined> {
+  return recentDragCaptures.get(path)?.catch(() => undefined);
+}
+
 function releaseRecentCapture(path: string, link: Promise<string>) {
   if (recentDragCaptures.get(path) !== link) return;
   recentDragCaptures.delete(path);
@@ -1020,7 +1028,7 @@ export async function prepareScreenshotDragSource(
   const recover = transfer?.recoverUpload && item.status === "thumb" &&
     owner && item.fullPath?.startsWith(`users/${owner}/screenshots/${item.id}/full.`) &&
     /^[a-f0-9]{64}$/.test(item.sha256);
-  const original = recover ? item : await originalForAction(path, transfer?.signal);
+  const original = recover ? item : await waitForScreenshotOriginal(path, transfer?.signal);
   transfer?.signal.throwIfAborted();
   if (!original?.fullPath) throw new Error("Screenshot is still uploading");
   const fullPath = original.fullPath;

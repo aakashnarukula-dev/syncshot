@@ -1,6 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 import { cloudScreenshotPath } from "@/lib/sync/order";
@@ -12,10 +13,26 @@ const { shelf, open } = vi.hoisted(() => ({ shelf: vi.fn(), open: vi.fn() }));
 vi.mock("./components/ScreenshotThumbnail", () => ({
   ScreenshotThumbnail: (props: unknown) => { shelf(props); return null; },
 }));
-const autoCopy = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/sync/screenshots", () => ({ copyScreenshotToClipboard: autoCopy }));
-vi.mock("@/lib/sync/engine", () => ({ startSyncEngine: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+const { autoCopy, callbacks } = vi.hoisted(() => ({
+  autoCopy: vi.fn(),
+  callbacks: new Map<string, (event: { payload: unknown }) => unknown>(),
+}));
+vi.mock("@/lib/license", () => ({ loadLicenseStatus: async () => ({ state: "licensed", key: "owner" }) }));
+vi.mock("@/lib/sync/screenshots", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/lib/sync/screenshots")>()),
+  copyScreenshotToClipboard: autoCopy,
+  publishScreenshot: async () => true,
+}));
+vi.mock("@/lib/sync/engine", () => ({
+  startSyncEngine: vi.fn(), getDevice: () => ({ uid: "owner" }),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (event: string, callback: (event: { payload: unknown }) => unknown) => {
+    callbacks.set(event, callback);
+    return () => { if (callbacks.get(event) === callback) callbacks.delete(event); };
+  },
+  emitTo: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@tauri-apps/plugin-global-shortcut", () => ({ register: vi.fn(), unregister: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@tauri-apps/plugin-store", () => ({
   Store: { load: async () => ({ onKeyChange: async () => () => {}, get: async () => undefined }) },
@@ -74,6 +91,68 @@ it("leaves the row available for retry if opening the preview fails", async () =
   await act(async () => row().onEdit("/Desktop/fixture.png"));
   expect(open).toHaveBeenCalledOnce();
   expect(invoke).not.toHaveBeenCalledWith("set_rail_frame", frame);
+});
+
+it("upgrades a capture opened while its PNG is still being written", async () => {
+  const previewUrl = "data:image/jpeg;base64,YQ==";
+  let finish!: (value: { path: string }) => void;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "capture_screenshot") {
+      (args as { onPreview: { onmessage: (url: string) => void } }).onPreview.onmessage(previewUrl);
+      return new Promise(resolve => { finish = resolve; });
+    }
+    if (command === "get_capture_outbox") return "/tmp";
+    if (command === "list_screenshots") return [];
+    if (command === "prepare_local_drag_image") return "/tmp/retained.png";
+    if (command === "request_capture_permission" || command === "file_exists") return true;
+    return null;
+  });
+  await act(async () => { useSyncStore.setState({ uid: "owner", authState: "signedIn" }); });
+  await act(async () => { void callbacks.get("capture-fullscreen")?.({ payload: null }); });
+  const [stagingPath] = row().paths;
+  expect(stagingPath).toMatch(/^syncshot-import:\/\/capture-/);
+  await act(async () => { await row().onEdit(stagingPath); });
+  const opened = vi.mocked(invoke).mock.calls.find(([command]) => command === "open_editor_window")![1] as {
+    requestId: string;
+  };
+  expect(opened).toMatchObject({ imagePath: stagingPath, previewUrl, readOnly: true });
+  expect(opened.requestId).toBeTruthy();
+  await act(async () => { callbacks.get("editor-original-request")?.({ payload: { requestId: opened.requestId } }); });
+  expect(emitTo).not.toHaveBeenCalled();
+  await act(async () => { finish({ path: "/tmp/capture.png" }); await vi.dynamicImportSettled(); });
+  expect(emitTo).toHaveBeenCalledWith("editor-main", "editor-original-result", {
+    requestId: opened.requestId, imagePath: "/tmp/capture.png", localPath: "/tmp/retained.png",
+  });
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "open_editor_window")).toHaveLength(1);
+});
+
+it("upgrades a synced thumbnail and cancels a closed preview without requesting a reopen", async () => {
+  await act(async () => { useSyncStore.setState({ uid: "owner", authState: "signedIn" }); });
+  const item = { id: "shot", sha256: "v1", status: "thumb", preview: "data:image/jpeg;base64,YQ==" } as ScreenshotDoc;
+  const path = cloudScreenshotPath(item.id, item.sha256);
+  const openPreview = async () => {
+    await act(async () => { useSyncStore.getState().setScreenshots([item], false); });
+    await act(async () => { await row().onEdit(path); });
+    const calls = vi.mocked(invoke).mock.calls.filter(([command]) => command === "open_editor_window");
+    const opened = calls[calls.length - 1][1] as { requestId: string };
+    expect(opened).toMatchObject({ imagePath: path, previewUrl: item.preview, readOnly: true });
+    expect(opened).not.toHaveProperty("imageUrl", item.preview);
+    callbacks.get("editor-original-request")?.({ payload: { requestId: opened.requestId } });
+    return opened.requestId;
+  };
+  const requestId = await openPreview();
+  const original: ScreenshotDoc = {
+    ...item, status: "full", fullPath: "users/owner/screenshots/shot/full.png",
+    fullUrl: "https://example.test/original.png",
+  };
+  await act(async () => { useSyncStore.getState().setScreenshots([original], false); });
+  expect(emitTo).toHaveBeenCalledWith("editor-main", "editor-original-result", {
+    requestId, imagePath: path, imageUrl: original.fullUrl + "?syncshotVersion=v1",
+  });
+  const closing = await openPreview();
+  callbacks.get("editor-closed")?.({ payload: { requestId: closing } });
+  await act(async () => { useSyncStore.getState().setScreenshots([original], false); });
+  expect(emitTo).toHaveBeenCalledTimes(1);
 });
 
 it("honors the action deadline when deleting the final screenshot", async () => {

@@ -4,7 +4,7 @@ import { nativeListeners } from "@/lib/nativeListeners";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, currentMonitor } from "@tauri-apps/api/window";
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { offsetAnnotation } from "@/lib/annotation-utils";
 import { AnnotationToolbar } from "./editor/AnnotationToolbar";
@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Button } from "./ui/button";
 import { Annotation, ToolType } from "@/types/annotations";
 import { usePreviewGenerator } from "@/hooks/usePreviewGenerator";
+import type { EditorOriginalResult } from "@/lib/editorOriginal";
 
 import {
   useSettings,
@@ -33,6 +34,8 @@ interface EditorPendingSource {
   imagePath: string;
   imageUrl?: string | null;
   previewUrl?: string | null;
+  requestId?: string | null;
+  localPath?: string;
   ownerUid?: string | null;
   readOnly?: boolean;
   anchor?: [number, number] | null;
@@ -93,6 +96,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     path: imagePath && imagePath !== PENDING_SENTINEL ? imagePath : "",
     url: "",
     previewUrl: "",
+    requestId: null as string | null,
+    localPath: "",
     readOnly: false,
     anchor: null as [number, number] | null,
     nonce: 0,
@@ -181,6 +186,10 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   }, []);
 
   const openImage = useCallback((source: EditorPendingSource) => {
+    const previousId = activeSource.current?.requestId;
+    if (previousId && previousId !== source.requestId) {
+      void emit("editor-closed", { requestId: previousId }).catch(console.error);
+    }
     resetEditorSession();
     activeSource.current = source;
     saveSessionRef.current = { path: source.imagePath, ownerUid: source.ownerUid };
@@ -190,6 +199,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       path: source.imagePath,
       url: source.imageUrl ?? "",
       previewUrl: source.previewUrl ?? "",
+      requestId: source.requestId ?? null,
+      localPath: source.localPath ?? "",
       readOnly: !!source.readOnly,
       anchor: source.anchor ?? null,
       nonce: prev.nonce + 1,
@@ -200,10 +211,11 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   // next open. Notify listeners before returning the singleton to idle.
   const closeEditor = useCallback(async () => {
     const hiding = getCurrentWindow().hide().catch(() => {});
+    const requestId = activeSource.current?.requestId;
     resetEditorSession();
     activeSource.current = null;
-    setOpenReq((prev) => ({ path: "", url: "", previewUrl: "", readOnly: false, anchor: null, nonce: prev.nonce + 1 }));
-    await Promise.all([hiding, emit("editor-closed").catch(() => {})]);
+    setOpenReq((prev) => ({ path: "", url: "", previewUrl: "", requestId: null, localPath: "", readOnly: false, anchor: null, nonce: prev.nonce + 1 }));
+    await Promise.all([hiding, emit("editor-closed", { requestId }).catch(() => {})]);
   }, [resetEditorSession]);
 
   // Image delivery: opens park the path in a Rust slot and ping "editor-open".
@@ -216,7 +228,8 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       if (!pending) return;
       const active = activeSource.current;
       if (active && active.imagePath === pending.imagePath && active.imageUrl === pending.imageUrl &&
-          active.ownerUid === pending.ownerUid && active.readOnly === pending.readOnly) return;
+          active.ownerUid === pending.ownerUid && active.readOnly === pending.readOnly &&
+          active.requestId === pending.requestId) return;
       finishActiveText();
       if (hasUnsavedEdits(useEditorStore.getState())) {
         nextImageRef.current = pending;
@@ -234,12 +247,25 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
     const listeners = nativeListeners();
     (async () => {
       try {
+        await listeners.add(listen<EditorOriginalResult>("editor-original-result", ({ payload }) => {
+          const active = activeSource.current;
+          if (disposed || !active?.readOnly || active.requestId !== payload.requestId) return;
+          if ("error" in payload) setLoadError(payload.error);
+          else openImage({ ...active, ...payload, readOnly: false });
+        }));
         await listeners.add(listen("editor-open", () => { if (!disposed) void consumePendingOpen(); }));
       } catch {}
       if (!disposed) void consumePendingOpen();
     })();
     return () => { disposed = true; listeners.dispose(); };
-  }, [consumePendingOpen]);
+  }, [consumePendingOpen, openImage]);
+
+  const pendingOriginal = openReq.readOnly && !!openReq.requestId;
+  useEffect(() => {
+    if (!pendingOriginal) return;
+    void emitTo("main", "editor-original-request", { requestId: openReq.requestId })
+      .catch(() => setLoadError("Could not request the full screenshot."));
+  }, [pendingOriginal, openReq.requestId, openReq.nonce]);
 
   useEffect(() => {
     const w = getCurrentWindow();
@@ -299,7 +325,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
 
     // No image yet — pre-warmed window (or between sessions). Idle quietly in
     // the loading state until an open delivers a path.
-    if (!imagePath) return;
+    if (!imagePath || pendingOriginal) return;
 
     let cancelled = false;
     let objectUrl: string | null = null;
@@ -517,14 +543,14 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
         }
         const buf = openReq.url
           ? await invoke<ArrayBuffer>("read_remote_image_bytes", { url: openReq.url })
-          : await invoke<ArrayBuffer>("read_image_bytes", { path: imagePath });
+          : await invoke<ArrayBuffer>("read_image_bytes", { path: openReq.localPath || imagePath });
         if (cancelled) return;
         objectUrl = URL.createObjectURL(new Blob([buf]));
         img.src = objectUrl;
         // The read above populated Rust's short-lived memory cache. Auto-copy
         // from that cache now, so opening a cloud image performs one Firebase
         // download instead of two concurrent full-resolution downloads.
-        if (!openReq.readOnly && openReq.url && autoCopiedNonceRef.current !== openReq.nonce) {
+        if (!openReq.readOnly && !openReq.requestId && openReq.url && autoCopiedNonceRef.current !== openReq.nonce) {
           autoCopiedNonceRef.current = openReq.nonce;
           void invoke("copy_remote_image_to_clipboard", { url: openReq.url })
             .then(() => toast.success("Copied to clipboard", { duration: 1500 }))
@@ -538,7 +564,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
           return;
         }
         img.crossOrigin = "anonymous";
-        img.src = convertFileSrc(imagePath);
+        img.src = convertFileSrc(openReq.localPath || imagePath);
       }
     })();
 
@@ -551,7 +577,7 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       if (trimmedUrl) URL.revokeObjectURL(trimmedUrl);
     };
-  }, [openReq]);
+  }, [openReq, pendingOriginal]);
 
   const finishEditing = useCallback(async () => {
     const next = nextImageRef.current;
@@ -833,7 +859,10 @@ export function ImageEditor({ imagePath }: ImageEditorProps) {
   return (
     <div className="flex flex-col h-dvh w-dvw bg-background text-foreground overflow-hidden">
       <div ref={toolbarRef} data-tauri-drag-region className="shrink-0 bg-card">
-        {openReq.readOnly ? <div className="flex h-11 items-center pl-[88px] text-sm text-muted-foreground" data-tauri-drag-region>Screenshot preview</div> : <AnnotationToolbar
+        {openReq.readOnly ? <div className="flex h-11 items-center gap-3 pl-[88px] text-sm text-muted-foreground" data-tauri-drag-region>
+          Screenshot preview
+          {pendingOriginal && !error && <span role="status">Loading full-resolution image…</span>}
+        </div> : <AnnotationToolbar
           zoomHostRef={setZoomHost}
           selectedTool={selectedTool}
           onToolSelect={setSelectedTool}

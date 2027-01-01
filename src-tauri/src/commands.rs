@@ -1334,6 +1334,7 @@ pub struct EditorPendingSource {
     image_path: String,
     image_url: Option<String>,
     preview_url: Option<String>,
+    request_id: Option<String>,
     owner_uid: Option<String>,
     read_only: bool,
     anchor: Option<[f64; 2]>,
@@ -1434,6 +1435,7 @@ pub async fn open_editor_window(
     image_path: String,
     image_url: Option<String>,
     preview_url: Option<String>,
+    request_id: Option<String>,
     owner_uid: Option<String>,
     read_only: Option<bool>,
     anchor: Option<[f64; 2]>,
@@ -1449,6 +1451,7 @@ pub async fn open_editor_window(
                 anchor,
                 image_url: image_url.filter(|url| !url.is_empty()),
                 preview_url: preview_url.filter(|url| !url.is_empty()),
+                request_id,
             });
         }
     }

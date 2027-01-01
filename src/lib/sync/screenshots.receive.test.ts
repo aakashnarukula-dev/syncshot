@@ -51,6 +51,7 @@ import {
   resolveScreenshotFullImageUrl,
   resolveScreenshotThumbnailUrl,
   saveReceivedScreenshot,
+  waitForScreenshotOriginal,
 } from "./screenshots";
 
 function makeDoc(overrides: Partial<ScreenshotDoc> = {}): ScreenshotDoc {
@@ -122,6 +123,26 @@ describe("screenshot drag source", () => {
     expect(invokeMock).toHaveBeenCalledWith("download_temporary_image", expect.objectContaining({
       url: "https://example.test/image?syncshotVersion=abc",
     }));
+  });
+
+  it("keeps an open editor subscribed through a slow original upload", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useSyncStore.getState();
+      const path = cloudScreenshotPath("doc123", "abc");
+      const controller = new AbortController();
+      store.setScreenshots([makeDoc({ status: "thumb" })], false);
+      const finished = vi.fn();
+      const pending = waitForScreenshotOriginal(path, controller.signal, null).then(finished);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(finished).not.toHaveBeenCalled();
+      const original = makeDoc();
+      store.setScreenshots([original], false);
+      await pending;
+      expect(finished).toHaveBeenCalledWith(original);
+      expect(getDownloadURL).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("cancels a pending original on edits, account changes and timeout", async () => {
