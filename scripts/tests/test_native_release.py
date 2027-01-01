@@ -99,7 +99,8 @@ class PublisherTest(unittest.TestCase):
                   patch.object(publisher, "verify_download", record("verify")),
                   patch.object(publisher, "announce_android", record("announce"))):
                 publisher.release(target, self.channel, "test")
-                self.assertEqual(events, ["checks", "signature", "cert"] + expected)
+                checks = ["checks", "cert"] if target == "android" else ["checks", "signature", "cert"]
+                self.assertEqual(events, checks + expected)
                 if target == "check":
                     write.assert_not_called()
                 else:

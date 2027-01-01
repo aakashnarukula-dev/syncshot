@@ -59,13 +59,15 @@ MAC_APP = ROOT / "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Syn
 APK = ROOT / "android/app/build/outputs/apk/release/app-release.apk"
 
 
-def verify_release():
+def verify_release(target=None):
     if platform.system() != "Darwin":
         raise SystemExit("Run releases on the Apple Silicon MacBook Air.")
     os.environ["JAVA_HOME"] = os.getenv("SYNCSHOT_ANDROID_JAVA_HOME",
                                         "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
-    subprocess.run(["/usr/bin/arch", "-arm64", "/bin/bash", str(ROOT / "scripts/check-release.sh")],
-                   cwd=ROOT, check=True)
+    command = ["/usr/bin/arch", "-arm64", "/bin/bash", str(ROOT / "scripts/check-release.sh")]
+    if target == "android":
+        command.append("--android-only")
+    subprocess.run(command, cwd=ROOT, check=True)
 
 
 def access_token():
@@ -242,8 +244,8 @@ def check_live_config(redirects, new_mac_version):
 
 
 def release(target, channel, notes):
-    verify_release()
-    version = inspect_mac(MAC_APP)
+    verify_release(target)
+    version = inspect_mac(MAC_APP) if target != "android" else None
     code, android_version = inspect_android(APK, channel)
     if target == "check":
         print(f"Verified local Mac {version} and Android {android_version}.")

@@ -76,6 +76,31 @@ internal class AppUpdates(private val app: Context) {
     private var activityRef = java.lang.ref.WeakReference<Activity>(null)
     private var pendingConfirmation: Intent? = null
     private var confirmationPresented = false
+    private var tappedVersion = 0L
+
+    fun acceptTap(intent: Intent?) {
+        if (intent?.action != "com.app.syncshot.OPEN_UPDATE") return
+        val ticket = intent.getStringExtra("updateTicket") ?: return
+        if (ticket != prefs.getString("tap", null)) return
+        val code = prefs.getLong("notified", 0)
+        if (code > BuildConfig.VERSION_CODE) tappedVersion = code
+        if (activityRef.get() != null) startTappedUpdate()
+    }
+
+    private fun startTappedUpdate(): Boolean {
+        val code = tappedVersion
+        if (code == 0L) return false
+        tappedVersion = 0
+        prefs.edit().remove("tap").apply()
+        scope.launch {
+            if (refresh(manual = true, announcedVersion = code)
+                && (ui.value as? UpdateState.Available)?.release?.code == code) {
+                val foreground = activityRef.get()
+                if (foreground != null) install(foreground) else tappedVersion = code
+            }
+        }
+        return true
+    }
 
     fun pause(activity: Activity) {
         if (activityRef.get() === activity) {
@@ -101,7 +126,7 @@ internal class AppUpdates(private val app: Context) {
                 return
             }
         }
-        scope.launch { refresh() }
+        if (!startTappedUpdate()) scope.launch { refresh() }
     }
 
     fun check() { scope.launch { refresh(manual = true) } }
@@ -148,21 +173,27 @@ internal class AppUpdates(private val app: Context) {
 
     @Suppress("MissingPermission")
     private fun notifyIfBackground(release: UpdateRelease) {
-        if (activityRef.get() != null || prefs.getLong("notified", 0) >= release.code) return
+        if (prefs.getLong("notified", 0) >= release.code) return
         val manager = NotificationManagerCompat.from(app)
         if (!manager.areNotificationsEnabled()) return
         val channel = "app-updates"
         manager.createNotificationChannel(NotificationChannel(channel, "App updates", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        if (app.getSystemService(NotificationManager::class.java).getNotificationChannel(channel)
+                ?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val ticket = java.util.UUID.randomUUID().toString()
+        val open = PendingIntent.getActivity(app, 32014, Intent(app, MainActivity::class.java)
+            .setAction("com.app.syncshot.OPEN_UPDATE")
+            .putExtra("updateTicket", ticket)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notice = NotificationCompat.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_stat_frame)
             .setContentTitle("SyncShot ${release.name} is available")
-            .setContentText(release.notes.ifBlank { "Open SyncShot to install the update." })
+            .setContentText(release.notes.ifBlank { "Tap to download the update." })
             .setAutoCancel(true).setContentIntent(open)
         if (release.notes.isNotBlank()) notice.setStyle(NotificationCompat.BigTextStyle().bigText(release.notes))
         manager.notify(32014, notice.build())
-        prefs.edit().putLong("notified", release.code).apply()
+        prefs.edit().putLong("notified", release.code).putString("tap", ticket).apply()
     }
 
     fun install(activity: Activity) {
@@ -225,7 +256,7 @@ internal class AppUpdates(private val app: Context) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(app.packageName)
         params.setSize(file.length())
-        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
         val id = installer.createSession(params)
         try {
             installer.openSession(id).use { session ->
@@ -263,8 +294,31 @@ internal class AppUpdates(private val app: Context) {
     fun status(intent: Intent) {
         val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         if (id < 0 || id != prefs.getInt("session", -1)) return
-        val release = savedRelease() ?: return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            pendingConfirmation = null
+            prefs.edit().remove("session").apply()
+            ui.value = UpdateState.Idle
+            if (androidx.core.app.NotificationManagerCompat.from(app).areNotificationsEnabled()) {
+                app.packageManager.getLaunchIntentForPackage(app.packageName)?.let { launch ->
+                    val open = android.app.PendingIntent.getActivity(app, 32014, launch, android.app.PendingIntent.FLAG_IMMUTABLE)
+                    val notice = androidx.core.app.NotificationCompat.Builder(app, "app-updates")
+                        .setSmallIcon(R.drawable.ic_stat_frame)
+                        .setContentTitle("SyncShot updated")
+                        .setContentIntent(open)
+                        .addAction(0, "Open", open)
+                        .setAutoCancel(true)
+                        .build()
+                    try {
+                        androidx.core.app.NotificationManagerCompat.from(app).notify(32014, notice)
+                    } catch (_: SecurityException) {
+                        // Notification permission can change while installing.
+                    }
+                }
+            }
+            return
+        }
+        val release = savedRelease() ?: return
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             @Suppress("DEPRECATION")
             val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)

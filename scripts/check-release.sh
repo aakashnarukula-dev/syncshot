@@ -12,6 +12,14 @@ for tool in "$DEVELOPER_DIR/usr/bin/clang" "$JAVA_HOME/bin/java" "$rules_java/bi
   [[ -x "$tool" ]] || { echo "Missing release tool: $tool" >&2; exit 1; }
 done
 command -v firebase >/dev/null
+if [[ "${1:-}" == "--android-only" ]]; then
+  python3 -B -m unittest discover -s scripts/tests -v
+  python3 -B -m unittest discover -s android/tests -v
+  (cd android && ./gradlew --no-daemon --max-workers=2 testDebugUnitTest lintDebug assembleRelease)
+  pnpm --dir syncshot-landing install --frozen-lockfile
+  pnpm --dir syncshot-landing build
+  exit 0
+fi
 ./scripts/check-apple-silicon.sh
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT

@@ -47,6 +47,11 @@ class MainActivity : ComponentActivity() {
         updates.resume(this)
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        updates.acceptTap(intent)
+    }
+
     override fun onPause() {
         updates.pause(this)
         super.onPause()
@@ -54,6 +59,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updates.acceptTap(intent)
         lifecycleScope.launch(Dispatchers.IO) {
             Fcm.subscribeToUpdates()
         }
