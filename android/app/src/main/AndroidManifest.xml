@@ -74,7 +74,6 @@
             </intent-filter>
         </receiver>
 
-        <receiver android:name=".update.UpdateStatusReceiver" android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -84,6 +83,14 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
+        </provider>
+        <provider
+            android:name="com.app.syncshot.update.SystemUpdateProvider"
+            android:authorities="${applicationId}.systemupdates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/system_update_paths" />
         </provider>
     </application>
 </manifest>

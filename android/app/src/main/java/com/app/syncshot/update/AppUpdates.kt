@@ -4,7 +4,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Activity
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -74,8 +73,8 @@ internal class AppUpdates(private val app: Context) {
     }
 
     private var activityRef = java.lang.ref.WeakReference<Activity>(null)
-    private var pendingConfirmation: Intent? = null
-    private var confirmationPresented = false
+    private var launchInstaller: ((Intent) -> Unit)? = null
+    private var verifiedApk: File? = null
     private var tappedVersion = 0L
 
     fun acceptTap(intent: Intent?) {
@@ -105,12 +104,14 @@ internal class AppUpdates(private val app: Context) {
     fun pause(activity: Activity) {
         if (activityRef.get() === activity) {
             activityRef.clear()
+            launchInstaller = null
             foregroundChecks?.cancel()
         }
     }
 
-    fun resume(activity: Activity) {
+    fun resume(activity: Activity, launch: (Intent) -> Unit) {
         activityRef = java.lang.ref.WeakReference(activity)
+        launchInstaller = launch
         foregroundChecks?.cancel()
         foregroundChecks = scope.launch {
             while (isActive) {
@@ -118,7 +119,10 @@ internal class AppUpdates(private val app: Context) {
                 refresh()
             }
         }
-        if (pendingConfirmation != null && !confirmationPresented) { confirmInstall(activity); return }
+        if (ui.value is UpdateState.Confirming) {
+            confirmInstall()
+            return
+        }
         permissionRelease?.let { release ->
             permissionRelease = null
             if (savedRelease() == release && app.packageManager.canRequestPackageInstalls()) {
@@ -239,101 +243,35 @@ internal class AppUpdates(private val app: Context) {
                     ui.value = UpdateState.Error("Android couldn’t verify this update. Check for a new release.")
                     return@withLock
                 }
-                ui.value = UpdateState.Installing(release)
-                try {
-                    withContext(Dispatchers.IO) { commit(file) }
-                } catch (cancelled: CancellationException) {
-                    ui.value = offered
-                    throw cancelled
-                } catch (_: Exception) {
-                    ui.value = UpdateState.Error("Couldn’t start Android’s installer.", release)
-                }
-            }
-        }
-    }
-
-    private fun commit(file: File) {
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(app.packageName)
-        params.setSize(file.length())
-        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
-        val id = installer.createSession(params)
-        try {
-            installer.openSession(id).use { session ->
-                session.openWrite("base.apk", 0, file.length()).use { out ->
-                    file.inputStream().use { it.copyTo(out) }
-                    session.fsync(out)
-                }
-                val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-                val status = PendingIntent.getBroadcast(app, id, Intent(app, UpdateStatusReceiver::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or mutable)
-                check(prefs.edit().putInt("session", id).commit())
-                session.commit(status.intentSender)
-            }
-        } catch (e: Exception) {
-            runCatching { installer.abandonSession(id) }
-            prefs.edit().remove("session").apply()
-            throw e
-        }
-    }
-
-    fun confirmInstall(activity: Activity) {
-        val confirm = pendingConfirmation ?: return
-        if (runCatching { activity.startActivity(confirm) }.isSuccess) {
-            confirmationPresented = true
-        } else {
-            val release = (ui.value as? UpdateState.Confirming)?.release ?: return
-            val id = prefs.getInt("session", -1)
-            pendingConfirmation = null
-            prefs.edit().remove("session").apply()
-            if (id >= 0) runCatching { installer.abandonSession(id) }
-            ui.value = UpdateState.Error("Couldn’t open Android’s confirmation dialog.", release)
-        }
-    }
-
-    fun status(intent: Intent) {
-        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
-        if (id < 0 || id != prefs.getInt("session", -1)) return
-        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        if (status == PackageInstaller.STATUS_SUCCESS) {
-            pendingConfirmation = null
-            prefs.edit().remove("session").apply()
-            ui.value = UpdateState.Idle
-            if (androidx.core.app.NotificationManagerCompat.from(app).areNotificationsEnabled()) {
-                app.packageManager.getLaunchIntentForPackage(app.packageName)?.let { launch ->
-                    val open = android.app.PendingIntent.getActivity(app, 32014, launch, android.app.PendingIntent.FLAG_IMMUTABLE)
-                    val notice = androidx.core.app.NotificationCompat.Builder(app, "app-updates")
-                        .setSmallIcon(R.drawable.ic_stat_frame)
-                        .setContentTitle("SyncShot updated")
-                        .setContentIntent(open)
-                        .addAction(0, "Open", open)
-                        .setAutoCancel(true)
-                        .build()
-                    try {
-                        androidx.core.app.NotificationManagerCompat.from(app).notify(32014, notice)
-                    } catch (_: SecurityException) {
-                        // Notification permission can change while installing.
-                    }
-                }
-            }
-            return
-        }
-        val release = savedRelease() ?: return
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            @Suppress("DEPRECATION")
-            val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-            if (confirm != null) {
-                pendingConfirmation = confirm
-                confirmationPresented = false
+                verifiedApk = file
                 ui.value = UpdateState.Confirming(release)
-                activityRef.get()?.let(::confirmInstall)
-                return
+                confirmInstall()
             }
-            runCatching { installer.abandonSession(id) }
         }
-        pendingConfirmation = null
-        prefs.edit().remove("session").apply()
-        ui.value = installResult(release, status)
+    }
+
+    fun confirmInstall() {
+        val activity = activityRef.get() ?: return
+        val launch = launchInstaller ?: return
+        val release = (ui.value as? UpdateState.Confirming)?.release ?: return
+        val file = verifiedApk ?: return
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(activity,
+                activity.packageName + ".systemupdates", file)
+            ui.value = UpdateState.Installing(release)
+            launch(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (_: RuntimeException) {
+            verifiedApk = null
+            ui.value = UpdateState.Error("Couldn’t open Android’s installer.", release)
+        }
+    }
+
+    fun finishInstaller() {
+        verifiedApk = null
+        val release = (ui.value as? UpdateState.Installing)?.release ?: return
+        ui.value = UpdateState.Available(release)
     }
 
     fun schedule() {
@@ -341,10 +279,6 @@ internal class AppUpdates(private val app: Context) {
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(app).enqueueUniquePeriodicWork("syncshot-app-updates", ExistingPeriodicWorkPolicy.KEEP, request)
     }
-}
-
-class UpdateStatusReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) { (context.applicationContext as SsxApp).updates.status(intent) }
 }
 
 class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

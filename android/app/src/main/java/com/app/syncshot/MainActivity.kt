@@ -42,9 +42,13 @@ import com.app.syncshot.ui.theme.SsxTheme
 class MainActivity : ComponentActivity() {
     private val updates get() = (application as SsxApp).updates
 
+    private val systemInstaller = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updates.finishInstaller()
+    }
+
     override fun onResume() {
         super.onResume()
-        updates.resume(this)
+        updates.resume(this) { systemInstaller.launch(it) }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

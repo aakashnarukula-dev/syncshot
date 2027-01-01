@@ -19,7 +19,7 @@ internal fun UpdateBanner(updates: AppUpdates, activity: Activity) {
     UpdateBannerContent(
         state = state,
         onInstall = { updates.install(activity) },
-        onConfirm = { updates.confirmInstall(activity) },
+        onConfirm = updates::confirmInstall,
         onCheck = updates::check,
     )
 }
