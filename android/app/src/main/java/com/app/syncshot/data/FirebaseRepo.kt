@@ -148,7 +148,10 @@ object FirebaseRepo {
                 ))
             }
         }
-        AccountAccess.requireActive(ctx)
+        // Firestore and Storage enforce the same account entitlement on every
+        // automatic upload. The explicit import keeps its preflight so it can
+        // explain an expired account before attempting to publish.
+        if (manual) AccountAccess.requireActive(ctx)
         check(requireUid() == uid) { "Account changed during upload" }
 
         val screenshots = db.collection("users").document(uid).collection("screenshots")

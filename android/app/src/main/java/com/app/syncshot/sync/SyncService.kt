@@ -35,6 +35,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.google.firebase.auth.FirebaseAuth
@@ -69,6 +70,7 @@ class SyncService : Service() {
         } else {
             startForeground(1, notif)
         }
+        activeService.set(this)
         scope.launch {
             serviceOwner?.let { owner ->
                 try {
@@ -92,12 +94,16 @@ class SyncService : Service() {
                     retry = (retry * 2).coerceAtMost(60_000L)
                 }
             }
-            if (!accessGranted || FirebaseRepo.uid != serviceOwner) { stopSelf(); return@launch }
+            if (!accessGranted || !isActive || FirebaseRepo.uid != serviceOwner) { stopSelf(); return@launch }
             launch {
                 for (change in mediaChanges) {
                     try {
                         val owner = serviceOwner ?: break
-                        MediaInbox.scan(this@SyncService, owner) { uri -> uploadImmediately(uri, owner) }
+                        MediaInbox.scan(this@SyncService, owner) { uri ->
+                            if (!uploadImmediately(uri, owner)) {
+                                UploadWorker.enqueue(this@SyncService, uri, owner, immediate = true).await()
+                            }
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -326,12 +332,13 @@ class SyncService : Service() {
      * MediaStore may notify while the screenshot writer is still finalizing the
      * row. A few short retries cover that race without delaying the normal path.
      */
-    private suspend fun uploadImmediately(uri: Uri, owner: String) {
-        if (uri in uploadsInFlight) return
+    private suspend fun uploadImmediately(uri: Uri, owner: String): Boolean {
+        if (!accessGranted || !scope.isActive || serviceOwner != owner || FirebaseRepo.uid != owner) return false
+        if (uri in uploadsInFlight) return true
         // Persist the fallback before the foreground attempt, so process death
         // during the upload cannot leave a screenshot with no retry scheduled.
         UploadWorker.enqueue(this, uri, owner).await()
-        if (!uploadsInFlight.add(uri)) return
+        if (!uploadsInFlight.add(uri)) return true
         scope.launch {
             try {
                 processing.withPermit {
@@ -347,6 +354,7 @@ class SyncService : Service() {
                 uploadsInFlight.remove(uri)
             }
         }
+        return true
     }
 
     private suspend fun publishCapture(uri: Uri, owner: String) {
@@ -375,6 +383,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        activeService.compareAndSet(this, null)
         FirebaseAuth.getInstance().removeAuthStateListener(authListener)
         scope.cancel()
         synchronized(this) {
@@ -385,6 +394,13 @@ class SyncService : Service() {
     }
 
     companion object {
+        private val activeService = AtomicReference<SyncService?>(null)
+
+        // The background scan and foreground observer share a MediaStore
+        // cursor. Use the running service even when the worker finds a row first.
+        internal suspend fun deliverWhileRunning(uri: Uri, owner: String): Boolean =
+            activeService.get()?.uploadImmediately(uri, owner) == true
+
         fun start(ctx: Context) {
             val i = Intent(ctx, SyncService::class.java)
             try {

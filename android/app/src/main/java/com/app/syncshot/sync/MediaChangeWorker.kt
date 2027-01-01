@@ -24,7 +24,9 @@ class MediaChangeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         try {
             ensureArmed(ctx, owner)
             MediaInbox.scan(ctx, owner) { uri ->
-                UploadWorker.enqueue(ctx, uri, owner, immediate = true).await()
+                if (!SyncService.deliverWhileRunning(uri, owner)) {
+                    UploadWorker.enqueue(ctx, uri, owner, immediate = true).await()
+                }
             }
             Result.success()
         } catch (cancelled: CancellationException) {
