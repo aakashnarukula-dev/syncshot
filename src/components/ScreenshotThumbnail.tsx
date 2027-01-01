@@ -787,7 +787,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
     }
   }, []);
 
-  const prepareDrag = useCallback((background = false) => {
+  const prepareDrag = useCallback((background = false, recoverUpload = false) => {
     const previous = dragPreparationRef.current;
     if (previous?.path === path) {
       if (!background) previous.prioritize?.();
@@ -799,7 +799,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
       if (!controller.signal.aborted) setStagedDrag({ path, state: "loading", percent });
     };
     const load = () => loadScreenshotActions().then(({ prepareScreenshotDragSource }) =>
-      cloudId ? prepareScreenshotDragSource(path, { signal: controller.signal, onProgress }) : prepareScreenshotDragSource(path));
+      cloudId ? prepareScreenshotDragSource(path, { signal: controller.signal, onProgress, recoverUpload }) : prepareScreenshotDragSource(path));
     const session = dragFileSession();
     let task: GateHandle<ScreenshotDragSource> | undefined;
     let priority = !background;
@@ -1466,7 +1466,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
       </button>
 
       {cloudId && visible && dragReadiness === "failed" && (
-        <button type="button" onClick={() => { void prepareDrag().catch(() => {}); }}
+        <button type="button" onClick={() => { void prepareDrag(false, true).catch(() => {}); }}
+          title={cloudFileAvailable ? "Retry downloading the original" : "If the original is still missing, reopen SyncShot on the phone to resume upload"}
           className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2 cursor-pointer whitespace-nowrap rounded-full bg-neutral-950/85 px-2 py-1 text-xs text-white">
           Retry load
         </button>

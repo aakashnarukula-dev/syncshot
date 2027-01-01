@@ -17,6 +17,7 @@ import com.google.firebase.firestore.firestore
 import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.StorageReference
 import com.google.firebase.storage.storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.tasks.await
 import java.io.File
@@ -108,8 +110,11 @@ object FirebaseRepo {
         }
     }
 
-    /** Publish a screenshot: dedupe by sha256, thumbnail-first, then full. */
-    suspend fun publishScreenshot(ctx: Context, full: File, manual: Boolean = false, owner: String = requireUid()) {
+    /** Publish a screenshot only after both image objects are readable in Storage. */
+    suspend fun publishScreenshot(
+        ctx: Context, full: File, manual: Boolean = false, owner: String = requireUid(),
+        recovery: ScreenshotDoc? = null,
+    ) {
         val uid = requireUid()
         check(uid == owner) { "Account changed during upload" }
         val size = full.length()
@@ -119,6 +124,7 @@ object FirebaseRepo {
         java.io.DataInputStream(full.inputStream()).use { it.readFully(header) }
         val type = detectImageType(header)
         val sha = Hashing.sha256(full)
+        if (recovery != null && (recovery.sha256 != sha || recovery.deviceUid != uid)) return
         val prefs = Prefs(ctx)
         if (!manual && prefs.isScreenshotDeleted(uid, sha)) return
         val thumb = kotlinx.coroutines.withContext(Dispatchers.Default) { Thumbs.make(full) }
@@ -134,7 +140,7 @@ object FirebaseRepo {
             ImageFiles.cacheReceived(ctx, sha, type.mime) { full.copyTo(it, overwrite = true) }
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         screenshotUploads.withImage(uid, sha) {
-            if (manual || !prefs.isScreenshotDeleted(uid, sha)) {
+            if (recovery == null && (manual || !prefs.isScreenshotDeleted(uid, sha))) {
                 dao.insertLocalPreview(ScreenshotEntity(
                     id = "sha256-$sha", sha256 = sha, createdAt = System.currentTimeMillis(),
                     deviceUid = uid, deviceName = Build.MODEL ?: "Android", platform = PLATFORM_ANDROID,
@@ -149,17 +155,26 @@ object FirebaseRepo {
         val screenshots = db.collection("users").document(uid).collection("screenshots")
         val id = screenshotUploads.publish(uid, sha, isDeleted = { !manual && prefs.isScreenshotDeleted(uid, sha) }, lookup = {
             if (manual) prefs.restoreScreenshot(uid, sha)
-            screenshots.whereEqualTo("sha256", sha).get(Source.SERVER).await().documents.map {
+            val matches = if (recovery == null) {
+                screenshots.whereEqualTo("sha256", sha).get(Source.SERVER).await().documents
+            } else {
+                val current = screenshots.document(recovery.id).get(Source.SERVER).await()
+                if (current.getString("sha256") != sha || current.getString("status") != "thumb") {
+                    return@publish null
+                }
+                listOf(current)
+            }
+            matches.map {
                 ScreenshotUploads.Existing(it.id, it.getString("status") == "full" && !it.getString("fullPath").isNullOrBlank())
             }
-        }, upload = { id -> supervisorScope {
+        }, upload = { id -> coroutineScope {
             val docRef = screenshots.document(id)
             val thumbPath = "users/$uid/screenshots/$id/thumb.webp"
             val fullPath = "users/$uid/screenshots/$id/full.${type.ext}"
             val fullRef = storage.getReference(fullPath)
 
-            // Stream the original alongside the small thumbnail upload so the Mac
-            // clipboard can receive the original within seconds of the rail preview.
+            // Upload in parallel. A crash or cancellation here leaves the local
+            // image and durable retry intact, without publishing an unusable tile.
             val fullUpload = async {
                 originalUploads.withPermit {
                     val task = fullRef.putFile(Uri.fromFile(full), StorageMetadata.Builder().setContentType(type.mime).build())
@@ -176,54 +191,58 @@ object FirebaseRepo {
                 val task = thumbRef.putBytes(thumb.bytes, StorageMetadata.Builder().setContentType("image/webp").build())
                 try { task.await() } finally { if (!task.isComplete) task.cancel() }
             }
-            // Inline pixels can travel in the transaction immediately. Older
-            // clients still receive the Storage paths and subsequent URL update.
-            if (preview == null) thumbUpload.await()
+            fullUpload.await()
+            thumbUpload.await()
+            check(requireUid() == uid) { "Account changed during upload" }
+
             val metadata = mapOf(
-                    "sha256" to sha,
-                    "device" to mapOf("uid" to uid, "deviceId" to Prefs(ctx).deviceId, "name" to (Build.MODEL ?: "Android"), "platform" to PLATFORM_ANDROID),
-                    "width" to thumb.width,
-                    "height" to thumb.height,
-                    "mime" to type.mime,
-                    "thumbPath" to thumbPath,
-                    "preview" to preview,
-                    "thumbUrl" to null,
-                    // The path is deterministic and safe to publish while bytes
-                    // finish uploading. Status remains "thumb" until completion.
-                    "fullPath" to fullPath,
-                    "fullUrl" to null,
-                    "status" to "thumb",
-                )
-            // Preserve creation time on retries and never downgrade another
-            // device's completed upload back to thumbnail-only.
-            db.runTransaction { transaction ->
+                "sha256" to sha,
+                "device" to deviceMap(ctx),
+                "width" to thumb.width,
+                "height" to thumb.height,
+                "bytes" to size,
+                "mime" to type.mime,
+                "thumbPath" to thumbPath,
+                "preview" to preview,
+                "fullPath" to fullPath,
+                "status" to "full",
+            )
+            val published = db.runTransaction { transaction ->
                 val current = transaction.get(docRef)
-                if (!current.exists()) {
-                    transaction.set(docRef, metadata + ("createdAt" to FieldValue.serverTimestamp()))
-                } else if (current.getString("status") != "full") {
-                    transaction.set(docRef, metadata, SetOptions.merge())
+                when {
+                    recovery != null && (current.getString("sha256") != sha ||
+                        current.getString("status") != "thumb") -> false
+                    !current.exists() -> {
+                        transaction.set(docRef, metadata + ("createdAt" to FieldValue.serverTimestamp()))
+                        true
+                    }
+                    current.getString("sha256") == sha && current.getString("status") != "full" -> {
+                        transaction.set(docRef, metadata + mapOf("thumbUrl" to null, "fullUrl" to null), SetOptions.merge())
+                        true
+                    }
+                    else -> false
                 }
             }.await()
-
-            thumbUpload.await()
-            val thumbUrlUpdate = async {
-                runCatching {
-                    docRef.update("thumbUrl", thumbRef.downloadUrl.await().toString()).await()
+            if (published) {
+                // Paths work as soon as the transaction commits. A failed
+                // optional URL lookup cannot leave the original unpublished.
+                try {
+                    val urls = supervisorScope {
+                        val thumbUrl = async { thumbRef.downloadUrl.await().toString() }
+                        val fullUrl = async { fullRef.downloadUrl.await().toString() }
+                        mapOf("thumbUrl" to thumbUrl.await(), "fullUrl" to fullUrl.await())
+                    }
+                    db.runTransaction { transaction ->
+                        if (transaction.get(docRef).getString("sha256") == sha) {
+                            transaction.update(docRef, urls)
+                        }
+                    }.await()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Storage paths remain authoritative.
                 }
             }
-            fullUpload.await()
-            docRef.update(
-                mapOf(
-                    "status" to "full",
-                    "fullPath" to fullPath,
-                    "bytes" to size,
-                )
-            ).await()
-
-            // URL metadata is an optimization, never a delivery gate. Storage paths
-            // are already usable by both apps if either lookup is briefly slow.
-            thumbUrlUpdate.await()
-            runCatching { docRef.update("fullUrl", fullRef.downloadUrl.await().toString()).await() }
         } }) ?: return
         // Repair orphan optimistic rows from older retry attempts without
         // deleting any original image or cloud document.

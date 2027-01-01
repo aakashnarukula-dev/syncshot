@@ -58,6 +58,14 @@ class ScreenshotUploadsTest {
     }
 
     @Test
+    fun recoveryDoesNotRecreateAnOriginalDeletedOnAnotherDevice() = runBlocking {
+        val id = ScreenshotUploads().publish("user", "hash", lookup = { null }) {
+            fail("A removed recovery record must not be uploaded")
+        }
+        assertNull(id)
+    }
+
+    @Test
     fun completeCopyWinsOverUnfinishedDuplicate() = runBlocking {
         val id = ScreenshotUploads().publish("user", "hash", {
             listOf(ScreenshotUploads.Existing("a-partial", false), ScreenshotUploads.Existing("z-full", true))

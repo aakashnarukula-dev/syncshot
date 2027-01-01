@@ -3,9 +3,11 @@ import type { ScreenshotDoc } from "./types";
 import { useSyncStore } from "@/stores/syncStore";
 import { cloudScreenshotPath } from "./order";
 
-const { invokeMock, getDownloadURL, refMock } = vi.hoisted(() => ({
+const { invokeMock, getDownloadURL, refMock, runTransaction, hash } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   getDownloadURL: vi.fn(),
+  runTransaction: vi.fn(),
+  hash: vi.fn(),
   refMock: vi.fn((_storage: unknown, path: string) => ({ fullPath: path })),
 }));
 
@@ -17,7 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 // Module-load-time imports — stubbed so importing screenshots.ts is side-effect free.
 vi.mock("./firebase", () => ({ db: {}, storage: {} }));
-vi.mock("./hash", () => ({ sha256Hex: vi.fn() }));
+vi.mock("./hash", () => ({ sha256Hex: hash }));
 vi.mock("firebase/storage", () => ({
   getDownloadURL,
   ref: refMock,
@@ -34,6 +36,7 @@ vi.mock("firebase/firestore", () => ({
   serverTimestamp: vi.fn(),
   setDoc: vi.fn(),
   updateDoc: vi.fn(),
+  runTransaction,
   where: vi.fn(),
   Timestamp: class {},
 }));
@@ -70,8 +73,11 @@ describe("screenshot drag source", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     getDownloadURL.mockReset();
+    hash.mockReset();
+    runTransaction.mockReset();
     useSyncStore.getState().reset();
     invalidateStorageDownloadUrl("users/u1/screenshots/doc123/full.png");
+    invalidateStorageDownloadUrl("users/u1/screenshots/doc123/full.jpg");
   });
 
   it("releases a download slot when an unpublished original scrolls away", async () => {
@@ -141,6 +147,50 @@ describe("screenshot drag source", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(["verified", "missing", "changed"] as const)(
+    "retries a thumbnail-only Android upload with a %s original", async (outcome) => {
+      const sha256 = "a".repeat(64);
+      const item = makeDoc({
+        sha256, status: "thumb", mime: "image/jpeg",
+        fullPath: "users/u1/screenshots/doc123/full.jpg",
+      });
+      useSyncStore.setState({ uid: "u1" });
+      useSyncStore.getState().setScreenshots([item], false);
+      const url = "https://firebasestorage.googleapis.com/full.jpg?token=fresh";
+      const path = "/tmp/syncshot-cloud-doc123.jpg";
+      if (outcome === "missing") {
+        getDownloadURL.mockRejectedValue(Object.assign(new Error("Original missing"), { code: "storage/object-not-found" }));
+      } else {
+        getDownloadURL.mockResolvedValue(url);
+      }
+      invokeMock.mockImplementation(async (command: string) => (
+        command === "read_image_bytes" ? new ArrayBuffer(150) : path
+      ));
+      hash.mockResolvedValue(outcome === "changed" ? "b".repeat(64) : sha256);
+      const update = vi.fn();
+      runTransaction.mockImplementation(async (_db, callback) => callback({
+        get: async () => ({ data: () => item }),
+        update,
+      }));
+
+      const attempt = prepareScreenshotDragSource(cloudScreenshotPath(item.id, sha256), {
+        signal: new AbortController().signal, onProgress: vi.fn(), recoverUpload: true,
+      });
+      if (outcome === "verified") {
+        await expect(attempt).resolves.toEqual({ path, temporary: true });
+        expect(invokeMock).toHaveBeenCalledWith("stage_drag_image", expect.objectContaining({
+          url: url + "&syncshotVersion=" + sha256,
+        }));
+        expect(update).toHaveBeenCalledWith(undefined, { status: "full", bytes: 150 });
+      } else {
+        await expect(attempt).rejects.toThrow(outcome === "missing" ? "Original missing" : "does not match");
+        expect(runTransaction).not.toHaveBeenCalled();
+        if (outcome === "missing") expect(invokeMock).not.toHaveBeenCalled();
+        else expect(invokeMock).toHaveBeenCalledWith("delete_file", { path });
+      }
+    },
+  );
+
   it("keeps an existing own-device staging file after drag", async () => {
     const stagingPath = "/cache/shot_123.png";
     useSyncStore.getState().setScreenshots([makeDoc()], false);
@@ -206,6 +256,7 @@ describe("saveReceivedScreenshot", () => {
     getDownloadURL.mockReset();
     refMock.mockClear();
     invalidateStorageDownloadUrl("users/u1/screenshots/doc123/full.png");
+    invalidateStorageDownloadUrl("users/u1/screenshots/doc123/full.jpg");
   });
 
   it("resolves a download URL and fetches the bytes via the Rust HTTP command (no getBytes/CORS)", async () => {

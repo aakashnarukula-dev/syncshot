@@ -12,12 +12,13 @@ class ScreenshotUploads {
     suspend fun publish(
         uid: String,
         sha: String,
-        lookup: suspend () -> List<Existing>,
+        lookup: suspend () -> List<Existing>?,
         isDeleted: () -> Boolean = { false },
         upload: suspend (String) -> Unit,
     ): String? = withImage(uid, sha) {
         if (isDeleted()) return@withImage null
-        val existing = lookup().sortedWith(
+        // Recovery can decline when the server row was deleted or edited.
+        val existing = (lookup() ?: return@withImage null).sortedWith(
             compareByDescending<Existing> { it.complete }.thenBy { it.id },
         ).firstOrNull()
         val id = existing?.id ?: "sha256-$sha"

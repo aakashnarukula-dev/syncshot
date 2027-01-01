@@ -950,12 +950,12 @@ export async function retainCaptureForImmediateDrag(path: string): Promise<void>
 /** A real file for an OS drag, independent of the lifetime of its source. */
 export async function prepareScreenshotDragSource(
   path: string,
-  transfer?: { signal: AbortSignal; onProgress: (percent: number) => void },
+  transfer?: { signal: AbortSignal; onProgress: (percent: number) => void; recoverUpload?: boolean },
 ): Promise<ScreenshotDragSource> {
   transfer?.signal.throwIfAborted();
   const owner = useSyncStore.getState().uid;
-  const doc = findDocForCachePath(path);
-  const id = doc?.id ?? cloudScreenshotId(path);
+  const item = findDocForCachePath(path);
+  const id = item?.id ?? cloudScreenshotId(path);
   const aliases = useSyncStore.getState().localCaptureDocIds;
   const stagingPaths = isCloudScreenshotPath(path)
     ? Object.keys(aliases).filter(local => aliases[local] === id && !isImportScreenshotPath(local)).reverse()
@@ -966,19 +966,32 @@ export async function prepareScreenshotDragSource(
       return { path: await invoke<string>("prepare_local_drag_image", { path: source }), temporary: true };
     } catch { /* Staging expired; try the next source or the cloud original. */ }
   }
-  if (!doc) throw new Error("Screenshot file is unavailable");
-  const original = await originalForAction(path, transfer?.signal);
+  if (!item) throw new Error("Screenshot file is unavailable");
+  // An explicit retry can finish an older Android upload whose Storage
+  // write succeeded before the publisher could mark the document complete.
+  const recover = transfer?.recoverUpload && item.status === "thumb" &&
+    owner && item.fullPath?.startsWith(`users/${owner}/screenshots/${item.id}/full.`) &&
+    /^[a-f0-9]{64}$/.test(item.sha256);
+  const original = recover ? item : await originalForAction(path, transfer?.signal);
   transfer?.signal.throwIfAborted();
   if (!original?.fullPath) throw new Error("Screenshot is still uploading");
-
-  const url = await resolveScreenshotFullImageUrl(original);
+  const fullPath = original.fullPath;
+  // A retry should not replay a revoked token from the document or URL cache.
+  if (transfer?.recoverUpload) downloadUrls.invalidate(fullPath);
+  const url = transfer?.recoverUpload
+    ? await storageDownloadUrl(fullPath, original.sha256)
+    : await resolveScreenshotFullImageUrl(original);
   if (!url) throw new Error("Screenshot is still uploading");
-  transfer?.signal.throwIfAborted();
-  const current = findDocForCachePath(path);
-  if (owner !== useSyncStore.getState().uid || !current || current.id !== original.id ||
-      current.sha256 !== original.sha256 || current.fullPath !== original.fullPath) {
-    throw new Error("Screenshot changed during preparation");
-  }
+
+  const assertCurrent = () => {
+    transfer?.signal.throwIfAborted();
+    const current = findDocForCachePath(path);
+    if (owner !== useSyncStore.getState().uid || !current || current.id !== original.id ||
+        current.sha256 !== original.sha256 || current.fullPath !== fullPath) {
+      throw new Error("Screenshot changed during preparation");
+    }
+  };
+  assertCurrent();
   const name = receivedCacheName(original);
   if (!transfer) {
     return { path: await invoke<string>("download_temporary_image", { url, name }), temporary: true };
@@ -994,7 +1007,31 @@ export async function prepareScreenshotDragSource(
   };
   try {
     const localPath = await invoke<string>("stage_drag_image", { url, name, progress });
-    return { path: localPath, temporary: true };
+    const source = { path: localPath, temporary: true };
+    try {
+      assertCurrent();
+      if (recover) {
+        const bytes = await readLocalBytes(localPath);
+        if (await sha256Hex(bytes) !== original.sha256) throw new Error("The uploaded original does not match");
+        assertCurrent();
+        const screenshot = doc(screenshotsCol(owner), original.id);
+        await runTransaction(db, async transaction => {
+          const current = (await transaction.get(screenshot)).data();
+          assertCurrent();
+          if (current?.sha256 !== original.sha256 || current.fullPath !== fullPath) {
+            throw new Error("Screenshot changed during recovery");
+          }
+          if (current.status === "thumb") {
+            transaction.update(screenshot, { status: "full", bytes: bytes.byteLength });
+          }
+        });
+        assertCurrent();
+      }
+      return source;
+    } catch (error) {
+      await releaseScreenshotDragSource(source);
+      throw error;
+    }
   } finally {
     signal.removeEventListener("abort", cancel);
     progress.onmessage = () => {};

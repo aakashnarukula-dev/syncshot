@@ -130,6 +130,7 @@ class SyncService : Service() {
             val myDeviceId = prefs.deviceId
             // Skip the initial library on launch. Prefetch new originals as they arrive.
             val incomingPages = Channel<List<ScreenshotDoc>>(Channel.CONFLATED)
+            val recoveryJobs = mutableSetOf<String>()
             var incomingCutoff: Long? = null
             var initialIds = emptySet<String>()
             launch {
@@ -230,6 +231,20 @@ class SyncService : Service() {
                     }
                     if (!page.authoritative) return@collect
                     ScreenshotPaging.pageApplied(request, page.hasMore(limit))
+                    val unfinished = docs.filter { it.deviceId == myDeviceId && it.status == "thumb" }
+                    recoveryJobs.retainAll(unfinished.mapTo(mutableSetOf()) { it.id })
+                    for (item in unfinished) {
+                        if (item.id !in recoveryJobs) {
+                            try {
+                                UploadWorker.enqueueRecovery(this@SyncService, owner, item)
+                                recoveryJobs.add(item.id)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                android.util.Log.w("SyncShot", "Could not schedule screenshot recovery", error)
+                            }
+                        }
+                    }
                     val baseline = incomingCutoff
                     if (baseline == null) {
                         incomingCutoff = docs.maxOfOrNull { it.createdAt } ?: 0L
