@@ -45,7 +45,7 @@
       },
       {
         "source": "/download/android-v3",
-        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.34-028037345945739827a73fe1ae496745f31026256cd932b0efc60b5862052884.apk?alt=media",
+        "destination": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.35-a1a0f7068150dc02f9fcae359004b5cf2aa4c164ad543cd39249bfb66c954a56.apk?alt=media",
         "type": 302
       },
       {
