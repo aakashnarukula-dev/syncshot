@@ -633,11 +633,12 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
   const pinned = useSyncStore((state) => !!pinId && !!screenshotById(state.screenshots, pinId)?.pinned);
-  const cloudOriginal = useSyncStore(state => {
+  const cloudItem = useSyncStore(state => {
     const item = cloudId ? screenshotById(state.screenshots, cloudId) : undefined;
-    return item?.status === "full" && item.fullPath && path === cloudScreenshotPath(item.id, item.sha256)
-      ? item : undefined;
+    return item && path === cloudScreenshotPath(item.id, item.sha256) ? item : undefined;
   });
+  const cloudFileAvailable = cloudItem?.status === "full" && Boolean(cloudItem.fullPath);
+  const uploadingOriginal = cloudItem?.status === "thumb" && cloudItem.device.platform === "android";
   const [pinBusy, setPinBusy] = useState(false);
   // New Mac/Android uploads persist a tokenized thumbnail URL in Firestore.
   // The URL avoids a separate Storage metadata round trip.
@@ -729,7 +730,7 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
   // A URL can arrive before its pixels. Keep inline hints visible during an
   // upgrade, and keep the drag cover off a still-empty thumbnail.
   const loadingThumbnail = !failed && !ready && !preview && !src.startsWith("data:");
-  const showDragCover = !!cloudId && visible && staged && !loadingThumbnail && !failed;
+  const showDragCover = !!cloudId && visible && staged && !loadingThumbnail && !failed && !uploadingOriginal;
   const dragDisabled = isUploading || (!!cloudId && dragReadiness !== "ready");
   // Readiness is latched on press. A download completing under a held
   // pointer must never turn a disabled gesture into a native drag.
@@ -851,7 +852,6 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
   // Reuse a completed file immediately. For cold files, skip transient tiles
   // during a flick and give the pointer first choice of the two transfer slots.
   // Only the next older image can queue speculatively after a longer pause.
-  const cloudFileAvailable = Boolean(cloudOriginal);
   useEffect(() => {
     if (dragReleaseTimerRef.current) clearTimeout(dragReleaseTimerRef.current);
     if (!warmDrag) {
@@ -1301,7 +1301,8 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
       }`}
     >
       <button ref={dragButtonRef} data-rail-image type="button" aria-label="Open screenshot"
-          style={cloudId && visible && !loadingThumbnail && !staged && !failed ? { filter: "blur(4px)" } : undefined}
+          style={cloudId && visible && !loadingThumbnail && !staged && !failed && !uploadingOriginal
+            ? { filter: "blur(4px)" } : undefined}
           data-drag-disabled={dragDisabled || undefined}
           aria-busy={loadingThumbnail || (cloudId && dragReadiness === "loading") ? true : undefined}
           className={cn("relative block size-full overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-white",
@@ -1465,6 +1466,12 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
       )}
       </button>
 
+      {visible && uploadingOriginal && dragReadiness !== "failed" && (
+        <span role="status"
+          className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-neutral-950/85 px-2 py-1 text-xs text-white">
+          Syncing original
+        </span>
+      )}
       {cloudId && visible && dragReadiness === "failed" && (
         <button type="button" onClick={() => { void prepareDrag(false, true).catch(() => {}); }}
           title={cloudFileAvailable ? "Retry downloading the original" : "If the original is still missing, reopen SyncShot on the phone to resume upload"}

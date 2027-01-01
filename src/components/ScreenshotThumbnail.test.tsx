@@ -70,6 +70,32 @@ describe("ScreenshotThumbnail shelf", () => {
     await vi.dynamicImportSettled();
   });
 
+  it("shows the phone preview before the original arrives and enables drag after staging", async () => {
+    const item: ScreenshotDoc = {
+      id: "phone-shot", sha256: "fixture", createdAt: 1, device: {
+        uid: "fixture", deviceId: "phone", name: "Android", platform: "android",
+      },
+      width: 1440, height: 3088, bytes: 467086, mime: "image/jpeg",
+      status: "thumb", preview: "data:image/png;base64,iVBORw0KGgo=",
+      thumbPath: "phone/thumb.webp", fullPath: "phone/full.jpg",
+    };
+    prepareDragMock.mockClear();
+    useSyncStore.getState().setScreenshots([item], false);
+    const view = render(<ThumbnailItem path={cloudScreenshotPath(item.id, item.sha256)}
+      warmDrag readOnly={false} onEdit={vi.fn()} onRemove={vi.fn()} />);
+    const image = view.getByRole("button", { name: "Open screenshot" });
+    expect(view.getByAltText("Screenshot preview")).toHaveAttribute("src", item.preview);
+    expect(image).not.toHaveStyle({ filter: "blur(4px)" });
+    expect(view.getByText("Syncing original")).toHaveAttribute("role", "status");
+    expect(image).toHaveAttribute("data-drag-disabled", "true");
+    expect(prepareDragMock).not.toHaveBeenCalled();
+    act(() => useSyncStore.getState().setScreenshots([{ ...item, status: "full" }], false));
+    await waitFor(() => expect(image).not.toHaveAttribute("data-drag-disabled"));
+    expect(view.queryByText("Syncing original")).toBeNull();
+    view.unmount();
+    useSyncStore.getState().setScreenshots([], false);
+  });
+
   it("opens Preferences from the gear just before Add image", () => {
     const openPreferences = vi.fn();
     const view = render(<ScreenshotThumbnail {...columnProps} onOpenPreferences={openPreferences} />);

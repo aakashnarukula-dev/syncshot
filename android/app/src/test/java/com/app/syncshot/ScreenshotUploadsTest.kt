@@ -6,10 +6,81 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
 class ScreenshotUploadsTest {
+    @Test
+    fun inlinePreviewDoesNotWaitForEitherStorageUpload() = runBlocking {
+        val preview = CompletableDeferred<Unit>()
+        val storage = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val upload = async {
+            ScreenshotUploads().publishStages(
+                inlinePreview = true,
+                announcePreview = { preview.complete(Unit) },
+                uploadThumbnail = { storage.await() },
+                uploadOriginal = { storage.await() },
+                finish = { finished.complete(Unit) },
+            )
+        }
+        try {
+            withTimeout(1_000) { preview.await() }
+            assertFalse(finished.isCompleted)
+            storage.complete(Unit)
+            withTimeout(1_000) { upload.await() }
+            assertTrue(finished.isCompleted)
+        } finally {
+            upload.cancel()
+        }
+    }
+
+    @Test
+    fun previewWithoutInlinePixelsWaitsOnlyForThumbnailStorage() = runBlocking {
+        val thumbnail = CompletableDeferred<Unit>()
+        val original = CompletableDeferred<Unit>()
+        val preview = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val upload = async {
+            ScreenshotUploads().publishStages(
+                inlinePreview = false,
+                announcePreview = { preview.complete(Unit) },
+                uploadThumbnail = { thumbnail.await() },
+                uploadOriginal = { original.await() },
+                finish = { finished.complete(Unit) },
+            )
+        }
+        try {
+            kotlinx.coroutines.yield()
+            assertFalse(preview.isCompleted)
+            thumbnail.complete(Unit)
+            withTimeout(1_000) { preview.await() }
+            assertFalse(finished.isCompleted)
+            original.complete(Unit)
+            withTimeout(1_000) { upload.await() }
+            assertTrue(finished.isCompleted)
+        } finally {
+            upload.cancel()
+        }
+    }
+
+    @Test
+    fun failedOriginalLeavesPreviewForRetryAndNeverMarksItComplete() = runBlocking {
+        var preview = false
+        val attempt = runCatching {
+            ScreenshotUploads().publishStages(
+                inlinePreview = true,
+                announcePreview = { preview = true },
+                uploadThumbnail = {},
+                uploadOriginal = { error("Interrupted original") },
+                finish = { fail("A rejected upload must never mark a screenshot complete") },
+            )
+        }
+        assertTrue(preview)
+        assertEquals("Interrupted original", attempt.exceptionOrNull()?.message)
+    }
+
     @Test
     fun failedAttemptsAndProcessRestartsReuseOneLocalRow() = runBlocking {
         val localRows = mutableSetOf<String>()

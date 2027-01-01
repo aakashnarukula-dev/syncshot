@@ -1,5 +1,7 @@
 package com.app.syncshot.data
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,6 +28,31 @@ class ScreenshotUploads {
         if (existing?.complete != true) upload(id)
         id
     }
+    /** Announce a readable preview while the durable upload is still running.
+     * If a transfer fails, keep the same document for its queued retry. */
+    internal suspend fun publishStages(
+        inlinePreview: Boolean,
+        announcePreview: (suspend () -> Unit)?,
+        uploadThumbnail: suspend () -> Unit,
+        uploadOriginal: suspend () -> Unit,
+        finish: suspend () -> Unit,
+    ) = supervisorScope {
+        val thumbnail = async { uploadThumbnail() }
+        val original = async { uploadOriginal() }
+        try {
+            if (announcePreview != null) {
+                if (!inlinePreview) thumbnail.await()
+                announcePreview()
+            }
+            original.await()
+            thumbnail.await()
+            finish()
+        } finally {
+            original.cancel()
+            thumbnail.cancel()
+        }
+    }
+
     suspend fun <T> withImage(uid: String, sha: String, operation: suspend () -> T): T =
         locks[("$uid/$sha".hashCode() and Int.MAX_VALUE) % locks.size].withLock { operation() }
 }

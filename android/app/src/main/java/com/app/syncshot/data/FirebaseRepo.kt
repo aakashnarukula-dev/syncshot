@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.tasks.await
 import java.io.File
@@ -110,7 +109,7 @@ object FirebaseRepo {
         }
     }
 
-    /** Publish a screenshot only after both image objects are readable in Storage. */
+    /** Show a readable preview immediately for durable captures, then publish the original. */
     suspend fun publishScreenshot(
         ctx: Context, full: File, manual: Boolean = false, owner: String = requireUid(),
         recovery: ScreenshotDoc? = null,
@@ -136,9 +135,9 @@ object FirebaseRepo {
         }
         // Show the local original before access checks or Firestore round trips.
         // Never replace an already-synced row with an optimistic retry.
-        runCatching {
+        val retainedOriginal = runCatching {
             ImageFiles.cacheReceived(ctx, sha, type.mime) { full.copyTo(it, overwrite = true) }
-        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         screenshotUploads.withImage(uid, sha) {
             if (recovery == null && (manual || !prefs.isScreenshotDeleted(uid, sha))) {
                 dao.insertLocalPreview(ScreenshotEntity(
@@ -153,6 +152,7 @@ object FirebaseRepo {
         check(requireUid() == uid) { "Account changed during upload" }
 
         val screenshots = db.collection("users").document(uid).collection("screenshots")
+        val knownIds = mutableSetOf<String>()
         val id = screenshotUploads.publish(uid, sha, isDeleted = { !manual && prefs.isScreenshotDeleted(uid, sha) }, lookup = {
             if (manual) prefs.restoreScreenshot(uid, sha)
             val matches = if (recovery == null) {
@@ -165,36 +165,18 @@ object FirebaseRepo {
                 listOf(current)
             }
             matches.map {
+                knownIds += it.id
                 ScreenshotUploads.Existing(it.id, it.getString("status") == "full" && !it.getString("fullPath").isNullOrBlank())
             }
-        }, upload = { id -> coroutineScope {
+        }, upload = { id ->
             val docRef = screenshots.document(id)
             val thumbPath = "users/$uid/screenshots/$id/thumb.webp"
             val fullPath = "users/$uid/screenshots/$id/full.${type.ext}"
             val fullRef = storage.getReference(fullPath)
-
-            // Upload in parallel. A crash or cancellation here leaves the local
-            // image and durable retry intact, without publishing an unusable tile.
-            val fullUpload = async {
-                originalUploads.withPermit {
-                    val task = fullRef.putFile(Uri.fromFile(full), StorageMetadata.Builder().setContentType(type.mime).build())
-                    try {
-                        task.await()
-                    } finally {
-                        if (!task.isComplete) task.cancel()
-                    }
-                }
-            }
-
             val thumbRef = storage.getReference(thumbPath)
-            val thumbUpload = async {
-                val task = thumbRef.putBytes(thumb.bytes, StorageMetadata.Builder().setContentType("image/webp").build())
-                try { task.await() } finally { if (!task.isComplete) task.cancel() }
-            }
-            fullUpload.await()
-            thumbUpload.await()
-            check(requireUid() == uid) { "Account changed during upload" }
-
+            // Automatic captures already have a WorkManager fallback. Only
+            // announce early if the phone retained an original for recovery.
+            val announceEarly = !manual && recovery == null && retainedOriginal != null
             val metadata = mapOf(
                 "sha256" to sha,
                 "device" to deviceMap(ctx),
@@ -207,22 +189,56 @@ object FirebaseRepo {
                 "fullPath" to fullPath,
                 "status" to "full",
             )
-            val published = db.runTransaction { transaction ->
-                val current = transaction.get(docRef)
-                when {
-                    recovery != null && (current.getString("sha256") != sha ||
-                        current.getString("status") != "thumb") -> false
-                    !current.exists() -> {
-                        transaction.set(docRef, metadata + ("createdAt" to FieldValue.serverTimestamp()))
-                        true
-                    }
-                    current.getString("sha256") == sha && current.getString("status") != "full" -> {
-                        transaction.set(docRef, metadata + mapOf("thumbUrl" to null, "fullUrl" to null), SetOptions.merge())
-                        true
-                    }
-                    else -> false
+            val announce: (suspend () -> Unit)? = if (announceEarly && id !in knownIds) {
+                {
+                    check(requireUid() == uid) { "Account changed during upload" }
+                    db.runTransaction { transaction ->
+                        if (!transaction.get(docRef).exists()) {
+                            transaction.set(docRef, metadata + mapOf(
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "status" to "thumb",
+                            ))
+                        }
+                    }.await()
                 }
-            }.await()
+            } else null
+            var published = false
+            screenshotUploads.publishStages(
+                inlinePreview = preview != null,
+                announcePreview = announce,
+                uploadThumbnail = {
+                    val task = thumbRef.putBytes(thumb.bytes, StorageMetadata.Builder().setContentType("image/webp").build())
+                    try { task.await() } finally { if (!task.isComplete) task.cancel() }
+                },
+                uploadOriginal = {
+                    originalUploads.withPermit {
+                        val task = fullRef.putFile(Uri.fromFile(full), StorageMetadata.Builder().setContentType(type.mime).build())
+                        try { task.await() } finally { if (!task.isComplete) task.cancel() }
+                    }
+                },
+                finish = {
+                    check(requireUid() == uid) { "Account changed during upload" }
+                    published = db.runTransaction { transaction ->
+                        val current = transaction.get(docRef)
+                        when {
+                            !current.exists() -> {
+                                // A deletion after the preview commit must not
+                                // turn the completed upload into a new capture.
+                                if (announceEarly || id in knownIds) false
+                                else {
+                                    transaction.set(docRef, metadata + ("createdAt" to FieldValue.serverTimestamp()))
+                                    true
+                                }
+                            }
+                            current.getString("sha256") == sha && current.getString("status") != "full" -> {
+                                transaction.set(docRef, metadata + mapOf("thumbUrl" to null, "fullUrl" to null), SetOptions.merge())
+                                true
+                            }
+                            else -> false
+                        }
+                    }.await()
+                },
+            )
             if (published) {
                 // Paths work as soon as the transaction commits. A failed
                 // optional URL lookup cannot leave the original unpublished.
@@ -243,7 +259,7 @@ object FirebaseRepo {
                     // Storage paths remain authoritative.
                 }
             }
-        } }) ?: return
+        }) ?: return
         // Repair orphan optimistic rows from older retry attempts without
         // deleting any original image or cloud document.
         AppDb.get(ctx).screenshots().removeLocalDuplicates(uid, sha, id)
