@@ -1,7 +1,7 @@
 {
-  "versionCode": 34,
-  "versionName": "2.0.32",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.32-f80044e69d1aa84779e450d3f9c5c29863ceca5f2c1bd03b54620c427f5bf60e.apk?alt=media",
-  "sha256": "f80044e69d1aa84779e450d3f9c5c29863ceca5f2c1bd03b54620c427f5bf60e",
-  "notes": "Improves screenshot uploads and recovers interrupted sync."
+  "versionCode": 35,
+  "versionName": "2.0.33",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.33-71f17333d6abdcac4df6e70fc3ad628cbfad34f5a561881986ae7cfe573791da.apk?alt=media",
+  "sha256": "71f17333d6abdcac4df6e70fc3ad628cbfad34f5a561881986ae7cfe573791da",
+  "notes": "Shows new phone screenshots sooner while the original syncs in the background."
 }
