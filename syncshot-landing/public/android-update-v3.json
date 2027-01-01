@@ -1,7 +1,7 @@
 {
-  "versionCode": 39,
-  "versionName": "2.0.37",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.37-80553d9e063af18c557a6c644f912cfb16b30d1aa0c2ecb48ca02214dcd7feb4.apk?alt=media",
-  "sha256": "80553d9e063af18c557a6c644f912cfb16b30d1aa0c2ecb48ca02214dcd7feb4",
-  "notes": "Tap to test the Android installer. Open appears when the update finishes."
+  "versionCode": 40,
+  "versionName": "2.0.38",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.38-578c74a4df882d4c33a4eb9a1d569216f7834a144d4893911a2a63fcc6da3a24.apk?alt=media",
+  "sha256": "578c74a4df882d4c33a4eb9a1d569216f7834a144d4893911a2a63fcc6da3a24",
+  "notes": "Installer test. Tap to start the update."
 }
