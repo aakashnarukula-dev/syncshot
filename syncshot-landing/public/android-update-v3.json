@@ -1,7 +1,7 @@
 {
-  "versionCode": 38,
-  "versionName": "2.0.36",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.36-c4e9c01cf0cf9bd8924d69cc0774181a29af1fa9ba177db6df583f7ad605ac00.apk?alt=media",
-  "sha256": "c4e9c01cf0cf9bd8924d69cc0774181a29af1fa9ba177db6df583f7ad605ac00",
-  "notes": "Android now shows installation progress and Open in its installer."
+  "versionCode": 39,
+  "versionName": "2.0.37",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.37-80553d9e063af18c557a6c644f912cfb16b30d1aa0c2ecb48ca02214dcd7feb4.apk?alt=media",
+  "sha256": "80553d9e063af18c557a6c644f912cfb16b30d1aa0c2ecb48ca02214dcd7feb4",
+  "notes": "Tap to test the Android installer. Open appears when the update finishes."
 }
