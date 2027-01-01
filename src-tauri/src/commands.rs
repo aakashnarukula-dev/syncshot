@@ -2076,6 +2076,7 @@ pub async fn set_rail_frame(
     width: f64,
     height: f64,
     reveal: Option<bool>,
+    instant: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != "main" || ![width, height].iter().all(|n| n.is_finite() && *n > 0.0) {
         return Err("Invalid rail frame".into());
@@ -2088,6 +2089,7 @@ pub async fn set_rail_frame(
                 width: f64,
                 height: f64,
                 reveal: bool,
+                instant: bool,
             ) -> bool;
         }
 
@@ -2100,6 +2102,7 @@ pub async fn set_rail_frame(
                         width,
                         height,
                         reveal.unwrap_or(false),
+                        instant.unwrap_or(false),
                     )
                 };
                 let _ = tx.try_send(frame_applied);
@@ -2111,6 +2114,7 @@ pub async fn set_rail_frame(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = instant;
         window
             .set_size(tauri::LogicalSize::new(width, height))
             .map_err(|e| e.to_string())?;
@@ -2457,7 +2461,7 @@ pub async fn capture_screenshot(
             let reveal = tauri::async_runtime::block_on(async {
                 match restore_size {
                     Some([width, height]) => {
-                        set_rail_frame(window.clone(), width, height, Some(true)).await
+                        set_rail_frame(window.clone(), width, height, Some(true), None).await
                     }
                     None => window.show().map_err(|error| error.to_string()),
                 }

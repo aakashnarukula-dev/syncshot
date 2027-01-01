@@ -10,7 +10,7 @@
  * cloud thumbnail directly. Dragging stages a small window of originals on disk.
  */
 
-import { clearDragFiles } from "./dragFiles";
+import { clearDragFiles, dragFileSession, parkDragFile } from "./dragFiles";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   collection,
@@ -716,8 +716,56 @@ export function preloadScreenshotImages(
   for (const item of [...visible, ...buffer]) void primeCloudThumbnail(item).catch(() => {});
 }
 
+// A fresh Android preview can arrive several seconds before its publisher
+// updates the catalog. Check only the newest small, content-addressed original,
+// then let the existing verified recovery path publish it when Storage has it.
+let freshOriginalCheck: AbortController | undefined;
+
+export function accelerateIncomingPhoneOriginal(item: ScreenshotDoc): void {
+  const owner = useSyncStore.getState().uid;
+  if (!owner || item.device.uid !== owner || item.device.platform !== "android" ||
+      item.status !== "thumb" || !/^[a-f0-9]{64}$/.test(item.sha256) ||
+      item.id !== `sha256-${item.sha256}` ||
+      !item.fullPath?.startsWith(`users/${owner}/screenshots/${item.id}/full.`) ||
+      !Number.isSafeInteger(item.bytes) || item.bytes <= 0 || item.bytes > 6 * 1024 * 1024) return;
+  freshOriginalCheck?.abort();
+  const controller = new AbortController();
+  freshOriginalCheck = controller;
+  const path = cloudScreenshotPath(item.id, item.sha256);
+  const session = dragFileSession();
+
+  void (async () => {
+    for (const waitMs of [800, 1400, 2400, 3500, 4500]) {
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+      const current = findDocForCachePath(path);
+      if (controller.signal.aborted || owner !== useSyncStore.getState().uid ||
+          current?.status !== "thumb" || current.sha256 !== item.sha256 || current.fullPath !== item.fullPath) return;
+      try {
+        const source = await prepareScreenshotDragSource(path, {
+          signal: controller.signal,
+          onProgress: () => {},
+          recoverUpload: true,
+        });
+        try {
+          if (await originalForAction(path, controller.signal) && await parkDragFile(path, source, session)) return;
+        } catch { /* Catalog changed while the original was being confirmed. */ }
+        await releaseScreenshotDragSource(source);
+        return;
+      } catch (error) {
+        // Missing means the phone is still uploading. Auth, integrity and
+        // connection errors fall back to the normal live catalog delivery.
+        if (controller.signal.aborted || (error as { code?: string } | undefined)?.code !== "storage/object-not-found") return;
+      }
+    }
+  })().catch(() => {}).finally(() => {
+    if (freshOriginalCheck === controller) freshOriginalCheck = undefined;
+  });
+}
+
 /** Clear native full-image bytes at an auth boundary. */
 export function clearPreloadedScreenshotImages(): void {
+  freshOriginalCheck?.abort();
+  freshOriginalCheck = undefined;
   clearDragFiles();
   for (const [path, link] of recentDragCaptures) releaseRecentCapture(path, link);
   void invoke("clear_remote_image_cache").catch(() => {});

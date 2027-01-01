@@ -1,3 +1,4 @@
+import { recordPhoneScreenshotTiming } from "@/lib/sync/phoneScreenshotTiming";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
@@ -136,8 +137,8 @@ function LoadingFallback() {
 
 // AppKit places and centers the rail in the same coordinate space it uses
 // when the pointer moves displays or the Dock changes the usable bounds.
-function setRailFrame(width: number, height: number, reveal = false) {
-  return invoke<void>("set_rail_frame", { width, height, reveal });
+function setRailFrame(width: number, height: number, reveal = false, instant = false) {
+  return invoke<void>("set_rail_frame", { width, height, reveal, ...(instant && { instant }) });
 }
 
 function showCollapsedThumbnail() {
@@ -454,9 +455,9 @@ function MainApp() {
     return () => registerRenameCapturePath(null);
   }, [updateThumbs]);
 
-  const openThumbnailWindow = useCallback(async () => {
+  const openThumbnailWindow = useCallback(async (instant = false) => {
     setColumnViewBoth("screenshots");
-    await setRailFrame(THUMB_WIDTH, SHELF_HEIGHT, true);
+    await setRailFrame(THUMB_WIDTH, SHELF_HEIGHT, true, instant);
     setOpenSignal((n) => n + 1);
   }, [setColumnViewBoth]);
 
@@ -642,7 +643,7 @@ function MainApp() {
   // continues. When the full bytes land at the same path, the second callback
   // enables local copy/edit without waiting for the 2.5s folder poll.
   useEffect(() => {
-    registerIncomingScreenshotPreview((_item, cloudPath) => {
+    registerIncomingScreenshotPreview((item, cloudPath) => {
       if (!omitPendingPaths([cloudPath], pendingRemovalPathsRef.current, railIdentity).length) return;
       mergeThumbPages([cloudPath]);
 
@@ -652,19 +653,19 @@ function MainApp() {
       setRevealPath(cloudPath);
 
       void (async () => {
-        try {
-          const visible = await getCurrentWindow().isVisible();
-          if (!isCollapsedRef.current && visible) {
-            recordRailActivity();
-            return;
-          }
-        } catch {}
-
+        if (!isCollapsedRef.current) {
+          try {
+            if (await getCurrentWindow().isVisible()) {
+              recordRailActivity();
+              return;
+            }
+          } catch {}
+        }
         if (incomingRevealRef.current) return;
         if (modeRef.current !== "thumbnail" || isCapturingRef.current) return;
         isCollapsedRef.current = false;
         flushSync(() => setIsCollapsed(false));
-        const reveal = openThumbnailWindow()
+        const reveal = openThumbnailWindow(item.device.platform === "android")
           .finally(() => {
             if (incomingRevealRef.current === reveal) incomingRevealRef.current = null;
           });
@@ -681,7 +682,10 @@ function MainApp() {
       Promise.all([invoke<number | null>("clipboard_revision"), import("@/lib/sync/screenshots")])
         .then(([revision, { copyScreenshotToClipboard }]) => {
           if (revision === null || useSyncStore.getState().uid !== owner) return false;
-          return copyScreenshotToClipboard(path, revision);
+          return copyScreenshotToClipboard(path, revision).then(copied => {
+            if (useSyncStore.getState().uid === owner) recordPhoneScreenshotTiming(item, "original-loaded");
+            return copied;
+          });
         })
         .then((copied) => {
           if (copied && useSyncStore.getState().uid === owner) setAutoCopy({ path });

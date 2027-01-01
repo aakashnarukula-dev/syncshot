@@ -46,7 +46,7 @@ int main(void) {
         joinWidth = launcherJoinWidth(expected, leftArea);
         for (NSNumber *width in @[@40, @1024, @1024, @40, @680, @40]) {
             BOOL collapsed = width.intValue == 40;
-            assert(syncshot_place_rail(raw, width.doubleValue, collapsed ? 38 : 214, false));
+            assert(syncshot_place_rail(raw, width.doubleValue, collapsed ? 38 : 214, false, false));
             SyncShotLauncher *handle = mouse.handle;
             assert(handle.joinWidth == joinWidth);
             NSRect rect = [window convertRectToScreen:[handle convertRect:handle.iconBounds toView:nil]];

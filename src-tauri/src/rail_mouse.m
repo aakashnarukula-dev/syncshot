@@ -623,7 +623,7 @@ bool syncshot_rail_hover_blocks_close(void *rawView, double idleSeconds) {
         (mouse.lastHover > 0 && NSProcessInfo.processInfo.systemUptime - mouse.lastHover < idleSeconds);
 }
 
-bool syncshot_place_rail(void *rawView, double width, double height, bool reveal) {
+bool syncshot_place_rail(void *rawView, double width, double height, bool reveal, bool instant) {
     WKWebView *view = (__bridge WKWebView *)rawView;
     NSWindow *window = view.window;
     if (!window) return false;
@@ -633,7 +633,7 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     NSScreen *screen = railPlacementScreen(window.screen, railScreenAtPoint(NSEvent.mouseLocation), anchored);
     if (!screen) return false;
     BOOL closing = width <= 40;
-    BOOL animate = window.isVisible && view != window.contentView &&
+    BOOL animate = !instant && window.isVisible && view != window.contentView &&
                    !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     // Reveal requests for the small frame are immediate restores after a
     // capture or mode switch, not user-initiated closes.

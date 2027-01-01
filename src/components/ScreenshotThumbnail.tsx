@@ -13,6 +13,7 @@ import { cloudScreenshotId, cloudScreenshotPath, isCloudScreenshotPath, isImport
 import { computeWindowRange, shouldLoadMore, windowItemOffset, windowTotalWidth, type WindowRange } from "@/lib/railWindow";
 import { dragFileSession, hasDragFile, parkDragFile, takeDragFile } from "@/lib/sync/dragFiles";
 import { TaskGate, type GateHandle } from "@/lib/taskGate";
+import { recordPhoneScreenshotTiming } from "@/lib/sync/phoneScreenshotTiming";
 import type { ScreenshotDragSource } from "@/lib/sync/screenshots";
 import type { ColumnView } from "@/App";
 
@@ -437,6 +438,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, autoCopiedPath, reve
                 <ThumbnailItem
                   path={path}
                   autoCopied={path === autoCopiedPath}
+                  measureReveal={path === revealPath}
                   visible={visible}
                   warmDrag={visible || (revealed && index === layout.visibleEnd && isCloudScreenshotPath(path))}
                   onEdit={onEdit}
@@ -458,6 +460,7 @@ function VirtualThumbList({ paths: sourcePaths, revealPath, autoCopiedPath, reve
 interface ThumbnailItemProps {
   autoCopied?: boolean;
   warmDrag?: boolean;
+  measureReveal?: boolean;
   visible?: boolean;
   path: string;
   onEdit: (path: string) => void | Promise<void>;
@@ -628,7 +631,7 @@ function CopyButton({ kind, path, onCopyStart, autoCopied }: Pick<ThumbnailItemP
   );
 }
 
-export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, warmDrag = false, visible = true, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction, onCopyStart }: ThumbnailItemProps) {
+export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, warmDrag = false, visible = true, measureReveal = false, onEdit, onRemove, readOnly, onDragStateChange, onScreenshotAction, onCopyStart }: ThumbnailItemProps) {
   const isUploading = isImportScreenshotPath(path);
   const cloudId = cloudScreenshotId(path);
   const pinId = useSyncStore((state) => cloudId ?? state.localCaptureDocIds[path]);
@@ -684,6 +687,29 @@ export const ThumbnailItem = memo(function ThumbnailItem({ path, autoCopied, war
   // A static blur covers quick scrolls. Allocate the reveal surface only
   // after this tile actually enters the staging queue.
   const loadingCanvas = useRef<HTMLCanvasElement>(null);
+  const paintedReveal = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!measureReveal || !visible || !ready || cloudItem?.device.platform !== "android" ||
+        paintedReveal.current === path) return;
+    let frame: number;
+    let remainingFrames = 60;
+    const afterPaint = () => {
+      const image = dragImageRef.current;
+      const rect = image?.getBoundingClientRect();
+      if (image?.naturalWidth && rect?.width && rect.height && window.innerWidth >= 200 &&
+          rect.right > 0 && rect.left < window.innerWidth &&
+          rect.bottom > 0 && rect.top < window.innerHeight &&
+          document.visibilityState === "visible") {
+        paintedReveal.current = path;
+        recordPhoneScreenshotTiming(cloudItem, "preview-painted");
+      } else if (--remainingFrames > 0) {
+        frame = requestAnimationFrame(afterPaint);
+      }
+    };
+    // Read the decoded image's geometry after it has had a rendering frame.
+    frame = requestAnimationFrame(() => { frame = requestAnimationFrame(afterPaint); });
+    return () => cancelAnimationFrame(frame);
+  }, [cloudItem, measureReveal, path, ready, visible]);
   // Downsample the decoded thumbnail once. Scaling this tiny surface gives
   // a soft preview without decoding the original or animating a blur filter.
   const paintLoadingPreview = useCallback((image: HTMLImageElement | null) => {

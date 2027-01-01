@@ -42,6 +42,7 @@ vi.mock("firebase/firestore", () => ({
 }));
 
 import {
+  accelerateIncomingPhoneOriginal, clearPreloadedScreenshotImages,
   inlinePreview, preloadScreenshotImages,
   downloadScreenshotToDownloads,
   invalidateStorageDownloadUrl,
@@ -190,6 +191,48 @@ describe("screenshot drag source", () => {
       }
     },
   );
+
+  it("starts a fresh phone original as soon as Storage has it, before the phone publishes completion", async () => {
+    vi.useFakeTimers();
+    try {
+      const sha256 = "a".repeat(64);
+      const id = `sha256-${sha256}`;
+      const item = makeDoc({ id, sha256, status: "thumb", fullPath: `users/u1/screenshots/${id}/full.png` });
+      useSyncStore.setState({ uid: "u1" });
+      useSyncStore.getState().setScreenshots([item], false);
+      const url = "https://firebasestorage.googleapis.com/full.png?token=fresh";
+      getDownloadURL
+        .mockRejectedValueOnce(Object.assign(new Error("Still uploading"), { code: "storage/object-not-found" }))
+        .mockResolvedValue(url);
+      const staged = "/tmp/syncshot-cloud-original.png";
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === "read_image_bytes") return new ArrayBuffer(item.bytes);
+        if (command === "stat_file") return { size: item.bytes, mtimeMs: 1 };
+        if (command === "stage_drag_image") return staged;
+      });
+      hash.mockResolvedValue(sha256);
+      const update = vi.fn(() => useSyncStore.getState().setScreenshots([{ ...item, status: "full" }], false));
+      runTransaction.mockImplementation(async (_db, callback) => callback({
+        get: async () => ({ data: () => item }),
+        update,
+      }));
+
+      accelerateIncomingPhoneOriginal(item);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(getDownloadURL).toHaveBeenCalledOnce();
+      expect(invokeMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(getDownloadURL).toHaveBeenCalledTimes(2);
+      expect(invokeMock).toHaveBeenCalledWith("stage_drag_image", expect.objectContaining({
+        url: url + "&syncshotVersion=" + sha256,
+      }));
+      expect(update).toHaveBeenCalledWith(undefined, { status: "full", bytes: item.bytes });
+      expect(invokeMock).not.toHaveBeenCalledWith("delete_file", { path: staged });
+    } finally {
+      clearPreloadedScreenshotImages();
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps an existing own-device staging file after drag", async () => {
     const stagingPath = "/cache/shot_123.png";

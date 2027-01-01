@@ -26,6 +26,7 @@ import {
   cloudScreenshotPath,
 } from "./order";
 import {
+  accelerateIncomingPhoneOriginal,
   backfillScreenshotThumbUrls,
   clearPreloadedScreenshotImages,
   preloadScreenshotImages,
@@ -113,6 +114,7 @@ function markFreshIncoming(item: ScreenshotDoc): void {
     // A second WebKit <img> request here duplicated traffic at the exact moment
     // the fresh full image needed bandwidth for automatic clipboard delivery.
     incomingScreenshotPreview(item, cloudScreenshotPath(item.id, item.sha256));
+    accelerateIncomingPhoneOriginal(item);
   }
 }
 
@@ -129,9 +131,6 @@ function handleScreenshotCatalog(items: ScreenshotDoc[], hasMore: boolean): void
  * history or reopening the disk index must never resurface the shelf. */
 function handleRecentScreenshots(items: ScreenshotDoc[]): void {
   const uid = store().uid;
-  if (uid) backfillScreenshotThumbUrls(uid, items);
-  preloadScreenshotImages(items);
-
   const threshold = incomingBaselineReady && Number.isFinite(incomingHighWater)
     ? Math.min(incomingHighWater, listenerStartedAt) : listenerStartedAt;
   for (const item of items) {
@@ -149,6 +148,8 @@ function handleRecentScreenshots(items: ScreenshotDoc[]): void {
   while (knownIncomingIds.size > 128) knownIncomingIds.delete(knownIncomingIds.values().next().value!);
   while (freshIncomingIds.size > 128) freshIncomingIds.delete(freshIncomingIds.values().next().value!);
   incomingBaselineReady = true;
+  if (uid) backfillScreenshotThumbUrls(uid, items);
+  preloadScreenshotImages(items);
 }
 
 function handleClipboard(items: ClipboardDoc[], recentHash: string | null): void {
