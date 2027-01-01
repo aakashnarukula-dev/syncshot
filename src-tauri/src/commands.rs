@@ -2438,7 +2438,10 @@ pub async fn capture_screenshot(
             CaptureMode::Fullscreen => {
                 native_capture_fullscreen_blocking(&save_dir, &window, &mut preview)
             }
-            CaptureMode::Region | CaptureMode::Window => {
+            // The window picker captures the selected window's own pixels.
+            // Keep the notch visible while the user chooses a window.
+            CaptureMode::Window => native_capture_window(&save_dir),
+            CaptureMode::Region => {
                 capture_window_number(&window, true).and_then(|number| {
                     // orderOut returns before WindowServer necessarily removed
                     // the notch. Keep errors on the common restore path too.
@@ -2446,15 +2449,12 @@ pub async fn capture_screenshot(
                     wait_for_window_to_hide(number)?;
                     #[cfg(not(target_os = "macos"))]
                     let _ = number;
-                    match mode {
-                        CaptureMode::Region => native_capture_blocking(&save_dir, &["-i"]),
-                        _ => native_capture_window(&save_dir),
-                    }
+                    native_capture_blocking(&save_dir, &["-i"])
                 })
             }
         };
 
-        // Only the picker and CLI fallback hide the window. Wake WebKit at
+        // Region selection and the fullscreen CLI fallback hide the window. Wake WebKit at
         // its prior size in those cases. React expands once the new tile is
         // mounted. Never reopen a preview the user closed while PNG encoded.
         if !window.is_visible().unwrap_or(false) {
