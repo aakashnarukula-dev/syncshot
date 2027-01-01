@@ -1,7 +1,7 @@
 {
-  "versionCode": 37,
-  "versionName": "2.0.35",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.35-a1a0f7068150dc02f9fcae359004b5cf2aa4c164ad543cd39249bfb66c954a56.apk?alt=media",
-  "sha256": "a1a0f7068150dc02f9fcae359004b5cf2aa4c164ad543cd39249bfb66c954a56",
-  "notes": "Reduces delays before phone screenshots appear on Mac."
+  "versionCode": 38,
+  "versionName": "2.0.36",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.36-c4e9c01cf0cf9bd8924d69cc0774181a29af1fa9ba177db6df583f7ad605ac00.apk?alt=media",
+  "sha256": "c4e9c01cf0cf9bd8924d69cc0774181a29af1fa9ba177db6df583f7ad605ac00",
+  "notes": "Android now shows installation progress and Open in its installer."
 }
