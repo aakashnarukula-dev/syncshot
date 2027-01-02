@@ -831,7 +831,10 @@ export async function copyScreenshotToClipboard(path: string, expectedRevision?:
   if (item?.fullPath) {
     const url = await resolveScreenshotFullImageUrl(item);
     if (!url) throw new Error("Screenshot is still uploading");
-    return invoke<boolean>("copy_remote_image_to_clipboard", { url, expectedRevision });
+    return invoke<boolean>("copy_remote_image_to_clipboard", {
+      url, expectedRevision,
+      ...(expectedRevision !== undefined && { syncOwner: item.device.uid, syncHash: item.sha256 }),
+    });
   }
   if (isCloudScreenshotPath(path)) {
     throw new Error("Screenshot is still uploading");

@@ -38,6 +38,7 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.supervisorScope
 import com.google.firebase.auth.FirebaseAuth
 
 /** One foreground service does both directions:
@@ -56,6 +57,7 @@ class SyncService : Service() {
     private val authListener = FirebaseAuth.AuthStateListener { auth ->
         if (auth.currentUser?.uid != serviceOwner) stopSelf()
     }
+    private val localTransfer by lazy { LocalScreenshotTransfer(applicationContext) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,6 +97,7 @@ class SyncService : Service() {
                 }
             }
             if (!accessGranted || !isActive || FirebaseRepo.uid != serviceOwner) { stopSelf(); return@launch }
+            serviceOwner?.let(localTransfer::start)
             launch {
                 for (change in mediaChanges) {
                     try {
@@ -362,7 +365,12 @@ class SyncService : Service() {
             try {
                 val image = ImageFiles.stageUpload(this@SyncService, uri)
                 try {
-                    FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner, retryStalledOriginal = true)
+                    supervisorScope {
+                        FirebaseRepo.publishScreenshot(
+                            this@SyncService, image, owner = owner, retryStalledOriginal = true,
+                            onOriginalReady = { launch { localTransfer.send(owner, uri, image) } },
+                        )
+                    }
                 } finally {
                     image.delete()
                 }
@@ -384,6 +392,7 @@ class SyncService : Service() {
 
     override fun onDestroy() {
         activeService.compareAndSet(this, null)
+        localTransfer.stop()
         FirebaseAuth.getInstance().removeAuthStateListener(authListener)
         scope.cancel()
         synchronized(this) {

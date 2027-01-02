@@ -30,8 +30,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 34
-        versionCode = 41
-        versionName = "2.0.39"
+        versionCode = 42
+        versionName = "2.0.40"
 
         if (!hasGoogleServicesConfig) {
             // Firebase client configuration is public (authorization is
@@ -111,6 +111,7 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.coil.compose)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.firestore)

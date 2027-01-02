@@ -12,6 +12,7 @@
  * any window can render the live state.
  */
 
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   incomingScreenshotPreview,
@@ -21,7 +22,7 @@ import {
 } from "@/stores/syncStore";
 import { logout, watchAuth } from "./firebase";
 import { loadSyncPrefs, saveDeviceId, saveDeviceName, savePaused } from "./persistence";
-import { registerDevice, touchDevice, watchDeviceRevocation } from "./devices";
+import { advertiseLocalReceiver, registerDevice, touchDevice, watchDeviceRevocation, type LocalReceiverEndpoint } from "./devices";
 import {
   cloudScreenshotPath,
 } from "./order";
@@ -91,6 +92,18 @@ const knownIncomingIds = new Set<string>();
 let listenerStartedAt = 0;
 let lastPresenceTouchAt = 0;
 let presenceTimer: ReturnType<typeof setInterval> | null = null;
+let receiverQueue = Promise.resolve();
+let receiverGeneration = 0;
+
+function configureReceiver(receiver: DeviceRef | null): void {
+  const generation = ++receiverGeneration;
+  receiverQueue = receiverQueue.then(async () => {
+    if (receiver && (generation !== receiverGeneration || listeningUid !== receiver.uid)) return;
+    const endpoint = await invoke<LocalReceiverEndpoint | null>("configure_local_receiver", { owner: receiver?.uid ?? null });
+    if (!receiver || generation !== receiverGeneration || listeningUid !== receiver.uid) return;
+    void advertiseLocalReceiver(receiver, endpoint).catch(console.error);
+  }).catch(console.error);
+}
 
 function store() {
   return useSyncStore.getState();
@@ -105,6 +118,7 @@ function touchCurrentDevice(force = false): void {
   void touchDevice(current).catch((err) =>
     console.error("device presence update failed:", err),
   );
+  if (listeningUid === current.uid) configureReceiver(current);
 }
 
 function markFreshIncoming(item: ScreenshotDoc): void {
@@ -163,6 +177,7 @@ function handleClipboard(items: ClipboardDoc[], recentHash: string | null): void
 
 function stopListeners(): void {
   listeningUid = null;
+  configureReceiver(null);
   clearPreloadedScreenshotImages();
   unsubDeviceRevocation?.();
   unsubDeviceRevocation = null;

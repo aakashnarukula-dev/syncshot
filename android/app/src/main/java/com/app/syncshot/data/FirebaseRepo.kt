@@ -148,6 +148,7 @@ object FirebaseRepo {
     suspend fun publishScreenshot(
         ctx: Context, full: File, manual: Boolean = false, owner: String = requireUid(),
         recovery: ScreenshotDoc? = null, retryStalledOriginal: Boolean = false,
+        onOriginalReady: (() -> Unit)? = null,
     ) {
         val uid = requireUid()
         check(uid == owner) { "Account changed during upload" }
@@ -164,6 +165,7 @@ object FirebaseRepo {
         val thumb = kotlinx.coroutines.withContext(Dispatchers.Default) { Thumbs.make(full) }
             ?: throw IncompleteScreenshotException()
         check(requireUid() == uid) { "Account changed during upload" }
+        onOriginalReady?.invoke()
         val dao = AppDb.get(ctx).screenshots()
         val preview = thumb.bytes.takeIf { it.size <= 16_384 }?.let {
             "data:image/webp;base64," + android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)

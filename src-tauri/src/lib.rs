@@ -11,6 +11,15 @@ mod commands;
 mod image;
 mod license;
 #[cfg(target_os = "macos")]
+mod local_transfer;
+#[cfg(target_os = "macos")]
+use local_transfer::configure_local_receiver;
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn configure_local_receiver() -> Option<()> {
+    None
+}
+#[cfg(target_os = "macos")]
 mod staged_drag;
 #[cfg(target_os = "macos")]
 mod rail_interaction;
@@ -253,6 +262,8 @@ pub fn run() {
                 signed_in: false.into(),
                 window_visible: true.into(),
             });
+            #[cfg(target_os = "macos")]
+            app.manage(local_transfer::LocalReceiver::default());
 
             // Release only: dev keeps the Vite devUrl (already http://localhost:1420).
             #[cfg(not(debug_assertions))]
@@ -432,6 +443,7 @@ pub fn run() {
             copy_png_bytes_to_clipboard,
             copy_remote_image_to_clipboard,
             commands::clipboard_revision,
+            configure_local_receiver,
             clear_remote_image_cache,
             delete_file,
             commands::open_preferences_window,

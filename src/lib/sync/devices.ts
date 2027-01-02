@@ -42,6 +42,14 @@ export async function touchDevice(device: DeviceRef): Promise<void> {
   );
 }
 
+export type LocalReceiverEndpoint = { host: string; port: number; certificate: string; token: string };
+
+export async function advertiseLocalReceiver(device: DeviceRef, endpoint: LocalReceiverEndpoint | null): Promise<void> {
+  await setDoc(deviceRef(device), {
+    localReceiver: endpoint && { ...endpoint, advertisedAt: serverTimestamp() },
+  }, { merge: true });
+}
+
 /** Watch this device's profile document for a remote sign-out request. */
 export function watchDeviceRevocation(
   device: DeviceRef,

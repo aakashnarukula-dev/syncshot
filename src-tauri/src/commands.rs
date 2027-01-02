@@ -635,18 +635,34 @@ pub fn clear_remote_image_cache() {
 /// file is created, so cross-device auto-copy stays cloud-only.
 #[tauri::command]
 pub async fn copy_remote_image_to_clipboard(
+    window: tauri::WebviewWindow,
     url: String,
     expected_revision: Option<i64>,
+    sync_owner: Option<String>,
+    sync_hash: Option<String>,
 ) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    let direct_copy = {
+        use tauri::Manager;
+        let receiver = window.state::<crate::local_transfer::LocalReceiver>();
+        sync_owner.and_then(|owner| receiver.delivery_session(&owner)).zip(sync_hash)
+    };
+    #[cfg(target_os = "macos")]
+    if direct_copy.as_ref().is_some_and(|(session, hash)| session.already_handled(hash)) {
+        return Ok(false);
+    }
     let bytes = fetch_synced_image_bytes(&url).await?;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         {
+            if let Some((session, hash)) = direct_copy {
+                return session.copy(&hash, &bytes, expected_revision);
+            }
             crate::clipboard::write_image_to_clipboard(&bytes, expected_revision)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = expected_revision;
+            let _ = (window, expected_revision, sync_owner, sync_hash);
             copy_image_bytes_to_clipboard(&bytes).map(|_| true)
         }
     })
