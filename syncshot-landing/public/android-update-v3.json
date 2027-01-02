@@ -1,7 +1,7 @@
 {
-  "versionCode": 41,
-  "versionName": "2.0.39",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.39-21f130eed00512809bf1600267d6d88d77f12bfb8507933a4d60e0377df2dd62.apk?alt=media",
-  "sha256": "21f130eed00512809bf1600267d6d88d77f12bfb8507933a4d60e0377df2dd62",
-  "notes": "Retries stalled screenshot uploads while preserving durable background sync."
+  "versionCode": 42,
+  "versionName": "2.0.40",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.40-d6e9860bc6090c3cff070a64bdd51abeea677ccce3d7fa61e6dc298c0b4b2ac9.apk?alt=media",
+  "sha256": "d6e9860bc6090c3cff070a64bdd51abeea677ccce3d7fa61e6dc298c0b4b2ac9",
+  "notes": "Sends fresh screenshots directly to your Mac on the same network while the full original continues syncing to your library."
 }
