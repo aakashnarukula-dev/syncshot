@@ -51,6 +51,7 @@ import { makeInlineThumb, makeThumb } from "./thumbs";
 import { createDownloadUrlCache } from "./downloadUrlCache";
 import { cacheThumbBlob, cacheThumbDataUrl, getCachedThumbUrl, requestRemoteThumbUrl, thumbnailSession } from "@/lib/thumbCache";
 import { RAIL_THUMB_BUFFER } from "@/lib/railWindow";
+import { TaskGate } from "@/lib/taskGate";
 import {
   imageSizeError,
   type DeviceRef,
@@ -716,56 +717,78 @@ export function preloadScreenshotImages(
   for (const item of [...visible, ...buffer]) void primeCloudThumbnail(item).catch(() => {});
 }
 
-// A fresh Android preview can arrive several seconds before its publisher
-// updates the catalog. Check only the newest small, content-addressed original,
-// then let the existing verified recovery path publish it when Storage has it.
-let freshOriginalCheck: AbortController | undefined;
+// A phone can commit the Storage object without updating its catalog row.
+// Reconcile a small live window, including the first snapshot after restart.
+const phoneOriginalChecks = new Map<string, AbortController>();
+const phoneOriginalGate = new TaskGate(1);
+const recentOriginalRetry = [800, 1400, 2400, 3500, 4500, 7000, 10_000, 15_000, 20_000, 30_000, 30_000, 30_000];
 
-export function accelerateIncomingPhoneOriginal(item: ScreenshotDoc): void {
+export function recoverPendingPhoneOriginals(items: ScreenshotDoc[]): void {
   const owner = useSyncStore.getState().uid;
-  if (!owner || item.device.uid !== owner || item.device.platform !== "android" ||
-      item.status !== "thumb" || !/^[a-f0-9]{64}$/.test(item.sha256) ||
-      item.id !== `sha256-${item.sha256}` ||
-      !item.fullPath?.startsWith(`users/${owner}/screenshots/${item.id}/full.`) ||
-      !Number.isSafeInteger(item.bytes) || item.bytes <= 0 || item.bytes > 6 * 1024 * 1024) return;
-  freshOriginalCheck?.abort();
+  if (!owner) return;
+  const recent = new Map(items.map(item => [cloudScreenshotPath(item.id, item.sha256), item]));
+  const candidates = items.slice(0, 8).filter(item => item.device.uid === owner &&
+    item.device.platform === "android" && item.status === "thumb" &&
+    /^[a-f0-9]{64}$/.test(item.sha256) && item.id === ("sha256-" + item.sha256) &&
+    item.fullPath?.startsWith("users/" + owner + "/screenshots/" + item.id + "/full.") &&
+    Number.isSafeInteger(item.bytes) && item.bytes > 0 && item.bytes <= 6 * 1024 * 1024,
+  ).slice(0, 3);
+  const wanted = new Set(candidates.map(item => cloudScreenshotPath(item.id, item.sha256)));
+  for (const [path, controller] of phoneOriginalChecks) {
+    if (wanted.has(path)) continue;
+    // A completed row can arrive during our own repair. Let that job finish
+    // parking its verified file for the clipboard and first drag.
+    if (recent.get(path)?.status !== "full") controller.abort();
+    phoneOriginalChecks.delete(path);
+  }
+  for (const item of candidates) {
+    const path = cloudScreenshotPath(item.id, item.sha256);
+    if (!phoneOriginalChecks.has(path)) checkPhoneOriginal(item, owner, path);
+  }
+}
+
+function checkPhoneOriginal(item: ScreenshotDoc, owner: string, path: string): void {
   const controller = new AbortController();
-  freshOriginalCheck = controller;
-  const path = cloudScreenshotPath(item.id, item.sha256);
+  const { signal } = controller;
+  phoneOriginalChecks.set(path, controller);
   const session = dragFileSession();
+  const delays = item.createdAt !== null && Date.now() - item.createdAt > 180_000
+    ? [0] : recentOriginalRetry;
 
   void (async () => {
-    for (const waitMs of [800, 1400, 2400, 3500, 4500]) {
-      await new Promise(resolve => setTimeout(resolve, waitMs));
-      const current = findDocForCachePath(path);
-      if (controller.signal.aborted || owner !== useSyncStore.getState().uid ||
-          current?.status !== "thumb" || current.sha256 !== item.sha256 || current.fullPath !== item.fullPath) return;
+    for (const waitMs of delays) {
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, waitMs);
+        signal.addEventListener("abort", done, { once: true });
+      });
       try {
-        const source = await prepareScreenshotDragSource(path, {
-          signal: controller.signal,
-          onProgress: () => {},
-          recoverUpload: true,
-        });
-        try {
-          if (await waitForScreenshotOriginal(path, controller.signal) && await parkDragFile(path, source, session)) return;
-        } catch { /* Catalog changed while the original was being confirmed. */ }
-        await releaseScreenshotDragSource(source);
+        await phoneOriginalGate.schedule(async () => {
+          const current = findDocForCachePath(path);
+          if (signal.aborted || owner !== useSyncStore.getState().uid ||
+              current?.status !== "thumb" || current.sha256 !== item.sha256 || current.fullPath !== item.fullPath) return;
+          const source = await prepareScreenshotDragSource(path, { signal, onProgress: () => {}, recoverUpload: true });
+          try {
+            if (await waitForScreenshotOriginal(path, signal) && await parkDragFile(path, source, session)) return;
+          } catch { /* Catalog or account changed during recovery. */ }
+          await releaseScreenshotDragSource(source);
+        }).promise;
         return;
       } catch (error) {
-        // Missing means the phone is still uploading. Auth, integrity and
-        // connection errors fall back to the normal live catalog delivery.
-        if (controller.signal.aborted || (error as { code?: string } | undefined)?.code !== "storage/object-not-found") return;
+        if (signal.aborted || (error as { code?: string } | undefined)?.code !== "storage/object-not-found") return;
       }
     }
-  })().catch(() => {}).finally(() => {
-    if (freshOriginalCheck === controller) freshOriginalCheck = undefined;
-  });
+  })().catch(() => {});
 }
 
 /** Clear native full-image bytes at an auth boundary. */
 export function clearPreloadedScreenshotImages(): void {
-  freshOriginalCheck?.abort();
-  freshOriginalCheck = undefined;
+  for (const controller of phoneOriginalChecks.values()) controller.abort();
+  phoneOriginalChecks.clear();
   clearDragFiles();
   for (const [path, link] of recentDragCaptures) releaseRecentCapture(path, link);
   void invoke("clear_remote_image_cache").catch(() => {});

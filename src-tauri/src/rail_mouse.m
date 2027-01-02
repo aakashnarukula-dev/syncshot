@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import "rail_genie.h"
@@ -158,8 +159,11 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 @property BOOL sharedNotch;
 @property(strong) NSMutableDictionary<NSNumber *, NSPanel *> *otherLaunchers;
 @property BOOL launchersVisible;
+@property(strong) NSPanel *copiedBanner;
+@property NSUInteger copiedBannerGeneration;
 - (void)syncLaunchers;
 - (void)hideLaunchers;
+- (void)showCopyNotice;
 @property(strong) id token;
 @property(strong) NSTimer *followTimer;
 @property(strong) NSTrackingArea *cursorArea;
@@ -246,6 +250,104 @@ static BOOL headingToRow(NSPoint origin, NSPoint pointer, NSRect icon, NSRect fr
 - (void)hideLaunchers {
     for (NSPanel *panel in self.otherLaunchers.allValues) [panel orderOut:nil];
     self.launchersVisible = NO;
+    self.copiedBannerGeneration++;
+    [self.copiedBanner orderOut:nil];
+}
+
+static void moveCopyNotice(CALayer *layer, CGFloat destination, BOOL animate) {
+    CALayer *visible = layer.presentationLayer ?: layer;
+    CABasicAnimation *motion = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+    motion.fromValue = [visible valueForKeyPath:@"transform.translation.y"];
+    motion.toValue = @(destination);
+    motion.duration = 0.16;
+    motion.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [layer setValue:@(destination) forKeyPath:@"transform.translation.y"];
+    [CATransaction commit];
+    if (animate) [layer addAnimation:motion forKey:@"copiedBannerSlide"];
+    else [layer removeAnimationForKey:@"copiedBannerSlide"];
+}
+
+- (void)showCopyNotice {
+    NSWindow *rail = self.view.window;
+    if (!rail.isVisible || !self.handle) return;
+    NSScreen *screen = railPlacementScreen(rail.screen, railScreenAtPoint(NSEvent.mouseLocation), self.preferredWidth > 40);
+    if (!screen) return;
+    const CGFloat width = 150, height = 28;
+    NSRect launcher = launcherFrame(screen.frame, screen.visibleFrame, notchLeftArea(screen), self.sharedNotch);
+    NSRect frame = NSMakeRect(floor(NSMidX(screen.frame) - width / 2), NSMinY(launcher) - height, width, height);
+    if (!self.copiedBanner) {
+        NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        panel.opaque = NO;
+        panel.backgroundColor = NSColor.clearColor;
+        panel.hasShadow = NO;
+        panel.ignoresMouseEvents = YES;
+        panel.level = NSStatusWindowLevel + 3;
+        panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+        NSView *clip = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+        clip.wantsLayer = YES;
+        clip.layer.masksToBounds = YES;
+        NSView *card = [[NSView alloc] initWithFrame:clip.bounds];
+        card.wantsLayer = YES;
+        card.layer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.98].CGColor;
+        card.layer.cornerRadius = 11;
+        card.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+
+        NSTextField *label = [NSTextField labelWithString:@"Image copied"];
+        label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        label.textColor = NSColor.whiteColor;
+        NSView *symbol;
+        if (@available(macOS 11.0, *)) {
+            NSImage *check = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil];
+            NSImageView *icon = [NSImageView imageViewWithImage:check];
+            icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightSemibold];
+            icon.contentTintColor = NSColor.systemGreenColor;
+            symbol = icon;
+        } else {
+            NSTextField *check = [NSTextField labelWithString:@"✓"];
+            check.font = label.font;
+            check.textColor = NSColor.greenColor;
+            symbol = check;
+        }
+        [symbol setAccessibilityElement:NO];
+        NSStackView *line = [NSStackView stackViewWithViews:@[symbol, label]];
+        line.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+        line.alignment = NSLayoutAttributeCenterY;
+        line.spacing = 6;
+        line.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:line];
+        [NSLayoutConstraint activateConstraints:@[
+            [line.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+            [line.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        ]];
+        [clip addSubview:card];
+        panel.contentView = clip;
+        self.copiedBanner = panel;
+    }
+    NSPanel *panel = self.copiedBanner;
+    CALayer *card = panel.contentView.subviews.firstObject.layer;
+    BOOL animate = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    if (!panel.isVisible || !NSEqualRects(panel.frame, frame)) moveCopyNotice(card, height, NO);
+    [panel setFrame:frame display:YES];
+    [panel orderFrontRegardless];
+    moveCopyNotice(card, 0, animate);
+    NSAccessibilityPostNotificationWithUserInfo(rail, NSAccessibilityAnnouncementRequestedNotification, @{
+        NSAccessibilityAnnouncementKey: @"Image copied",
+        NSAccessibilityPriorityKey: @(NSAccessibilityPriorityLow),
+    });
+    NSUInteger generation = ++self.copiedBannerGeneration;
+    __weak SyncShotRailMouse *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (weakSelf.copiedBannerGeneration != generation) return;
+        moveCopyNotice(card, height, animate);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (animate ? 160 : 0) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (weakSelf.copiedBannerGeneration == generation) [weakSelf.copiedBanner orderOut:nil];
+        });
+    });
 }
 - (void)syncLaunchers {
     NSWindow *window = self.view.window;
@@ -663,6 +765,11 @@ bool syncshot_place_rail(void *rawView, double width, double height, bool reveal
     }
     [mouse refreshCursor];
     return true;
+}
+
+void syncshot_show_image_copied(void *rawView) {
+    SyncShotRailMouse *mouse = objc_getAssociatedObject((__bridge WKWebView *)rawView, &key);
+    [mouse showCopyNotice];
 }
 
 // Read the ID before an optional orderOut so it can be excluded by the capture worker.

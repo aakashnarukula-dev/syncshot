@@ -16,9 +16,12 @@ import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
 import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.StorageReference
+import com.google.firebase.storage.OnProgressListener
+import com.google.firebase.storage.UploadTask
 import com.google.firebase.storage.storage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +43,8 @@ object FirebaseRepo {
     private val screenshotUploads = ScreenshotUploads()
     private val originalUploads = Semaphore(2)
     private val originalDownloads = Semaphore(2)
+    private const val ORIGINAL_UPLOAD_IDLE_MS = 20_000L
+    private const val SMALL_ORIGINAL_UPLOAD_IDLE_MS = 10_000L
 
     private val auth get() = Firebase.auth
     private val db get() = Firebase.firestore
@@ -109,10 +114,40 @@ object FirebaseRepo {
         }
     }
 
+    private suspend fun uploadOriginal(ref: StorageReference, file: File, mime: String, retryStalled: Boolean) {
+        val metadata = StorageMetadata.Builder().setContentType(mime).build()
+        // Let a slow connection keep working while it sends bytes. A dead
+        // foreground request gets one fresh session. Durable background work
+        // keeps Firebase's normal retry window for very slow connections.
+        repeat(if (retryStalled) 2 else 1) { attempt ->
+            val task = ref.putFile(Uri.fromFile(file), metadata)
+            try {
+                if (!retryStalled) {
+                    task.await()
+                    return
+                }
+                val idleMillis = if (attempt == 0 && file.length() <= 1_048_576) SMALL_ORIGINAL_UPLOAD_IDLE_MS
+                    else ORIGINAL_UPLOAD_IDLE_MS
+                val progress = Channel<Long>(Channel.CONFLATED)
+                val listener = OnProgressListener<UploadTask.TaskSnapshot> { progress.trySend(it.bytesTransferred) }
+                task.addOnProgressListener(listener)
+                try {
+                    if (awaitOriginalProgress(progress, idleMillis) { task.await() } || task.isSuccessful) return
+                } finally {
+                    task.removeOnProgressListener(listener)
+                    progress.close()
+                }
+            } finally {
+                if (!task.isComplete) task.cancel()
+            }
+        }
+        throw IllegalStateException("Original upload stopped making progress")
+    }
+
     /** Show a readable preview immediately for durable captures, then publish the original. */
     suspend fun publishScreenshot(
         ctx: Context, full: File, manual: Boolean = false, owner: String = requireUid(),
-        recovery: ScreenshotDoc? = null,
+        recovery: ScreenshotDoc? = null, retryStalledOriginal: Boolean = false,
     ) {
         val uid = requireUid()
         check(uid == owner) { "Account changed during upload" }
@@ -215,8 +250,7 @@ object FirebaseRepo {
                 },
                 uploadOriginal = {
                     originalUploads.withPermit {
-                        val task = fullRef.putFile(Uri.fromFile(full), StorageMetadata.Builder().setContentType(type.mime).build())
-                        try { task.await() } finally { if (!task.isComplete) task.cancel() }
+                        uploadOriginal(fullRef, full, type.mime, retryStalledOriginal)
                     }
                 },
                 finish = {

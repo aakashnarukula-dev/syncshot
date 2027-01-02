@@ -362,7 +362,7 @@ class SyncService : Service() {
             try {
                 val image = ImageFiles.stageUpload(this@SyncService, uri)
                 try {
-                    FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner)
+                    FirebaseRepo.publishScreenshot(this@SyncService, image, owner = owner, retryStalledOriginal = true)
                 } finally {
                     image.delete()
                 }

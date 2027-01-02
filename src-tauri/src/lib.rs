@@ -467,6 +467,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             staged_drag::staged_drag_press,
             commands::set_rail_frame,
+            commands::show_image_copied,
             commands::drag_diagnostic,
             commands::primary_mouse_button_down,
             commands::rail_hover_blocks_close,

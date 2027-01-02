@@ -42,7 +42,7 @@ vi.mock("firebase/firestore", () => ({
 }));
 
 import {
-  accelerateIncomingPhoneOriginal, clearPreloadedScreenshotImages,
+  recoverPendingPhoneOriginals, clearPreloadedScreenshotImages,
   inlinePreview, preloadScreenshotImages,
   downloadScreenshotToDownloads,
   invalidateStorageDownloadUrl,
@@ -213,18 +213,20 @@ describe("screenshot drag source", () => {
     },
   );
 
-  it("starts a fresh phone original as soon as Storage has it, before the phone publishes completion", async () => {
+  it.each([0, 240_000])("repairs a phone original while its catalog row is pending (preview age %d ms)", async (age) => {
     vi.useFakeTimers();
     try {
       const sha256 = "a".repeat(64);
       const id = `sha256-${sha256}`;
-      const item = makeDoc({ id, sha256, status: "thumb", fullPath: `users/u1/screenshots/${id}/full.png` });
+      const item = makeDoc({ id, sha256, createdAt: Date.now() - age, status: "thumb", fullPath: `users/u1/screenshots/${id}/full.png` });
       useSyncStore.setState({ uid: "u1" });
       useSyncStore.getState().setScreenshots([item], false);
       const url = "https://firebasestorage.googleapis.com/full.png?token=fresh";
-      getDownloadURL
-        .mockRejectedValueOnce(Object.assign(new Error("Still uploading"), { code: "storage/object-not-found" }))
-        .mockResolvedValue(url);
+      const storedAt = Date.now() + (age ? 0 : 63_000);
+      getDownloadURL.mockImplementation(async () => {
+        if (Date.now() >= storedAt) return url;
+        throw Object.assign(new Error("Still uploading"), { code: "storage/object-not-found" });
+      });
       const staged = "/tmp/syncshot-cloud-original.png";
       invokeMock.mockImplementation(async (command: string) => {
         if (command === "read_image_bytes") return new ArrayBuffer(item.bytes);
@@ -238,12 +240,13 @@ describe("screenshot drag source", () => {
         update,
       }));
 
-      accelerateIncomingPhoneOriginal(item);
-      await vi.advanceTimersByTimeAsync(800);
-      expect(getDownloadURL).toHaveBeenCalledOnce();
-      expect(invokeMock).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1400);
-      expect(getDownloadURL).toHaveBeenCalledTimes(2);
+      recoverPendingPhoneOriginals([item]);
+      if (!age) {
+        await vi.advanceTimersByTimeAsync(63_000);
+        expect(invokeMock).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(age ? 0 : 1600);
+      expect(getDownloadURL).toHaveBeenCalledTimes(age ? 1 : 9);
       expect(invokeMock).toHaveBeenCalledWith("stage_drag_image", expect.objectContaining({
         url: url + "&syncshotVersion=" + sha256,
       }));

@@ -96,9 +96,12 @@ it("leaves the row available for retry if opening the preview fails", async () =
 it("upgrades a capture opened while its PNG is still being written", async () => {
   const previewUrl = "data:image/jpeg;base64,YQ==";
   let finish!: (value: { path: string }) => void;
+  let announceCapture!: () => void;
+  const captureStarted = new Promise<void>(resolve => { announceCapture = resolve; });
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "capture_screenshot") {
       (args as { onPreview: { onmessage: (url: string) => void } }).onPreview.onmessage(previewUrl);
+      announceCapture();
       return new Promise(resolve => { finish = resolve; });
     }
     if (command === "get_capture_outbox") return "/tmp";
@@ -108,7 +111,10 @@ it("upgrades a capture opened while its PNG is still being written", async () =>
     return null;
   });
   await act(async () => { useSyncStore.setState({ uid: "owner", authState: "signedIn" }); });
-  await act(async () => { void callbacks.get("capture-fullscreen")?.({ payload: null }); });
+  await act(async () => {
+    void callbacks.get("capture-fullscreen")?.({ payload: null });
+    await captureStarted;
+  });
   const [stagingPath] = row().paths;
   expect(stagingPath).toMatch(/^syncshot-import:\/\/capture-/);
   await act(async () => { await row().onEdit(stagingPath); });
@@ -120,9 +126,9 @@ it("upgrades a capture opened while its PNG is still being written", async () =>
   await act(async () => { callbacks.get("editor-original-request")?.({ payload: { requestId: opened.requestId } }); });
   expect(emitTo).not.toHaveBeenCalled();
   await act(async () => { finish({ path: "/tmp/capture.png" }); await vi.dynamicImportSettled(); });
-  expect(emitTo).toHaveBeenCalledWith("editor-main", "editor-original-result", {
+  await vi.waitFor(() => expect(emitTo).toHaveBeenCalledWith("editor-main", "editor-original-result", {
     requestId: opened.requestId, imagePath: "/tmp/capture.png", localPath: "/tmp/retained.png",
-  });
+  }));
   expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "open_editor_window")).toHaveLength(1);
 });
 
@@ -445,8 +451,10 @@ it("confirms a received screenshot on its versioned tile only after the guarded 
     await act(async () => { incomingScreenshotSaved(item, path); await vi.dynamicImportSettled(); });
     expect(autoCopy).toHaveBeenCalledWith(path, 42);
     expect(row().autoCopiedPath).toBeUndefined();
+    expect(invoke).not.toHaveBeenCalledWith("show_image_copied");
     await act(async () => { finish(true); });
     expect(success).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("show_image_copied");
     expect(row().autoCopiedPath).toBe(path);
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(row().autoCopiedPath).toBeUndefined();
@@ -470,6 +478,7 @@ it("skips feedback for a changed clipboard or a copy completing after an account
     await act(async () => { incomingScreenshotSaved(item, path); await vi.dynamicImportSettled(); });
     await act(async () => { useSyncStore.setState({ uid: "next" }); finish(true); });
     expect(success).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("show_image_copied");
     expect(row().autoCopiedPath).toBeUndefined();
   } finally {
     success.mockRestore();

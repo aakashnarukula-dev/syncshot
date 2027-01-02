@@ -1,16 +1,38 @@
 package com.app.syncshot
 
 import com.app.syncshot.data.ScreenshotUploads
+import com.app.syncshot.data.awaitOriginalProgress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.*
 import org.junit.Test
 
 class ScreenshotUploadsTest {
+    @Test
+    fun stalledOriginalReturnsControlToTheUploader() = runBlocking {
+        val progress = Channel<Long>(Channel.CONFLATED)
+        progress.trySend(0L)
+        try {
+            assertFalse(withTimeout(1_000) {
+                awaitOriginalProgress(progress, idleMillis = 20) { awaitCancellation() }
+            })
+        } finally { progress.close() }
+    }
+
+    @Test
+    fun completedOriginalDoesNotNeedToReportProgress() = runBlocking {
+        val progress = Channel<Long>(Channel.CONFLATED)
+        try {
+            assertTrue(awaitOriginalProgress(progress, idleMillis = 500) {})
+        } finally { progress.close() }
+    }
+
     @Test
     fun inlinePreviewDoesNotWaitForEitherStorageUpload() = runBlocking {
         val preview = CompletableDeferred<Unit>()

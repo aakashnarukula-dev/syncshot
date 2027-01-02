@@ -26,7 +26,7 @@ import {
   cloudScreenshotPath,
 } from "./order";
 import {
-  accelerateIncomingPhoneOriginal,
+  recoverPendingPhoneOriginals,
   backfillScreenshotThumbUrls,
   clearPreloadedScreenshotImages,
   preloadScreenshotImages,
@@ -114,7 +114,6 @@ function markFreshIncoming(item: ScreenshotDoc): void {
     // A second WebKit <img> request here duplicated traffic at the exact moment
     // the fresh full image needed bandwidth for automatic clipboard delivery.
     incomingScreenshotPreview(item, cloudScreenshotPath(item.id, item.sha256));
-    accelerateIncomingPhoneOriginal(item);
   }
 }
 
@@ -149,6 +148,7 @@ function handleRecentScreenshots(items: ScreenshotDoc[]): void {
   while (freshIncomingIds.size > 128) freshIncomingIds.delete(freshIncomingIds.values().next().value!);
   incomingBaselineReady = true;
   if (uid) backfillScreenshotThumbUrls(uid, items);
+  recoverPendingPhoneOriginals(items);
   preloadScreenshotImages(items);
 }
 

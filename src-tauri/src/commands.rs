@@ -2074,6 +2074,25 @@ pub async fn request_capture_permission(app: AppHandle) -> Result<bool, String> 
 
 /// Place and size the rail together so the notch launcher stays fixed during expansion.
 #[tauri::command]
+pub fn show_image_copied(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if window.label() != "main" {
+            return Err("Expected the SyncShot launcher".into());
+        }
+        extern "C" {
+            fn syncshot_show_image_copied(view: *mut std::ffi::c_void);
+        }
+        window
+            .with_webview(move |view| unsafe { syncshot_show_image_copied(view.inner().cast()) })
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_rail_frame(
     window: tauri::WebviewWindow,
     width: f64,

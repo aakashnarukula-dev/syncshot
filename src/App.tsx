@@ -690,7 +690,10 @@ function MainApp() {
           });
         })
         .then((copied) => {
-          if (copied && useSyncStore.getState().uid === owner) setAutoCopy({ path });
+          if (copied && useSyncStore.getState().uid === owner) {
+            setAutoCopy({ path });
+            void invoke("show_image_copied").catch(console.error);
+          }
         })
         .catch((err) => console.error("Failed to copy synced screenshot:", err));
     });

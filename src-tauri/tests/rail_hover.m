@@ -280,6 +280,14 @@ int main(int argc, const char **argv) {
         checkLaunchers(mouse, YES);
         assert(window.isVisible && !mouse.genie && NSWidth(view.bounds) == collapsedWidth(window.screen));
         assert(syncshot_capture_window_number(raw, false) == number);
+        NSWindow *keyBeforeCopy = NSApp.keyWindow;
+        NSTimeInterval copyShownAt = NSProcessInfo.processInfo.systemUptime;
+        syncshot_show_image_copied(raw);
+        assert(mouse.copiedBanner.isVisible && mouse.copiedBanner.ignoresMouseEvents);
+        assert(NSApp.keyWindow == keyBeforeCopy);
+        assert(NSMaxY(mouse.copiedBanner.frame) <= NSMinY(mouse.launcher));
+        waitFor(^BOOL{ return !mouse.copiedBanner.isVisible; });
+        assert(NSProcessInfo.processInfo.systemUptime - copyShownAt >= 1.95);
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
             view.suspended = YES;
             assert(syncshot_place_rail(raw, 1024, 214, false, false));
