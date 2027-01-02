@@ -1,7 +1,7 @@
 {
-  "versionCode": 40,
-  "versionName": "2.0.38",
-  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.38-578c74a4df882d4c33a4eb9a1d569216f7834a144d4893911a2a63fcc6da3a24.apk?alt=media",
-  "sha256": "578c74a4df882d4c33a4eb9a1d569216f7834a144d4893911a2a63fcc6da3a24",
-  "notes": "Installer test. Tap to start the update."
+  "versionCode": 41,
+  "versionName": "2.0.39",
+  "url": "https://firebasestorage.googleapis.com/v0/b/syncshot-v2.firebasestorage.app/o/releases%2Fandroid%2FSyncShot-Android-2.0.39-21f130eed00512809bf1600267d6d88d77f12bfb8507933a4d60e0377df2dd62.apk?alt=media",
+  "sha256": "21f130eed00512809bf1600267d6d88d77f12bfb8507933a4d60e0377df2dd62",
+  "notes": "Retries stalled screenshot uploads while preserving durable background sync."
 }
